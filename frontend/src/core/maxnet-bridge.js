@@ -159,6 +159,7 @@ import {
   updateRepeaterManualSecurity,
   submitRepeaterConnect,
   disconnectRepeaterWifi,
+  retryLastRepeaterConnect,
   refreshOperationModeBadge,
   loadOperationModePage,
   loadMeshNetworkPage,
@@ -423,7 +424,8 @@ if (typeof window !== 'undefined') {
   window.openRepeaterHiddenNetworkModal = openRepeaterHiddenNetworkModal;
   window.updateRepeaterManualSecurity = updateRepeaterManualSecurity;
   window.submitRepeaterConnect = submitRepeaterConnect;
-  window.disconnectRepeaterWifi = disconnectWifiWan;
+  window.disconnectRepeaterWifi = disconnectRepeaterWifi;
+  window.retryLastRepeaterConnect = retryLastRepeaterConnect;
   window.refreshOperationModeBadge = refreshOperationModeBadge;
   window.loadOperationModePage = loadOperationModePage;
   window.loadMeshNetworkPage = loadMeshNetworkPage;
@@ -499,6 +501,7 @@ if (typeof window !== 'undefined') {
     updateRepeaterManualSecurity,
     submitRepeaterConnect,
     disconnectRepeaterWifi,
+    retryLastRepeaterConnect,
     refreshOperationModeBadge,
     loadOperationModePage,
     loadMeshNetworkPage,
@@ -857,6 +860,7 @@ export {
   updateRepeaterManualSecurity,
   submitRepeaterConnect,
   disconnectRepeaterWifi,
+  retryLastRepeaterConnect,
   refreshOperationModeBadge,
   loadOperationModePage,
   loadMeshNetworkPage,

@@ -1,0 +1,35 @@
+#!/bin/sh
+# MAXNET Failsafe Manager for DHCP Client Roles (AP / Mesh Node / Bridge)
+# Removes static failsafe once real upstream DHCP arrives on lan, or restores failsafe on prolonged ifdown.
+
+[ "$INTERFACE" = "lan" ] || exit 0
+[ -f /usr/lib/maxnet/net_helpers.sh ] || exit 0
+. /usr/lib/maxnet/net_helpers.sh
+
+MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+case "$MODE" in
+    mesh_node|ap|bridge) ;;
+    *) exit 0 ;;
+esac
+
+[ "$(uci -q get network.lan.proto)" = "dhcp" ] || {
+    remove_lan_failsafe_iface
+    exit 0
+}
+
+case "$ACTION" in
+    ifup|ifupdate)
+        remove_lan_failsafe_iface
+        ;;
+    ifdown)
+        (
+            sleep 15
+            CUR_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+            case "$CUR_MODE" in
+                mesh_node|ap|bridge) ensure_lan_failsafe_iface ;;
+            esac
+        ) >/dev/null 2>&1 </dev/null &
+        ;;
+esac
+
+exit 0

@@ -561,9 +561,10 @@ if [ -f /tmp/multilink_status.json ]; then MULTILINK_JSON=$(cat /tmp/multilink_s
 # -------------------------------------------------------------
 # Repeater (WWAN) Uplink Status Detection
 # -------------------------------------------------------------
+WWAN_DISABLED=$(uci -q get wireless.wwan.disabled || echo "0")
 WWAN_STATUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
 WWAN_UP=$(echo "$WWAN_STATUS" | jq -r '.up // false' 2>/dev/null)
-if [ "$WWAN_UP" = "true" ]; then
+if [ "$WWAN_DISABLED" != "1" ] && [ "$WWAN_UP" = "true" ]; then
     WWAN_DEV=$(echo "$WWAN_STATUS" | jq -r '.l3_device // .device // "phy1-sta0"' 2>/dev/null)
     WWAN_IP=$(echo "$WWAN_STATUS" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
     WWAN_GW=$(echo "$WWAN_STATUS" | jq -r '.route[0].nexthop // empty' 2>/dev/null)
@@ -589,6 +590,9 @@ if [ "$WWAN_UP" = "true" ]; then
 else
     REPEATER_JSON='{"connected":false,"ssid":"","ip":""}'
 fi
+
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+type sync_reboot_required_state >/dev/null 2>&1 && sync_reboot_required_state
 
 REBOOT_REQUIRED="false"
 REBOOT_REASON=""

@@ -320,9 +320,21 @@ case "$ACTION" in
 
         HOST_NAME=$(uci -q get system.@system[0].hostname || echo "maxnet")
         TARGET_IP="$S_IP"
+        CUR_ACTIVE_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
         if [ "$NEW_MODE" = "router" ] || [ "$NEW_MODE" = "wisp" ]; then
-            TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
-            [ -z "$TARGET_IP" ] && TARGET_IP="10.0.0.1"
+            TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "")
+            [ -n "$TARGET_IP" ] || TARGET_IP="$CUR_ACTIVE_IP"
+            [ -n "$TARGET_IP" ] || TARGET_IP="10.0.0.1"
+        elif [ "$NEW_MODE" = "repeater" ]; then
+            CUR_MODE_PRE=$(uci -q get "${CFG}.local.mode" || echo "router")
+            W_ACT_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+            W_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
+            if { [ "$CUR_MODE_PRE" = "wisp" ] || [ "$CUR_MODE_PRE" = "repeater" ]; } && [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ]; then
+                TARGET_IP="$W_ACT_IP"
+            else
+                TARGET_IP="$CUR_ACTIVE_IP"
+                [ -n "$TARGET_IP" ] || TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
+            fi
         fi
 
         jq -cn \

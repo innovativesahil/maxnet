@@ -112,6 +112,11 @@ get_gateway() {
 }
 
 while true; do
+    CUR_OP_MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    if [ "$CUR_OP_MODE" = "repeater" ] || [ "$CUR_OP_MODE" = "ap" ] || [ "$CUR_OP_MODE" = "mesh_node" ] || [ "$CUR_OP_MODE" = "bridge" ]; then
+        sleep 3
+        continue
+    fi
     NOW=$(date +%s)
     UBUS_DUMP=$(ubus -t 2 call network.interface dump 2>/dev/null)
     PREV_TIME=0

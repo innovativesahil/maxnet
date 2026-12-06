@@ -29,7 +29,9 @@ if [ -s "$CONF_FILE" ] && [ "$FORCE_PROBE" -eq 0 ]; then
 fi
 
 # 1. Gateway local info
-LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
+[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
 [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
 [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
 LAN_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]')

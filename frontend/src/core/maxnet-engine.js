@@ -620,6 +620,8 @@ let timer = null;
       if (!id) return;
       if (id.includes('&')) id = id.split('&')[0];
       if (id === 'acc-access-points') id = 'acc-mesh-network';
+      const wasRepeaterAlias = (id === 'acc-repeater');
+      if (wasRepeaterAlias) id = 'acc-operation-mode';
       const activeRole = _opModeState ? (_opModeState.mode || 'router') : 'router';
       const disabledSet = getDisabledPagesForRole(activeRole);
       if (disabledSet && disabledSet.has(id)) {
@@ -727,9 +729,6 @@ let timer = null;
       } else if (id === 'acc-system-time') {
         document.body.classList.remove('terminal-active');
         if (typeof loadSystemSettings === 'function') loadSystemSettings();
-      } else if (id === 'acc-repeater') {
-        document.body.classList.remove('terminal-active');
-        if (typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
       } else if (id === 'acc-led-hardware') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchHwGesturesConfig === 'function') fetchHwGesturesConfig();
@@ -742,7 +741,11 @@ let timer = null;
         if (typeof fetchLogs === 'function') fetchLogs();
       } else if (id === 'acc-operation-mode') {
         document.body.classList.remove('terminal-active');
-        if (typeof loadOperationModePage === 'function') loadOperationModePage();
+        if (typeof loadOperationModePage === 'function') {
+          loadOperationModePage().then(() => {
+            if (wasRepeaterAlias && typeof focusOpModeWifiUplink === 'function') focusOpModeWifiUplink(true);
+          }).catch(() => {});
+        }
       } else if (id === 'acc-mesh-network' || id === 'acc-access-points') {
         document.body.classList.remove('terminal-active');
         const curHash = window.location.hash || '';
@@ -6969,14 +6972,18 @@ function drawStorageIconSmall(x, y, color, parent) {
             if (curUptime) localStorage.setItem('maxnet_reboot_pending_uptime', String(curUptime));
           } catch (e) {}
         } else {
-          // Backend is the source of truth: when backend reports no reboot required, clear pending state!
-          window._rebootPending = false;
-          try {
-            localStorage.removeItem('maxnet_reboot_pending');
-            localStorage.removeItem('maxnet_reboot_reason');
-            localStorage.removeItem('maxnet_reboot_boot_id');
-            localStorage.removeItem('maxnet_reboot_pending_uptime');
-          } catch (e) {}
+          // Backend is the source of truth: clear pending state when backend says no reboot required or boot_id changed
+          if (typeof clearLocalRebootPendingState === 'function') {
+            clearLocalRebootPendingState();
+          } else {
+            window._rebootPending = false;
+            try {
+              localStorage.removeItem('maxnet_reboot_pending');
+              localStorage.removeItem('maxnet_reboot_reason');
+              localStorage.removeItem('maxnet_reboot_boot_id');
+              localStorage.removeItem('maxnet_reboot_pending_uptime');
+            } catch (e) {}
+          }
         }
       }
       if (typeof updateRebootTopbarBadge === 'function') {
@@ -7861,7 +7868,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
       if (!ip || !mac) return;
       try {
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'add_lease', name: name || 'client', mac, ip })
@@ -11798,7 +11805,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       };
 
       try {
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -11810,8 +11817,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           throw new Error(data.message || 'Validation failed');
         }
         setSettingSaveStatus('saved', 'Configuration Saved');
-        if (data && data.reboot_required) {
+        if (data && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
+          clearLocalRebootPendingState();
+          if (typeof showToast === 'function') {
+            showToast(`LAN IP updated to ${data.redirect_ip}. Reconnecting automatically...`, 'info', 8000);
+          }
+          waitForRouterReachableAndRedirect(data.redirect_ip, '#setting=acc-network');
+          return data;
+        }
+        if (data && data.reboot_required === true) {
           markRebootRequired(data.reboot_reason || data.message || 'Network reconfiguration requires a gateway reboot.');
+        } else {
+          clearLocalRebootPendingState();
         }
         return data;
       } catch (e) {
@@ -12992,56 +13009,61 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </div>
           </div>
         `;
+      } else if (key === 'wifi_country') {
+        titleEl.textContent = 'Country / Regulatory Region';
+        descEl.textContent = 'Select wireless regulatory country code. Controls legal 5 GHz channels, DFS rules, TX power, and 160 MHz support.';
+        const cur = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+        const opts = buildCountrySelectOptions(cur);
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Regulatory Country Code</label>
+            <select id="modalSelect_wifi_country" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              ${opts.map(([code, label]) => `<option value="${escapeHtml(code)}" ${cur === code ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
+            </select>
+            <div style="font-size:11px; color:var(--text-dim); margin-top:8px; line-height:1.45;">
+              Example: Panama (PA) allows 160 MHz on channels 36-64 and 100-128 without DFS waiting times.
+            </div>
+          </div>
+        `;
       } else if (key === 'wifi5_channel') {
         titleEl.textContent = '5 GHz Operating Channel';
         descEl.textContent = `Select radio frequency channel for ${window._wifi5HardwareLabel || '5 GHz Wi-Fi 6 radio'}.`;
         const cur = (document.getElementById('wifi5gChannel')?.value || 'auto');
+        const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+        const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
+        const chanOpts = build5gChannelOptions(eff, cur);
+        const regHint = eff.supports160
+          ? `Region ${escapeHtml(curCC)}: 160 MHz supported on channels ${eff.channels160.join(', ') || '36-64, 100-128'}${eff.dfsChannels.length === 0 ? ' (No DFS wait)' : ''}.`
+          : `Region ${escapeHtml(curCC)}: Regulatory rules permit up to 80 MHz.`;
         bodyEl.innerHTML = `
           <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Radio Channel</label>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Radio Channel (${escapeHtml(curCC)})</label>
             <select id="modalSelect_wifi5_channel" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="auto" ${cur === 'auto' ? 'selected' : ''}>Auto Select (Best Clean Channel)</option>
-              <option value="36" ${cur === '36' ? 'selected' : ''}>Channel 36 (5180 MHz - UNII-1)</option>
-              <option value="40" ${cur === '40' ? 'selected' : ''}>Channel 40 (5200 MHz - UNII-1)</option>
-              <option value="44" ${cur === '44' ? 'selected' : ''}>Channel 44 (5220 MHz - UNII-1)</option>
-              <option value="48" ${cur === '48' ? 'selected' : ''}>Channel 48 (5240 MHz - UNII-1)</option>
-              <option value="52" ${cur === '52' ? 'selected' : ''}>Channel 52 (5260 MHz - DFS)</option>
-              <option value="56" ${cur === '56' ? 'selected' : ''}>Channel 56 (5280 MHz - DFS)</option>
-              <option value="60" ${cur === '60' ? 'selected' : ''}>Channel 60 (5300 MHz - DFS)</option>
-              <option value="64" ${cur === '64' ? 'selected' : ''}>Channel 64 (5320 MHz - DFS)</option>
-              <option value="100" ${cur === '100' ? 'selected' : ''}>Channel 100 (5500 MHz - DFS)</option>
-              <option value="104" ${cur === '104' ? 'selected' : ''}>Channel 104 (5520 MHz - DFS)</option>
-              <option value="108" ${cur === '108' ? 'selected' : ''}>Channel 108 (5540 MHz - DFS)</option>
-              <option value="112" ${cur === '112' ? 'selected' : ''}>Channel 112 (5560 MHz - DFS)</option>
-              <option value="116" ${cur === '116' ? 'selected' : ''}>Channel 116 (5580 MHz - DFS)</option>
-              <option value="120" ${cur === '120' ? 'selected' : ''}>Channel 120 (5600 MHz - DFS)</option>
-              <option value="124" ${cur === '124' ? 'selected' : ''}>Channel 124 (5620 MHz - DFS)</option>
-              <option value="128" ${cur === '128' ? 'selected' : ''}>Channel 128 (5640 MHz - DFS)</option>
-              <option value="132" ${cur === '132' ? 'selected' : ''}>Channel 132 (5660 MHz - DFS)</option>
-              <option value="136" ${cur === '136' ? 'selected' : ''}>Channel 136 (5680 MHz - DFS)</option>
-              <option value="140" ${cur === '140' ? 'selected' : ''}>Channel 140 (5700 MHz - DFS)</option>
-              <option value="144" ${cur === '144' ? 'selected' : ''}>Channel 144 (5720 MHz - DFS)</option>
-              <option value="149" ${cur === '149' ? 'selected' : ''}>Channel 149 (5745 MHz - UNII-3)</option>
-              <option value="153" ${cur === '153' ? 'selected' : ''}>Channel 153 (5765 MHz - UNII-3)</option>
-              <option value="157" ${cur === '157' ? 'selected' : ''}>Channel 157 (5785 MHz - UNII-3)</option>
-              <option value="161" ${cur === '161' ? 'selected' : ''}>Channel 161 (5805 MHz - UNII-3)</option>
-              <option value="165" ${cur === '165' ? 'selected' : ''}>Channel 165 (5825 MHz - UNII-3)</option>
+              ${chanOpts.map(([v, lbl]) => `<option value="${escapeHtml(v)}" ${cur === v ? 'selected' : ''}>${escapeHtml(lbl)}</option>`).join('')}
             </select>
+            <div style="font-size:11px; color:var(--text-dim); margin-top:8px; line-height:1.45;">${regHint}</div>
           </div>
         `;
       } else if (key === 'wifi5_bandwidth') {
         titleEl.textContent = '5 GHz Channel Bandwidth';
-        descEl.textContent = 'Select channel bandwidth. HE160 (160 MHz) provides max ultra-fast 4804 Mbps throughput.';
         const cur = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
+        const curCh = (document.getElementById('wifi5gChannel')?.value || 'auto');
+        const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+        const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
+        const bwOpts = build5gBandwidthOptions(eff, curCh, curCC);
+        descEl.textContent = eff.supports160
+          ? `Select channel bandwidth for region ${curCC}. HE160 (160 MHz) is supported on channels ${eff.channels160.includes('100') ? '36-64 and 100-128' : '36-64'} (or Auto).`
+          : `Select channel bandwidth for region ${curCC}. Regulatory/hardware limits permit up to 80 MHz.`;
+        const chWarn = (eff.supports160 && curCh !== 'auto' && !eff.channels160.includes(curCh))
+          ? `<div style="font-size:11px; color:#f59e0b; margin-top:8px; line-height:1.45;">Note: Channel ${escapeHtml(curCh)} supports max 80 MHz. Choosing HE160 will automatically switch to Channel ${eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'auto')}.</div>`
+          : '';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Bandwidth (HT Mode)</label>
             <select id="modalSelect_wifi5_bandwidth" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="HE160" ${cur === 'HE160' ? 'selected' : ''}>HE160 (160 MHz - Ultra Speed 4.8 Gbps)</option>
-              <option value="HE80" ${cur === 'HE80' ? 'selected' : ''}>HE80 (80 MHz - Standard 5 GHz)</option>
-              <option value="HE40" ${cur === 'HE40' ? 'selected' : ''}>HE40 (40 MHz)</option>
-              <option value="HE20" ${cur === 'HE20' ? 'selected' : ''}>HE20 (20 MHz)</option>
+              ${bwOpts.map(o => `<option value="${escapeHtml(o.value)}" ${cur === o.value ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHtml(o.label)}</option>`).join('')}
             </select>
+            ${chWarn}
           </div>
         `;
       } else if (key === 'notif_retention') {
@@ -13366,6 +13388,38 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
     window.promptPendingRebootModal = promptPendingRebootModal;
 
+    function clearLocalRebootPendingState() {
+      window._rebootPending = false;
+      try {
+        localStorage.removeItem('maxnet_reboot_pending');
+        localStorage.removeItem('maxnet_reboot_reason');
+        localStorage.removeItem('maxnet_reboot_boot_id');
+        localStorage.removeItem('maxnet_reboot_pending_uptime');
+      } catch (e) {}
+      if (typeof updateRebootTopbarBadge === 'function') updateRebootTopbarBadge();
+    }
+
+    async function waitForRouterReachableAndRedirect(targetIp, hashPath = '') {
+      const cleanIp = String(targetIp || '').trim();
+      const targetUrl = cleanIp ? `http://${cleanIp}/${hashPath || ''}` : `${window.location.origin}/${hashPath || ''}`;
+      const probeBase = cleanIp ? `http://${cleanIp}` : window.location.origin;
+      await new Promise(r => setTimeout(r, 2500));
+      for (let i = 0; i < 15; i++) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 2000);
+          const r = await fetch(`${probeBase}/cgi-bin/health`, { signal: ctrl.signal, cache: 'no-store' });
+          clearTimeout(t);
+          if (r && r.ok) {
+            window.location.href = targetUrl;
+            return;
+          }
+        } catch (e) {}
+        await new Promise(r => setTimeout(r, 2000));
+      }
+      window.location.href = targetUrl;
+    }
+
     function closeRebootRequiredModal(dismissPending = false) {
       const overlay = document.getElementById('rebootRequiredModalOverlay');
       if (overlay) {
@@ -13373,32 +13427,33 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         setTimeout(() => { overlay.style.display = 'none'; }, 200);
       }
       if (dismissPending) {
-        window._rebootPending = false;
-        try {
-          localStorage.removeItem('maxnet_reboot_pending');
-          localStorage.removeItem('maxnet_reboot_reason');
-          localStorage.removeItem('maxnet_reboot_boot_id');
-          localStorage.removeItem('maxnet_reboot_pending_uptime');
-        } catch (e) {}
-        updateRebootTopbarBadge();
+        clearLocalRebootPendingState();
       }
     }
     window.closeRebootRequiredModal = closeRebootRequiredModal;
 
     async function confirmRebootNow() {
-      closeRebootRequiredModal(true);
       if (typeof showToast === 'function') {
-        showToast('Initiating gateway reboot... Reconnecting in 30 seconds', 'warning', 15000);
+        showToast('Initiating gateway reboot... Reconnecting in 25 seconds', 'warning', 15000);
       }
       try {
-        await fetch('/cgi-bin/restore?action=reboot', { method: 'POST' }).catch(() => {});
-      } catch (e) {}
-      let countdown = 30;
+        const res = await apiFetch('/cgi-bin/restore?action=reboot', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status === 'error') {
+          if (typeof showToast === 'function') showToast(data.message || 'Reboot failed (please log in again)', 'error');
+          return;
+        }
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Unable to reach router to reboot: ' + e.message, 'error');
+        return;
+      }
+      closeRebootRequiredModal(true);
+      let countdown = 25;
       const toastTimer = setInterval(() => {
         countdown -= 5;
         if (countdown <= 0) {
           clearInterval(toastTimer);
-          window.location.reload();
+          waitForRouterReachableAndRedirect(window.location.hostname, window.location.hash || '');
         } else if (typeof showToast === 'function') {
           showToast(`Rebooting gateway... Reconnecting in ${countdown}s`, 'info', 4000);
         }
@@ -13882,7 +13937,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         try {
           setSettingSaveStatus('saving', 'Adding reservation...');
-          const res = await fetch('/cgi-bin/network', {
+          const res = await apiFetch('/cgi-bin/network', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'add_lease', name, mac, ip })
@@ -14247,16 +14302,66 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (el) el.value = val;
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
+      } else if (currentModalKey === 'wifi_country') {
+        const val = (document.getElementById('modalSelect_wifi_country')?.value || 'US').toUpperCase();
+        const ccEl = document.getElementById('wifiCountry');
+        if (ccEl) ccEl.value = val;
+        const eff = getEffective5gCaps(val, window._wifi5Capabilities);
+        const htEl = document.getElementById('wifi5gHtmode');
+        const chEl = document.getElementById('wifi5gChannel');
+        const curHt = htEl?.value || 'HE80';
+        const curCh = chEl?.value || 'auto';
+        if (!eff.channels.includes(curCh) && curCh !== 'auto' && chEl) {
+          ensureSelectHasOption(chEl, 'auto', 'Auto Select');
+          chEl.value = 'auto';
+        }
+        if ((curHt === 'HE160' || curHt === 'VHT160') && (!eff.supports160 || (chEl && chEl.value !== 'auto' && !eff.channels160.includes(chEl.value)))) {
+          const down = curHt === 'VHT160' ? 'VHT80' : 'HE80';
+          if (htEl) {
+            ensureSelectHasOption(htEl, down, down);
+            htEl.value = down;
+          }
+          showToast(`Region ${val} adjusted 5 GHz width to ${down} on channel ${chEl?.value || curCh}`, 'info');
+        }
+        updateWifiDisplayLabels();
+        stageSettingChange('wifi');
       } else if (currentModalKey === 'wifi5_channel') {
         const val = document.getElementById('modalSelect_wifi5_channel')?.value || 'auto';
         const el = document.getElementById('wifi5gChannel');
-        if (el) el.value = val;
+        if (el) {
+          ensureSelectHasOption(el, val, val === 'auto' ? 'Auto Select' : `Channel ${val}`);
+          el.value = val;
+        }
+        const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+        const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
+        const htEl = document.getElementById('wifi5gHtmode');
+        if (htEl && (htEl.value === 'HE160' || htEl.value === 'VHT160') && val !== 'auto' && !eff.channels160.includes(val)) {
+          const down = htEl.value === 'VHT160' ? 'VHT80' : 'HE80';
+          ensureSelectHasOption(htEl, down, down);
+          htEl.value = down;
+          showToast(`Channel ${val} supports up to ${down}; bandwidth adjusted`, 'info');
+        }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
       } else if (currentModalKey === 'wifi5_bandwidth') {
-        const val = document.getElementById('modalSelect_wifi5_bandwidth')?.value || 'HE160';
+        const val = document.getElementById('modalSelect_wifi5_bandwidth')?.value || 'HE80';
         const el = document.getElementById('wifi5gHtmode');
-        if (el) el.value = val;
+        if (el) {
+          ensureSelectHasOption(el, val, val);
+          el.value = val;
+        }
+        if (val === 'HE160' || val === 'VHT160') {
+          const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+          const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
+          const chEl = document.getElementById('wifi5gChannel');
+          const curCh = chEl?.value || 'auto';
+          if (chEl && curCh !== 'auto' && !eff.channels160.includes(curCh)) {
+            const nextCh = eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'auto');
+            ensureSelectHasOption(chEl, nextCh, nextCh === 'auto' ? 'Auto Select' : `Channel ${nextCh}`);
+            chEl.value = nextCh;
+            showToast(`Switched 5 GHz channel to ${nextCh === 'auto' ? 'Auto' : 'Channel ' + nextCh} for 160 MHz support`, 'info');
+          }
+        }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
       } else if (currentModalKey === 'notif_retention') {
@@ -15677,7 +15782,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       try {
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -15705,7 +15810,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!(await customConfirm(`Remove DHCP reservation for MAC ${mac}?`, 'Remove Reservation', 'Remove', true))) return;
       try {
         setSettingSaveStatus('saving', 'Removing reservation...');
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -15756,7 +15861,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function fetchNetworkConfig() {
       try {
-        const res = await fetch('/cgi-bin/network');
+        const res = await apiFetch('/cgi-bin/network');
         const data = await res.json();
 
         if (data.hostname && document.getElementById('netDeviceHostname')) {
@@ -15957,7 +16062,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof showToast === 'function') {
           showToast(enabled ? 'Bridging WAN port into LAN switch (br-lan)...' : 'Restoring WAN uplink port...', 'info');
         }
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'set_wan_as_lan', enabled: enabled })
@@ -16008,7 +16113,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function loadWanInterfaceConfig(preloadedData) {
       try {
-        const data = preloadedData || await (await fetch('/cgi-bin/network')).json();
+        const data = preloadedData || await (await apiFetch('/cgi-bin/network')).json();
         const wan = data.wan || {};
 
         const isWanAsLan = !!(data.wan_as_lan || (data.wan && data.wan.as_lan));
@@ -16097,7 +16202,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           netmask,
           gateway
         };
-        const res = await fetch('/cgi-bin/network', {
+        const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -18859,7 +18964,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       const file = fileInput.files[0];
       try {
-        const res = await fetch('/cgi-bin/restore', { method: 'POST', body: file });
+        const res = await apiFetch('/cgi-bin/restore', { method: 'POST', body: file });
         const data = await res.json();
         showToast(data.message || 'Configuration restored successfully. Reloading gateway...', 'success');
         setTimeout(() => location.reload(), 3000);
@@ -18923,7 +19028,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       closeFactoryResetModal();
       showToast('Initiating factory reset... Router rebooting', 'warning', 8000);
       try {
-        await fetch('/cgi-bin/restore?action=reset', { method: 'POST' });
+        await apiFetch('/cgi-bin/restore?action=reset', { method: 'POST' });
       } catch (e) {}
     }
 
@@ -19875,22 +19980,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
-    function confirmRebootRouter() {
-      window._rebootPending = false;
-      try {
-        localStorage.removeItem('maxnet_reboot_pending');
-        localStorage.removeItem('maxnet_reboot_reason');
-        localStorage.removeItem('maxnet_reboot_boot_id');
-        localStorage.removeItem('maxnet_reboot_pending_uptime');
-      } catch (e) {}
-      if (typeof updateRebootTopbarBadge === 'function') updateRebootTopbarBadge();
+    async function confirmRebootRouter() {
       showToast('Rebooting Maxnet Gateway...', 'warning');
-      fetch('/cgi-bin/restore?action=reboot', { method: 'POST' })
-        .then(() => {
-          showToast('Reboot command sent. Reconnecting in 25 seconds...', 'info');
-          setTimeout(() => location.reload(), 25000);
-        })
-        .catch(() => showToast('Reboot initiated.', 'info'));
+      try {
+        const res = await apiFetch('/cgi-bin/restore?action=reboot', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status === 'error') {
+          showToast(data.message || 'Reboot failed', 'error');
+          return;
+        }
+        clearLocalRebootPendingState();
+        showToast('Reboot command sent. Reconnecting in 25 seconds...', 'info');
+        setTimeout(() => waitForRouterReachableAndRedirect(window.location.hostname, window.location.hash || ''), 22000);
+      } catch (e) {
+        showToast('Reboot initiated.', 'info');
+      }
     }
 
     // SYSTEM UPDATE
@@ -19907,6 +20011,156 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     // WI-FI & WIRELESS HOTSPOT CONTROLLERS
+    const CURATED_WIFI_COUNTRIES = [
+      ['PA', 'Panama'],
+      ['US', 'United States'],
+      ['CA', 'Canada'],
+      ['GB', 'United Kingdom'],
+      ['DE', 'Germany'],
+      ['FR', 'France'],
+      ['JP', 'Japan'],
+      ['SG', 'Singapore'],
+      ['AU', 'Australia'],
+      ['IN', 'India'],
+      ['BR', 'Brazil'],
+      ['MX', 'Mexico'],
+      ['CO', 'Colombia'],
+      ['CL', 'Chile'],
+      ['AE', 'United Arab Emirates'],
+      ['SA', 'Saudi Arabia'],
+      ['MY', 'Malaysia'],
+      ['TH', 'Thailand'],
+      ['00', 'World (Default)']
+    ];
+
+    function ensureSelectHasOption(selectEl, val, label) {
+      if (!selectEl || !val) return;
+      const exists = Array.from(selectEl.options || []).some(o => o.value === val);
+      if (!exists) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = label || val;
+        selectEl.appendChild(opt);
+      }
+    }
+
+    function formatCountryLabel(cc) {
+      const code = String(cc || 'US').toUpperCase();
+      const live = Array.isArray(window._wifiCountries) ? window._wifiCountries.find(c => String(c.code || '').toUpperCase() === code) : null;
+      if (live?.name) return `${code} (${live.name})`;
+      const hit = CURATED_WIFI_COUNTRIES.find(([c]) => c === code);
+      return hit ? `${code} (${hit[1]})` : code;
+    }
+
+    function buildCountrySelectOptions(curCC) {
+      const seen = new Set();
+      const out = [];
+      const add = (code, name) => {
+        const c = String(code || '').toUpperCase();
+        if (!c || seen.has(c)) return;
+        seen.add(c);
+        out.push([c, `${c} - ${name || c}`]);
+      };
+      const curHit = CURATED_WIFI_COUNTRIES.find(([c]) => c === curCC);
+      if (curCC) add(curCC, curHit ? curHit[1] : (window._wifiCountries?.find(x => String(x.code || '').toUpperCase() === curCC)?.name || curCC));
+      for (const [c, n] of CURATED_WIFI_COUNTRIES) add(c, n);
+      if (Array.isArray(window._wifiCountries)) {
+        for (const item of window._wifiCountries) add(item.code, item.name);
+      }
+      return out;
+    }
+
+    function getEffective5gCaps(countryCode, capsObj) {
+      const cc = String(countryCode || 'US').toUpperCase();
+      const hwSupports160 = capsObj?.hw_supports_160 !== false;
+      const hwModes = Array.isArray(capsObj?.hw_modes) ? capsObj.hw_modes : null;
+      const useLive = capsObj && String(capsObj.reg_country || '').toUpperCase() === cc && Array.isArray(capsObj.channels) && capsObj.channels.length > 0;
+      if (useLive) {
+        return {
+          hwSupports160,
+          supports160: hwSupports160 && !!capsObj.supports_160,
+          channels: capsObj.channels.map(String),
+          channels80: (capsObj.channels_80 || []).map(String),
+          channels160: (capsObj.channels_160 || []).map(String),
+          dfsChannels: (capsObj.dfs_channels || []).map(String),
+          htmodes: (capsObj.htmodes || []).map(String),
+          hwModes
+        };
+      }
+      const no160Country = (cc === '00' || cc === 'IN');
+      const base36 = ['36', '40', '44', '48'];
+      const dfs52 = ['52', '56', '60', '64'];
+      const unii2e = ['100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144'];
+      const unii3 = ['149', '153', '157', '161', '165'];
+      let channels = [];
+      let channels160 = [];
+      let dfsChannels = [];
+      if (cc === '00') {
+        channels = [...base36];
+      } else if (cc === 'IN') {
+        channels = [...base36, ...unii3];
+      } else if (cc === 'AU') {
+        channels = [...base36, ...dfs52, '100', '104', '108', '112', '132', '136', '140', '144', ...unii3];
+        if (hwSupports160) channels160 = [...base36, ...dfs52];
+        dfsChannels = [...dfs52, '100', '104', '108', '112', '132', '136', '140', '144'];
+      } else if (cc === 'PA') {
+        channels = [...base36, ...dfs52, ...unii2e, ...unii3];
+        if (hwSupports160) channels160 = [...base36, ...dfs52, '100', '104', '108', '112', '116', '120', '124', '128'];
+        dfsChannels = [];
+      } else {
+        channels = [...base36, ...dfs52, ...unii2e, ...unii3];
+        if (hwSupports160 && !no160Country) channels160 = [...base36, ...dfs52, '100', '104', '108', '112', '116', '120', '124', '128'];
+        dfsChannels = [...dfs52, ...unii2e];
+      }
+      const channels80 = [...base36, ...dfs52, '100', '104', '108', '112', '116', '120', '124', '128', '149', '153', '157', '161'].filter(c => channels.includes(c));
+      const supports160 = hwSupports160 && channels160.length > 0;
+      const htmodes = supports160 ? ['HE160', 'HE80', 'HE40', 'HE20'] : ['HE80', 'HE40', 'HE20'];
+      return { hwSupports160, supports160, channels, channels80, channels160, dfsChannels, htmodes, hwModes };
+    }
+
+    function channelFreqMHz5g(ch) {
+      const n = Number(ch);
+      return Number.isFinite(n) && n >= 36 ? (5000 + n * 5) : 0;
+    }
+
+    function build5gChannelOptions(eff, curCh) {
+      const list = [['auto', 'Auto Select (Best Clean Channel)']];
+      const allCh = [...eff.channels];
+      if (curCh && curCh !== 'auto' && !allCh.includes(curCh)) allCh.push(curCh);
+      for (const ch of allCh) {
+        const freq = channelFreqMHz5g(ch);
+        const n = Number(ch);
+        const isDfs = eff.dfsChannels.includes(ch);
+        const is160 = eff.channels160.includes(ch);
+        const bandTag = n <= 48 ? 'UNII-1' : n <= 64 ? 'UNII-2a' : n <= 144 ? 'UNII-2e' : 'UNII-3';
+        const tags = [bandTag];
+        if (isDfs) tags.push('DFS');
+        if (is160) tags.push('160 MHz Ready');
+        else if (eff.channels80.includes(ch)) tags.push('Max 80 MHz');
+        list.push([ch, `Channel ${ch}${freq ? ' (' + freq + ' MHz)' : ''} - ${tags.join(' / ')}`]);
+      }
+      return list;
+    }
+
+    function build5gBandwidthOptions(eff, curCh, curCC) {
+      const is160Capable = eff.hwSupports160 && eff.supports160;
+      const useVhtOnly = eff.htmodes.includes('VHT160') && !eff.htmodes.includes('HE160');
+      const opts = [];
+      if (is160Capable) {
+        const mode160 = useVhtOnly ? 'VHT160' : 'HE160';
+        const note = (curCh && curCh !== 'auto' && !eff.channels160.includes(curCh))
+          ? ` (Switches Ch ${curCh} -> ${eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'Auto')})`
+          : ' - Ultra Speed 160 MHz';
+        opts.push({ value: mode160, label: `${mode160} (160 MHz${note})`, disabled: false });
+      } else {
+        opts.push({ value: 'HE160', label: `HE160 (160 MHz - Not permitted in ${curCC})`, disabled: true });
+      }
+      opts.push({ value: useVhtOnly ? 'VHT80' : 'HE80', label: `${useVhtOnly ? 'VHT80' : 'HE80'} (80 MHz - Standard 5 GHz)`, disabled: false });
+      opts.push({ value: 'HE40', label: 'HE40 (40 MHz)', disabled: false });
+      opts.push({ value: 'HE20', label: 'HE20 (20 MHz)', disabled: false });
+      return opts;
+    }
+
     function updateWifiDisplayLabels() {
       const encNames = {
         'sae-mixed': 'WPA2/WPA3 Mixed',
@@ -19921,7 +20175,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       };
       const ht5Names = {
         'HE160': 'HE160 (160 MHz)',
+        'VHT160': 'VHT160 (160 MHz)',
         'HE80': 'HE80 (80 MHz)',
+        'VHT80': 'VHT80 (80 MHz)',
         'HE40': 'HE40 (40 MHz)',
         'HE20': 'HE20 (20 MHz)'
       };
@@ -19946,18 +20202,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (d2Bw) d2Bw.textContent = ht2Names[h2] || h2;
 
       // 5 GHz
+      const cc = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
       const s5 = (document.getElementById('wifi5gSsid')?.value || 'MAXNET-5G');
       const e5 = (document.getElementById('wifi5gEnc')?.value || 'sae-mixed');
       const k5 = (document.getElementById('wifi5gKey')?.value || '');
       const c5 = (document.getElementById('wifi5gChannel')?.value || 'auto');
       const h5 = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
 
+      const dCc = document.getElementById('disp_wifi_country');
       const d5Ssid = document.getElementById('disp_wifi5_ssid');
       const d5Enc = document.getElementById('disp_wifi5_enc');
       const d5Key = document.getElementById('disp_wifi5_key');
       const d5Ch = document.getElementById('disp_wifi5_channel');
       const d5Bw = document.getElementById('disp_wifi5_bandwidth');
 
+      if (dCc) dCc.textContent = formatCountryLabel(cc);
       if (d5Ssid) d5Ssid.textContent = s5;
       if (d5Enc) d5Enc.textContent = encNames[e5] || e5;
       if (d5Key) d5Key.textContent = (e5 === 'none' || !k5) ? 'None (Open Network)' : '••••••••';
@@ -20295,7 +20554,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (r2gHt && data.radio_2g) r2gHt.value = data.radio_2g.htmode || 'HE20';
         if (r2gHid && data.radio_2g) r2gHid.checked = data.radio_2g.hidden === 1;
 
-        // 5 GHz
+        // 5 GHz + Regulatory Capabilities
+        window._wifiCountries = Array.isArray(data.countries) ? data.countries : [];
+        window._wifi5Capabilities = data.radio_5g?.capabilities || null;
+        const ccEl = document.getElementById('wifiCountry');
+        const resolvedCC = String(data.radio_5g?.country || data.country || 'US').toUpperCase();
+        window._cachedMainCountry = resolvedCC;
+        if (ccEl) ccEl.value = resolvedCC;
+
         const r5gEn = document.getElementById('wifi5gEnable');
         const r5gSsid = document.getElementById('wifi5gSsid');
         const r5gEnc = document.getElementById('wifi5gEnc');
@@ -20308,8 +20574,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (r5gSsid && data.radio_5g) r5gSsid.value = data.radio_5g.ssid || 'MAXNET-5G';
         if (r5gEnc && data.radio_5g) r5gEnc.value = data.radio_5g.encryption || 'none';
         if (r5gKey && data.radio_5g) r5gKey.value = data.radio_5g.key || '';
-        if (r5gCh && data.radio_5g) r5gCh.value = data.radio_5g.channel || '36';
-        if (r5gHt && data.radio_5g) r5gHt.value = data.radio_5g.htmode || 'HE80';
+        if (r5gCh && data.radio_5g) {
+          const ch5 = data.radio_5g.channel || '36';
+          ensureSelectHasOption(r5gCh, ch5, ch5 === 'auto' ? 'Auto Select' : `Channel ${ch5}`);
+          r5gCh.value = ch5;
+        }
+        if (r5gHt && data.radio_5g) {
+          const ht5 = data.radio_5g.htmode || 'HE80';
+          ensureSelectHasOption(r5gHt, ht5, ht5);
+          r5gHt.value = ht5;
+        }
         if (r5gHid && data.radio_5g) r5gHid.checked = data.radio_5g.hidden === 1;
 
         // Ensure change listeners are bound to checkboxes
@@ -20544,77 +20818,157 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
-    // ==================== DEDICATED WIRELESS REPEATER CONTROLLER ====================
+    // ==================== UNIFIED WI-FI UPLINK (REPEATER / WISP) CONTROLLER ====================
     let _repeaterScanResults = [];
     let _repeaterProto = 'dhcp';
     let _isRepeaterScanning = false;
-    let _repeaterEnabled = false;
-    let _repeaterControlRevision = 0;
+    let _repeaterEnabled = true;
+    let _repeaterPollTimer = null;
+    let _lastRepeaterNet = null;
+    let _activeRepeaterUplink = { connected: false, ssid: '', bssid: '', device: '' };
 
     function setRepeaterScanControls(enabled) {
-      _repeaterEnabled = !!enabled;
-      const toggle = document.getElementById('repeaterEnabledToggle');
+      _repeaterEnabled = (enabled !== false);
       const controls = document.getElementById('repeaterScanControls');
-      if (toggle) toggle.checked = _repeaterEnabled;
       if (controls) controls.style.display = _repeaterEnabled ? 'block' : 'none';
     }
 
-    async function toggleRepeaterEnabled(enabled) {
-      const toggle = document.getElementById('repeaterEnabledToggle');
-      const previous = _repeaterEnabled;
-      const revision = ++_repeaterControlRevision;
-      if (toggle) toggle.disabled = true;
-      try {
-        const res = await apiFetch('/cgi-bin/system_settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'set_repeater_enabled', enabled: !!enabled })
-        });
-        const data = await res.json();
-        if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Unable to save repeater setting');
-        if (revision === _repeaterControlRevision) setRepeaterScanControls(!!enabled);
-        if (typeof showToast === 'function') showToast(enabled ? 'Wireless repeater controls enabled' : 'Wireless repeater scan controls disabled', 'success');
-        if (enabled) setTimeout(scanRepeaterWifi, 0);
-      } catch (error) {
-        if (revision === _repeaterControlRevision) setRepeaterScanControls(previous);
-        if (typeof showToast === 'function') showToast(error.message || 'Unable to save repeater setting', 'error');
-      } finally {
-        if (toggle) toggle.disabled = false;
+    function stopRepeaterStatusPolling() {
+      if (_repeaterPollTimer) {
+        clearInterval(_repeaterPollTimer);
+        _repeaterPollTimer = null;
       }
     }
 
-    async function fetchRepeaterStatus() {
-      const revision = _repeaterControlRevision;
+    function mapWpaStageProgress(wpaState, tries) {
+      const s = String(wpaState || '').toUpperCase();
+      if (s === 'COMPLETED') return { text: 'Authenticated • Acquiring IP from upstream router...', pct: 85 };
+      if (s === '4WAY_HANDSHAKE' || s === 'GROUP_HANDSHAKE') return { text: 'Verifying Wi-Fi passphrase...', pct: 62 };
+      if (s === 'ASSOCIATED' || s === 'ASSOCIATING' || s === 'AUTHENTICATING') return { text: 'Associating with upstream access point...', pct: 44 };
+      if (s === 'SCANNING') return { text: 'Locating upstream Wi-Fi channel...', pct: 25 };
+      return { text: tries > 2 ? 'Negotiating uplink link & DHCP lease...' : 'Applying wireless radio configuration...', pct: Math.min(78, 18 + tries * 6) };
+    }
+
+    function retryLastRepeaterConnect() {
+      if (_lastRepeaterNet) openRepeaterConnectModal(_lastRepeaterNet);
+      else focusOpModeWifiUplink(true);
+    }
+
+    function startRepeaterStatusPolling(targetSsid) {
+      stopRepeaterStatusPolling();
+      let tries = 0;
+      _repeaterPollTimer = setInterval(async () => {
+        tries++;
+        const st = await fetchRepeaterStatus(tries);
+        if (!st) return;
+        const redirectIp = st.redirect_ip || (st.subnet_shifted ? st.new_lan_ip : '');
+        if (redirectIp && redirectIp !== window.location.hostname) {
+          stopRepeaterStatusPolling();
+          showToast(`Connected to ${targetSsid || 'uplink'}! Moving management UI to http://${redirectIp}`, 'info', 8000);
+          waitForRouterReachableAndRedirect(redirectIp, '#setting=acc-operation-mode');
+          return;
+        }
+        if (st.client_wan && st.client_wan.status === 'auth_error') {
+          stopRepeaterStatusPolling();
+          showToast(st.client_wan.error || 'Incorrect Wi-Fi password', 'error', 7000);
+          if (typeof loadOperationModePage === 'function') loadOperationModePage();
+          return;
+        }
+        if (st.client_wan && st.client_wan.status === 'connected') {
+          stopRepeaterStatusPolling();
+          showToast(`Connected to ${st.client_wan.ssid || targetSsid} (${st.client_wan.ip || 'Online'})`, 'success');
+          if (typeof loadOperationModePage === 'function') loadOperationModePage();
+          return;
+        }
+        if (tries >= 24) {
+          stopRepeaterStatusPolling();
+          if (typeof loadOperationModePage === 'function') loadOperationModePage();
+        }
+      }, 2000);
+    }
+
+    async function toggleRepeaterEnabled(enabled) {
+      setRepeaterScanControls(enabled !== false);
+    }
+
+    async function fetchRepeaterStatus(pollTry = 1) {
       try {
         const res = await apiFetch('/cgi-bin/wifi_scan?action=status');
         const data = await res.json();
         if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Unable to load repeater status');
-        if (revision === _repeaterControlRevision) {
-          setRepeaterScanControls(data.repeater_enabled === true || data.repeater_enabled === 1 || data.repeater_enabled === '1');
-        }
+        setRepeaterScanControls(true);
         const badge = document.getElementById('repeaterStatusBadge');
         const activeCard = document.getElementById('repeaterActiveCard');
+        const activeBox = document.getElementById('repeaterActiveBox');
+        const activeTag = document.getElementById('repeaterActiveTag');
         const ssidEl = document.getElementById('repeaterConnectedSsid');
         const infoEl = document.getElementById('repeaterConnectedInfo');
+        const progWrap = document.getElementById('repeaterConnectProgressWrap');
+        const progText = document.getElementById('repeaterConnectStageText');
+        const progPct = document.getElementById('repeaterConnectStagePct');
+        const progBar = document.getElementById('repeaterConnectProgressBar');
+        const errBanner = document.getElementById('repeaterAuthErrorBanner');
+        const retryBtn = document.getElementById('btnRepeaterRetryAuth');
 
         if (data && data.client_wan) {
-          const isConn = data.client_wan.status === 'connected';
+          const cw = data.client_wan;
+          const isConn = cw.status === 'connected';
+          const isConnecting = cw.status === 'connecting';
+          const isAuthErr = cw.status === 'auth_error';
+          _activeRepeaterUplink = {
+            connected: isConn,
+            ssid: cw.ssid || '',
+            bssid: (cw.bssid || '').toLowerCase(),
+            device: cw.device || ''
+          };
           if (badge) {
-            badge.textContent = isConn ? 'CONNECTED' : (data.client_wan.status === 'connecting' ? 'CONNECTING' : 'DISCONNECTED');
-            badge.className = isConn ? 'card-badge emerald' : 'card-badge sky';
+            badge.textContent = isConn ? 'CONNECTED' : (isAuthErr ? 'AUTH FAILED' : (isConnecting ? 'CONNECTING' : 'DISCONNECTED'));
+            badge.className = isConn ? 'card-badge emerald opmode-badge-keep' : (isAuthErr ? 'card-badge rose opmode-badge-keep' : (isConnecting ? 'card-badge gold opmode-badge-keep' : 'card-badge sky opmode-badge-keep'));
+          }
+          if (activeBox) {
+            activeBox.classList.toggle('is-online', isConn);
+            activeBox.classList.toggle('is-error', isAuthErr);
+          }
+          if (activeTag) {
+            activeTag.textContent = isConn ? 'ACTIVE UPLINK' : (isAuthErr ? 'PASSWORD ERROR' : 'CONNECTING');
+            activeTag.className = isConn ? 'card-badge emerald opmode-badge-keep' : (isAuthErr ? 'card-badge rose opmode-badge-keep' : 'card-badge gold opmode-badge-keep');
           }
           if (activeCard) {
-            if (isConn || data.client_wan.status === 'connecting') {
+            if (isConn || isConnecting || isAuthErr) {
               activeCard.style.display = 'block';
-              if (ssidEl) ssidEl.textContent = data.client_wan.ssid || '--';
-              const metaParts = [
-                `IP: ${data.client_wan.ip || 'Awaiting IP'}`,
-                `Proto: ${(data.client_wan.proto || 'dhcp').toUpperCase()}`,
-                `Radio: ${data.client_wan.device || 'Auto'}${data.client_wan.channel ? ' Ch ' + data.client_wan.channel : ''}`,
-                data.client_wan.htmode ? data.client_wan.htmode : null,
-                data.client_wan.bitrate ? data.client_wan.bitrate : null
-              ].filter(Boolean);
+              if (ssidEl) ssidEl.textContent = cw.ssid || '--';
+              const metaParts = isConn
+                ? [
+                    `IP: ${cw.ip || 'Connected'}`,
+                    cw.gateway ? `GW: ${cw.gateway}` : null,
+                    `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
+                    `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
+                    cw.htmode ? cw.htmode : null,
+                    cw.bitrate ? cw.bitrate : null
+                  ].filter(Boolean)
+                : [
+                    `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
+                    `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
+                    cw.htmode ? cw.htmode : null,
+                    isAuthErr ? 'Status: Auth Failed' : 'Status: Awaiting IP'
+                  ].filter(Boolean);
               if (infoEl) infoEl.textContent = metaParts.join(' • ');
+              if (progWrap) {
+                progWrap.style.display = isConnecting ? 'block' : 'none';
+                if (isConnecting) {
+                  const stg = mapWpaStageProgress(cw.wpa_state, pollTry);
+                  if (progText) progText.textContent = stg.text;
+                  if (progPct) progPct.textContent = stg.pct + '%';
+                  if (progBar) progBar.style.width = stg.pct + '%';
+                }
+              }
+              if (errBanner) {
+                errBanner.style.display = isAuthErr ? 'block' : 'none';
+                if (isAuthErr) errBanner.textContent = cw.error || 'Incorrect Wi-Fi password or authentication rejected.';
+              }
+              if (retryBtn) {
+                retryBtn.style.display = (isAuthErr && _lastRepeaterNet) ? 'inline-flex' : 'none';
+              }
             } else {
               activeCard.style.display = 'none';
             }
@@ -20622,20 +20976,34 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (data.subnet_shifted && data.new_lan_ip && window._lastRepeaterShiftNotified !== data.new_lan_ip) {
             window._lastRepeaterShiftNotified = data.new_lan_ip;
             if (typeof showToast === 'function') {
-              showToast(`Upstream matches 10.0.0.x. Repeater LAN shifted to http://${data.new_lan_ip} to prevent routing collision.`, 'info');
+              showToast(`Upstream overlaps LAN subnet. LAN shifted to http://${data.new_lan_ip} cleanly.`, 'info');
             }
           }
         }
+        return data;
       } catch (e) {
         console.warn('fetchRepeaterStatus error:', e);
+        return null;
       }
     }
 
-    async function scanRepeaterWifi() {
-      if (!_repeaterEnabled) {
-        if (typeof showToast === 'function') showToast('Enable wireless repeater controls before scanning', 'info');
-        return;
+    function scoreRepeaterCandidate(net) {
+      const sig = parseInt(net.signal_dbm, 10) || -90;
+      const is5g = (net.band === '5GHz') || ((parseInt(net.freq, 10) || 0) > 4000);
+      const w = parseInt(net.width, 10) || ((net.htmode || '').includes('160') ? 160 : ((net.htmode || '').includes('80') ? 80 : 20));
+      let bonus = 0;
+      if (is5g && sig >= -76) {
+        bonus += 34;
+        if (w >= 160) bonus += 16;
+        else if (w >= 80) bonus += 10;
+        if ((net.htmode || '').startsWith('HE')) bonus += 6;
+      } else if (is5g && sig >= -82) {
+        bonus += 14;
       }
+      return sig + bonus;
+    }
+
+    async function scanRepeaterWifi() {
       if (_isRepeaterScanning) return;
       _isRepeaterScanning = true;
       const btn = document.getElementById('btnScanRepeater');
@@ -20649,10 +21017,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       try {
+        await fetchRepeaterStatus();
         const res = await apiFetch('/cgi-bin/wifi_scan?action=scan&source=repeater');
         const data = await res.json();
         if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Unable to scan for Wi-Fi networks');
-        fetchRepeaterStatus();
 
         _repeaterScanResults = data.networks || [];
         if (!listContainer) return;
@@ -20662,33 +21030,52 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           return;
         }
 
-        // Sort by signal strength descending
-        _repeaterScanResults.sort((a, b) => (parseInt(b.signal_dbm) || -100) - (parseInt(a.signal_dbm) || -100));
+        // Smart ranking: prioritize connected uplink, then strong 5 GHz Wi-Fi 6 / wide channels, then signal
+        _repeaterScanResults.sort((a, b) => {
+          const aConn = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (a.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (a.ssid === _activeRepeaterUplink.ssid && a.device === _activeRepeaterUplink.device));
+          const bConn = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (b.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (b.ssid === _activeRepeaterUplink.ssid && b.device === _activeRepeaterUplink.device));
+          if (aConn !== bConn) return aConn ? -1 : 1;
+          return scoreRepeaterCandidate(b) - scoreRepeaterCandidate(a);
+        });
 
+        let recAssigned = false;
         listContainer.innerHTML = _repeaterScanResults.map((net, idx) => {
-          const sig = parseInt(net.signal_dbm) || -80;
+          const sig = parseInt(net.signal_dbm, 10) || -80;
           let sigColor = '#10b981';
           if (sig < -75) sigColor = '#ef4444';
           else if (sig < -65) sigColor = '#f59e0b';
 
           const band = net.band || (net.freq > 4000 ? '5GHz' : '2.4GHz');
-          const bandBadge = band === '5GHz' ? 'card-badge cyan' : 'card-badge emerald';
+          const bandBadge = band === '5GHz' ? 'card-badge cyan opmode-badge-keep' : 'card-badge emerald opmode-badge-keep';
           const safeSsid = escapeHtml(net.ssid || 'Hidden Network');
-          const htLabel = net.htmode ? ` &bull; ${escapeHtml(net.htmode)}` : '';
+          const widthNum = parseInt(net.width, 10) || ((net.htmode || '').includes('160') ? 160 : 0);
+          const isCurr = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (net.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (net.ssid === _activeRepeaterUplink.ssid && net.device === _activeRepeaterUplink.device));
+          const showRec = !isCurr && !recAssigned && band === '5GHz' && sig >= -76;
+          if (showRec) recAssigned = true;
+
+          const widthBadge = (widthNum >= 160)
+            ? `<span class="card-badge gold opmode-badge-keep" style="font-size:9px; font-weight:800;">${escapeHtml(net.htmode || '160MHz')}</span>`
+            : (net.htmode ? `<span style="font-size:10px; color:var(--text-sub); font-weight:600; font-family:var(--font-mono); opacity:0.85;">${escapeHtml(net.htmode)}</span>` : '');
+          const statusPill = isCurr
+            ? '<span class="card-badge emerald opmode-badge-keep" style="font-size:9px; font-weight:800;">CONNECTED</span>'
+            : (showRec ? '<span class="card-badge purple opmode-badge-keep" style="font-size:9px; font-weight:800;">FASTEST 5G</span>' : '');
+          const secShort = (!net.encryption || /open|none/i.test(net.encryption)) ? 'Open' : (/sae/i.test(net.encryption) ? 'WPA2/WPA3' : 'WPA2');
 
           return `
-            <div class="setting-row-item" style="padding:10px 14px; border-bottom:1px solid var(--border-sub); display:flex; align-items:center; justify-content:space-between;">
-              <div class="setting-label-col" style="min-width:0;">
-                <div style="display:flex; align-items:center; gap:8px;">
+            <div class="repeater-net-row${isCurr ? ' is-connected' : ''}">
+              <div class="setting-label-col" style="min-width:0; flex:1;">
+                <div class="repeater-net-badges">
                   <span class="${bandBadge}" style="font-size:9px; font-weight:800; flex-shrink:0;">${band}</span>
                   <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${safeSsid}</span>
+                  ${statusPill}
+                  ${widthBadge}
                 </div>
-                <span class="setting-label-sub" style="margin-top:2px; font-size:11px;">
-                  Ch ${net.channel || '--'}${htLabel} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${escapeHtml(net.encryption || 'Open')}
+                <span class="setting-label-sub" style="margin-top:3px; font-size:11px;">
+                  Ch ${net.channel || '--'} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${secShort}
                 </span>
               </div>
               <div class="setting-control-col" style="flex-shrink:0;">
-                <button type="button" class="mh-btn btn-sm" onclick="openRepeaterConnectModal(${idx})" style="padding:5px 12px; font-size:11px; font-weight:700;">CONNECT</button>
+                <button type="button" class="mh-btn btn-sm${isCurr ? ' btn-secondary' : ''}" onclick="openRepeaterConnectModal(${idx})" style="padding:5px 12px; font-size:11px; font-weight:700;">${isCurr ? 'SWITCH / EDIT' : 'CONNECT'}</button>
               </div>
             </div>
           `;
@@ -20701,12 +21088,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } finally {
         _isRepeaterScanning = false;
         if (btn) btn.classList.remove('btn-scanning');
-        if (sub) sub.textContent = 'Scan starts when repeater is enabled; choose a hotspot to connect';
+        if (sub) sub.textContent = 'Fastest 5 GHz Wi-Fi 6 uplinks prioritized automatically';
       }
     }
 
     function openRepeaterConnectModal(idx) {
       const net = idx && typeof idx === 'object' ? idx : (_repeaterScanResults[idx] || {});
+      _lastRepeaterNet = net && net.ssid ? { ...net } : _lastRepeaterNet;
       const isHiddenNetwork = net.hidden === true;
       const overlay = document.getElementById('repeaterConnectModalOverlay');
       if (!overlay) return;
@@ -20726,12 +21114,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const hiddenNetwork = document.getElementById('repHiddenNetwork');
       const hiddenTopControls = document.getElementById('repHiddenTopControls');
       const manualEncryption = document.getElementById('repManualEncryption');
+      const mirrorRow = document.getElementById('repMirrorSsidRow');
+      const mirrorChk = document.getElementById('repMirrorSsidToggle');
+      const errBox = document.getElementById('repConnectInlineError');
+      const submitBtn = document.getElementById('btnSubmitRepeaterConnect');
       const encryption = net.encryption || (isHiddenNetwork ? 'WPA2/WPA3 PSK' : '');
 
       if (titleEl) titleEl.textContent = isHiddenNetwork ? 'Connect to Hidden Wi-Fi' : `Connect to ${net.ssid || 'Wi-Fi Uplink'}`;
       if (subEl) subEl.textContent = isHiddenNetwork
         ? 'Enter hidden SSID, security type, and password'
-        : `${net.band || 'Wi-Fi'}${net.channel ? ' · Ch ' + net.channel : ''} · Enter Wi-Fi password`;
+        : `${net.band || 'Wi-Fi'}${net.channel ? ' • Ch ' + net.channel : ''}${net.htmode ? ' • ' + net.htmode : ''} • Auto channel & speed match`;
       if (ssidGroup) ssidGroup.style.display = isHiddenNetwork ? 'block' : 'none';
       if (targetSsid) {
         targetSsid.value = net.ssid || '';
@@ -20747,6 +21139,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (targetKey) targetKey.value = '';
       if (hiddenTopControls) hiddenTopControls.style.display = isHiddenNetwork ? 'grid' : 'none';
       if (manualEncryption) manualEncryption.value = 'sae-mixed';
+      if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'CONNECT'; }
+      const curMode = (_opModeState && _opModeState.mode) || 'repeater';
+      if (mirrorRow) mirrorRow.style.display = (curMode === 'repeater') ? 'flex' : 'none';
+      if (mirrorChk) mirrorChk.checked = false;
 
       const isEnc = encryption && !encryption.toLowerCase().includes('none') && !encryption.toLowerCase().includes('open');
       if (keyGroup) keyGroup.style.display = isEnc ? 'block' : 'none';
@@ -20804,22 +21201,34 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const radio = document.getElementById('repTargetRadio')?.value || 'auto';
       const hiddenNetwork = document.getElementById('repHiddenNetwork')?.value === '1';
       const manualEncryption = document.getElementById('repManualEncryption')?.value || 'psk2';
+      const mirrorSsid = !!document.getElementById('repMirrorSsidToggle')?.checked;
+      const errBox = document.getElementById('repConnectInlineError');
+      const submitBtn = document.getElementById('btnSubmitRepeaterConnect');
       const finalEnc = hiddenNetwork ? manualEncryption : enc;
       const isEnc = finalEnc && !finalEnc.toLowerCase().includes('none') && !finalEnc.toLowerCase().includes('open');
 
+      const showModalErr = (msg) => {
+        if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+        else showToast(msg, 'error');
+      };
+
       if (!ssid || ssid.length > 32) {
-        showToast('Enter a Wi-Fi name between 1 and 32 characters', 'error');
-        return;
-      }
-      if (isEnc && key.length > 0 && (key.length < 8 || key.length > 63)) {
-        showToast('Wi-Fi password must be 8-63 characters', 'error');
+        showModalErr('Enter a Wi-Fi name between 1 and 32 characters');
         return;
       }
       if (isEnc && key.length === 0) {
-        showToast('Enter Wi-Fi password to connect', 'error');
+        showModalErr('Enter Wi-Fi password to connect');
+        document.getElementById('repTargetKey')?.focus();
         return;
       }
+      if (isEnc && (key.length < 8 || key.length > 63)) {
+        showModalErr('Wi-Fi password must be 8-63 characters');
+        document.getElementById('repTargetKey')?.focus();
+        return;
+      }
+      if (errBox) errBox.style.display = 'none';
 
+      _lastRepeaterNet = { ssid, bssid, band, channel, htmode, encryption: finalEnc, hidden: hiddenNetwork };
       const payload = {
         action: 'connect',
         ssid,
@@ -20831,12 +21240,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         band,
         channel,
         htmode,
+        mirror_ssid: mirrorSsid,
+        mirror_band: 'all',
         bssid: bssid || undefined
       };
 
-      showToast(`Connecting to ${ssid}...`, 'info');
-      closeRepeaterConnectModal();
-
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'CONNECTING...'; }
       try {
         const res = await apiFetch('/cgi-bin/wifi_connect', {
           method: 'POST',
@@ -20845,14 +21254,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          showToast(data.message || 'Connecting to uplink...', 'success');
-          setTimeout(fetchRepeaterStatus, 3500);
-          setTimeout(refreshOperationModeBadge, 4500);
+          closeRepeaterConnectModal();
+          showToast(data.message || `Connecting to ${ssid}...`, 'info', 8000);
+          setTimeout(() => fetchRepeaterStatus(1), 1200);
+          startRepeaterStatusPolling(ssid);
         } else {
-          showToast(data?.message || 'Connection failed', 'error');
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'CONNECT'; }
+          showModalErr(data?.message || 'Connection failed');
         }
       } catch (e) {
-        showToast('Connect error: ' + e.message, 'error');
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'CONNECT'; }
+        showModalErr('Connect error: ' + e.message);
       }
     }
 
@@ -20866,8 +21278,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           body: JSON.stringify({ action: 'disconnect' })
         });
         const data = await res.json();
+        stopRepeaterStatusPolling();
         showToast(data.message || 'Uplink disconnected', 'success');
-        setTimeout(fetchRepeaterStatus, 2000);
+        if (data.lan_ip && data.lan_ip !== window.location.hostname) {
+          waitForRouterReachableAndRedirect(data.lan_ip, '#setting=acc-operation-mode');
+        } else {
+          setTimeout(() => {
+            fetchRepeaterStatus();
+            if (typeof loadOperationModePage === 'function') loadOperationModePage();
+          }, 1500);
+        }
       } catch (e) {
         showToast('Disconnect error: ' + e.message, 'error');
       }
@@ -21200,8 +21620,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function saveWifiSettings() {
       try {
+        const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
         const payload = {
           action: 'set',
+          country: curCC,
+          country_2g: curCC,
+          country_5g: curCC,
           master_enabled: document.getElementById('wifiMasterToggle')?.checked ? 1 : 0,
           enable_2g: document.getElementById('wifi2gEnable')?.checked ? 1 : 0,
           ssid_2g: document.getElementById('wifi2gSsid')?.value || 'MAXNET',
@@ -21229,8 +21653,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          showToast('Wi-Fi settings applied successfully!', 'success');
-          setTimeout(fetchWifiConfig, 1500);
+          showToast(data.message || 'Wi-Fi settings applied successfully!', data.adjusted ? 'info' : 'success');
+          setTimeout(fetchWifiConfig, 2200);
         } else {
           showToast(data?.message || 'Failed to apply Wi-Fi settings', 'error');
         }
@@ -22286,9 +22710,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (role === 'repeater') {
         rows += `<div class="setting-section-header">Wi-Fi Repeater Settings</div>`;
-        rows += buildRoleNavRow('Wi-Fi Uplink', ww.active ? `Connected via ${ww.iface || 'STA'} (${data.relayd_available ? 'relayd L2 Bridge' : 'Proxy Bridge'})` : 'Scan & pick an upstream Wi-Fi network', ww.active ? 'Up' : 'Setup', "openSettingPage('acc-repeater')");
-        rows += buildRoleNavRow('SSID', ww.ssid || 'No uplink SSID selected', '', "openSettingPage('acc-repeater')");
-        rows += buildRoleNavRow('Password', ww.ssid ? 'Update uplink Wi-Fi passphrase' : 'Set Wi-Fi SSID first', '', ww.ssid ? "openSettingModal('repeater_password')" : "openSettingPage('acc-repeater')");
+        rows += buildRoleNavRow('Wi-Fi Uplink', ww.active ? `Connected via ${ww.iface || 'STA'} (${data.relayd_available ? 'relayd L2 Bridge' : 'Proxy Bridge'})` : 'Scan & pick an upstream Wi-Fi network below (Web UI & DHCP stay active until connected)', ww.active ? 'Up' : 'Scan', "focusOpModeWifiUplink(true)");
+        rows += buildRoleNavRow('SSID', ww.ssid || 'No uplink SSID selected yet', '', "focusOpModeWifiUplink(true)");
+        rows += buildRoleNavRow('Password', ww.ssid ? 'Update uplink Wi-Fi passphrase' : 'Pick a Wi-Fi network below', '', ww.ssid ? "openSettingModal('repeater_password')" : "focusOpModeWifiUplink(true)");
         rows += `
           <div class="setting-row-item">
             <div class="setting-label-col">
@@ -22330,7 +22754,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         rows += buildRoleStaticIpRows(data);
       } else if (role === 'wisp') {
         rows += `<div class="setting-section-header">WISP Router Settings</div>`;
-        rows += buildRoleNavRow('Wi-Fi WAN', ww.ssid ? `${ww.ssid} · ${ww.active ? `${ww.signal_dbm ?? '--'} dBm (${ww.ip || 'Connecting'})` : 'Connecting...'}` : 'Scan & connect to Wireless ISP hotspot', ww.active ? 'Online' : 'Setup', "openSettingPage('acc-repeater')");
+        rows += buildRoleNavRow('Wi-Fi WAN', ww.ssid ? `${ww.ssid} · ${ww.active ? `${ww.signal_dbm ?? '--'} dBm (${ww.ip || 'Connecting'})` : 'Scan or reconnect below'}` : 'Scan & connect to Wireless ISP hotspot below', ww.active ? 'Online' : 'Scan', "focusOpModeWifiUplink(true)");
         rows += buildRoleNavRow('NAT', data.nat_enabled !== false ? 'WWAN zone Masquerade & Firewall active' : 'NAT disabled', 'Active', "openSettingPage('acc-security')");
         rows += buildRoleNavRow('DHCP', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '10.0.0.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
         rows += buildRoleNavRow('Local LAN / Wi-Fi', 'Manage private local subnet & Wi-Fi radios', '', "openSettingPage('acc-network')");
@@ -22401,10 +22825,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setRadioRowState('opModeBtnWisp', role === 'wisp');
 
       renderRoleConfigPanel(data);
+      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
+      if (uplinkPanel) {
+        const showUplink = (role === 'repeater' || role === 'wisp' || (data.wwan && data.wwan.active));
+        uplinkPanel.style.display = showUplink ? 'block' : 'none';
+        if (showUplink && typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
+      }
       if (role !== 'mesh_node') {
         renderOpModeApLists(_apDevicesCache);
       }
       applyRoleRestrictions(role, data);
+    }
+
+    function focusOpModeWifiUplink(autoScan = false) {
+      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
+      if (uplinkPanel) {
+        uplinkPanel.style.display = 'block';
+        uplinkPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
+      if (autoScan && typeof scanRepeaterWifi === 'function') scanRepeaterWifi();
     }
 
     async function selectRouterRole(targetRole) {
@@ -22416,11 +22856,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       const rolePrompts = {
         router: 'Enable full routing, WAN, DHCP server, NAT firewall, DNS, and QoS.',
-        mesh_node: 'Switch to Mesh Node mode, request pairing from Main Router, and sync SSID & 802.11r/k/v roaming.',
-        ap: 'Bridge ports with upstream router and run standalone Wi-Fi AP radios without DHCP server.',
-        repeater: 'Connect to an upstream Wi-Fi network as a wireless repeater.',
-        bridge: 'Turn this router into a transparent Layer-2 WAN/LAN switch bridge with optional 802.1Q VLAN.',
-        wisp: 'Use Wi-Fi as WAN uplink with full NAT firewall and local DHCP for your LAN & Wi-Fi.'
+        mesh_node: 'Switch to Mesh Node mode using upstream DHCP (with 10.0.0.254 recovery IP if unplugged), pairing, and SSID/roaming sync.',
+        ap: 'Bridge ports with Main Router via DHCP (with 10.0.0.254 recovery IP if unplugged) and run standalone Wi-Fi AP radios.',
+        repeater: 'Switch to Wi-Fi Repeater Mode. Your current LAN IP, DHCP server, and Web UI stay active until you scan and connect an upstream Wi-Fi network.',
+        bridge: 'Turn this router into a Layer-2 switch bridge using DHCP (with 10.0.0.254 recovery IP if unplugged) and optional 802.1Q VLAN.',
+        wisp: 'Use Wi-Fi as WAN uplink with NAT firewall and private local DHCP for your LAN & Wi-Fi.'
       };
       const ok = await customConfirm(
         rolePrompts[role] || `Switch router role to ${getRoleDisplayLabel(role)}?`,
@@ -22440,10 +22880,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const data = await res.json();
         if (data.status === 'ok') {
           showToast(data.message || `${getRoleDisplayLabel(role)} mode activated`, 'success');
-          if ((role === 'router' || role === 'wisp') && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
-            setTimeout(() => { window.location.href = `http://${data.redirect_ip}/#setting=acc-operation-mode`; }, 4500);
+          if (data.redirect_ip && data.redirect_ip !== window.location.hostname) {
+            waitForRouterReachableAndRedirect(data.redirect_ip, '#setting=acc-operation-mode');
           } else {
-            setTimeout(loadOperationModePage, 4000);
+            setTimeout(async () => {
+              await loadOperationModePage();
+              if (role === 'repeater' || role === 'wisp') {
+                focusOpModeWifiUplink(true);
+              }
+            }, 1800);
           }
         } else {
           showToast(data.message || 'Role switch failed', 'error');
@@ -22528,7 +22973,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function openOpModeRepeaterAction() {
-      openSettingPage('acc-repeater');
+      openSettingPage('acc-operation-mode');
+      setTimeout(() => { if (typeof focusOpModeWifiUplink === 'function') focusOpModeWifiUplink(true); }, 150);
     }
 
     function setModalApIpType(t) {
@@ -22583,7 +23029,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (data.status === 'ok') {
           showToast(data.message || 'Node IP settings updated', 'success');
           if (ipType === 'static' && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
-            setTimeout(() => { window.location.href = `http://${data.redirect_ip}/#setting=acc-operation-mode`; }, 4500);
+            waitForRouterReachableAndRedirect(data.redirect_ip, '#setting=acc-operation-mode');
           } else {
             setTimeout(loadOperationModePage, 4000);
           }
@@ -23349,28 +23795,31 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (wm.field === 'channel') {
         titleEl.textContent = `${wm.bandTitle} Operating Channel`;
         descEl.textContent = `Select frequency channel for this Mesh Node's ${wm.bandTitle} radio.`;
+        const nodeCC = String(wm.bandObj.country || window._cachedMainCountry || 'US').toUpperCase();
+        const eff = wm.band === '5g' ? getEffective5gCaps(nodeCC, null) : null;
         const opts = wm.band === '2g'
           ? [['auto', 'Auto'], ['1', 'Ch 1'], ['6', 'Ch 6'], ['11', 'Ch 11'], ['2', 'Ch 2'], ['3', 'Ch 3'], ['4', 'Ch 4'], ['5', 'Ch 5'], ['7', 'Ch 7'], ['8', 'Ch 8'], ['9', 'Ch 9'], ['10', 'Ch 10']]
-          : [['auto', 'Auto'], ['36', 'Ch 36'], ['40', 'Ch 40'], ['44', 'Ch 44'], ['48', 'Ch 48'], ['52', 'Ch 52 (DFS)'], ['56', 'Ch 56 (DFS)'], ['60', 'Ch 60 (DFS)'], ['64', 'Ch 64 (DFS)'], ['100', 'Ch 100 (DFS)'], ['132', 'Ch 132 (DFS)'], ['149', 'Ch 149'], ['153', 'Ch 153'], ['157', 'Ch 157'], ['161', 'Ch 161'], ['165', 'Ch 165']];
+          : build5gChannelOptions(eff, wm.cur);
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Channel</label>
             <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              ${opts.map(([v, l]) => `<option value="${v}" ${wm.cur === v ? 'selected' : ''}>${l}</option>`).join('')}
+              ${opts.map(([v, l]) => `<option value="${escapeHtml(v)}" ${wm.cur === v ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}
             </select>
           </div>
         `;
       } else if (wm.field === 'htmode') {
         titleEl.textContent = `${wm.bandTitle} Channel Width`;
         descEl.textContent = `Select channel bandwidth for this Mesh Node's ${wm.bandTitle} radio.`;
+        const nodeCC = String(wm.bandObj.country || window._cachedMainCountry || 'US').toUpperCase();
         const opts = wm.band === '2g'
-          ? [['HE20', '20 MHz (Best Range)'], ['HE40', '40 MHz'], ['HT20', '20 MHz Legacy']]
-          : [['HE80', '80 MHz (Recommended)'], ['HE160', '160 MHz (Ultra-Wide)'], ['HE40', '40 MHz'], ['HE20', '20 MHz']];
+          ? [{ value: 'HE20', label: '20 MHz (Best Range)' }, { value: 'HE40', label: '40 MHz' }, { value: 'HT20', label: '20 MHz Legacy' }]
+          : build5gBandwidthOptions(getEffective5gCaps(nodeCC, null), wm.bandObj.channel || 'auto', nodeCC);
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Channel Width</label>
             <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              ${opts.map(([v, l]) => `<option value="${v}" ${wm.cur === v ? 'selected' : ''}>${l}</option>`).join('')}
+              ${opts.map(o => `<option value="${escapeHtml(o.value)}" ${wm.cur === o.value ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHtml(o.label)}</option>`).join('')}
             </select>
           </div>
         `;
@@ -23424,7 +23873,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       if (wm.field === 'channel' || wm.field === 'htmode') {
         const val = document.getElementById('modalSelect_' + key)?.value || '';
-        return saveRemoteApWifiPatch({ [`${wm.field}_${wm.band}`]: val });
+        const patch = { [`${wm.field}_${wm.band}`]: val };
+        if (wm.band === '5g') {
+          const nodeCC = String(wm.bandObj.country || window._cachedMainCountry || 'US').toUpperCase();
+          const eff = getEffective5gCaps(nodeCC, null);
+          if (wm.field === 'htmode' && (val === 'HE160' || val === 'VHT160')) {
+            const curCh = String(wm.bandObj.channel || 'auto');
+            if (curCh !== 'auto' && !eff.channels160.includes(curCh)) {
+              patch.channel_5g = eff.channels160.includes('100') ? '100' : (eff.channels160[0] || '36');
+            }
+          } else if (wm.field === 'channel') {
+            const curHt = String(wm.bandObj.htmode || 'HE80');
+            if ((curHt === 'HE160' || curHt === 'VHT160') && val !== 'auto' && !eff.channels160.includes(val)) {
+              patch.htmode_5g = curHt === 'VHT160' ? 'VHT80' : 'HE80';
+            }
+          }
+        }
+        return saveRemoteApWifiPatch(patch);
       }
       return true;
     }
@@ -24003,6 +24468,7 @@ if (typeof window !== 'undefined') {
     openOpModeSwitchModal,
     closeOpModeSwitchModal,
     openOpModeRepeaterAction,
+    focusOpModeWifiUplink,
     setModalApIpType,
     setOpModeApIpType,
     submitOpModeSwitch,
@@ -24535,6 +25001,7 @@ export {
   updateRepeaterManualSecurity,
   submitRepeaterConnect,
   disconnectRepeaterWifi,
+  retryLastRepeaterConnect,
   fetchHwGesturesConfig,
   toggleHwLedAuto,
   openDhcpHistoryModal,
@@ -24567,6 +25034,7 @@ export {
   openOpModeSwitchModal,
   closeOpModeSwitchModal,
   openOpModeRepeaterAction,
+  focusOpModeWifiUplink,
   setModalApIpType,
   setOpModeApIpType,
   submitOpModeSwitch,

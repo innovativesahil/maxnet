@@ -53,18 +53,38 @@ EOF_MAC
 }
 
 if [ "$ACTION" = "disconnect" ]; then
-    rm -f /tmp/maxnet_repeater_subnet_shifted 2>/dev/null
-    uci -q delete wireless.wwan
-    uci -q delete network.wwan
-    uci -q delete network.repeater_bridge
-    uci -q del_list firewall.@zone[1].network='wwan'
-    uci commit wireless
-    uci commit network
-    uci commit firewall
-    /etc/init.d/network reload >/dev/null 2>&1
-    /sbin/wifi reload >/dev/null 2>&1
-    ( sleep 2; /etc/init.d/firewall reload >/dev/null 2>&1 ) &
-    jq -n '{"status": "ok", "message": "Disconnected Wi-Fi WAN"}'
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip /tmp/maxnet_wifi_connect_pending /tmp/maxnet_wifi_connect_ts 2>/dev/null
+    MESH_MODE_CUR=$(uci -q get maxnet_mesh.local.mode || echo "router")
+    RESTORE_LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+    if [ "$MESH_MODE_CUR" = "repeater" ]; then
+        RESTORE_LAN_IP=$(uci -q get maxnet_mesh.backup.lan_ip || echo "$RESTORE_LAN_IP")
+        [ -n "$RESTORE_LAN_IP" ] || RESTORE_LAN_IP="10.0.0.1"
+    fi
+    jq -n --arg lan_ip "$RESTORE_LAN_IP" '{"status": "ok", "lan_ip": $lan_ip, "message": "Disconnected Wi-Fi Uplink"}'
+    (
+        sleep 1
+        uci -q set wireless.wwan.disabled='1'
+        uci -q delete network.wwan
+        uci -q delete network.wwan6
+        uci -q delete network.repeater_bridge
+        uci commit wireless
+        uci commit network
+        if [ "$MESH_MODE_CUR" = "repeater" ] && type teardown_repeater_to_stage1 >/dev/null 2>&1; then
+            /sbin/wifi reload >/dev/null 2>&1 || true
+            teardown_repeater_to_stage1 "$RESTORE_LAN_IP" >/dev/null 2>&1
+        else
+            type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '1' || {
+                uci -q del_list firewall.@zone[1].network='wwan'
+                uci -q del_list firewall.@zone[1].network='wwan6'
+                uci commit firewall
+            }
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            /sbin/wifi reload >/dev/null 2>&1 || true
+            sleep 2
+            /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        fi
+    ) </dev/null >/dev/null 2>&1 &
     exit 0
 fi
 
@@ -190,20 +210,27 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
                 }
                 /^BSS / {
                     if (emit_if_match()) { emitted=1; exit }
-                    matched=0; ch=0; freq=0; he=0; vht=0; ht40=0; vht_w=20; he_w=20; sec=""
+                    matched=0; ch=0; freq=0; he=0; vht=0; ht40=0; vht_w=20; he_w=20; sec=""; c1=0; c2=0
                     bssid=tolower($2); sub(/\(on$/, "", bssid)
                 }
                 /freq:/ { freq = int($2) }
                 /DS Parameter set: channel/ { ch = int($NF) }
                 /\* primary channel:/ { if (ch == 0) ch = int($NF) }
                 /HT operation:/ { sec = "ht" }
-                /VHT operation:/ { sec = "vht"; vht = 1 }
+                /VHT operation:/ { sec = "vht"; vht = 1; c1 = 0; c2 = 0 }
                 /HE capabilities:|HE Operation:/ { sec = "he"; he = 1 }
                 /\* secondary channel offset: (above|below)/ { ht40 = 1 }
                 /\* STA channel width: any/ { ht40 = 1 }
                 /\* channel width:/ {
                     if (index($0, "160 MHz") > 0) { vht_w = 160; he_w = 160 }
                     else if (index($0, "80 MHz") > 0) { if (vht_w < 80) vht_w = 80; if (he_w < 80) he_w = 80 }
+                }
+                /\* center freq segment 1:/ { c1 = int($NF) }
+                /\* center freq segment 2:/ {
+                    c2 = int($NF)
+                    if (c1 > 0 && c2 > 0 && ((c2 - c1 == 8) || (c1 - c2 == 8))) {
+                        vht_w = 160; he_w = 160
+                    }
                 }
                 /SSID:/ {
                     s = $0; sub(/^.*SSID: /, "", s)
@@ -307,66 +334,71 @@ else
 fi
 [ -n "$MTU" ] && uci set network.wwan.mtu="$MTU" || uci delete network.wwan.mtu 2>/dev/null
 uci set network.wwan.metric="${METRIC:-20}"
-MESH_CUR_ROLE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-if [ "$MESH_CUR_ROLE" = "repeater" ] && command -v relayd >/dev/null 2>&1; then
-    uci set network.repeater_bridge=interface
-    uci set network.repeater_bridge.proto='relay'
-    uci -q delete network.repeater_bridge.network
-    uci add_list network.repeater_bridge.network='lan'
-    uci add_list network.repeater_bridge.network='wwan'
-fi
+uci -q delete network.repeater_bridge
 uci commit network
 
-# Ensure wwan is part of wan firewall zone
-if uci get firewall.@zone[1] >/dev/null 2>&1; then
+# Place wwan initially in wan zone; Stage-2 Repeater hotplug moves it cleanly to lan zone once connected
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+MESH_CUR_ROLE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+if type set_wwan_firewall_zone >/dev/null 2>&1; then
+    set_wwan_firewall_zone 'wan' "$([ "$MESH_CUR_ROLE" = "repeater" ] && echo 0 || echo 1)"
+elif uci get firewall.@zone[1] >/dev/null 2>&1; then
     uci -q del_list firewall.@zone[1].network='wwan'
     uci -q add_list firewall.@zone[1].network='wwan'
     uci commit firewall
 fi
 
-# Align regulatory country, channel, and AP+STA compatible htmode (fixes hostapd apsta_state start_disabled deadlock)
+# Preserve regulatory country unless unset, and align channel/htmode with regulatory 160 MHz blocks
 CUR_CC=$(uci -q get wireless."$DEVICE".country)
-if [ "$TARGET_BAND" = "5g" ]; then
-    if [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ] || [ "$CUR_CC" = "IN" ]; then
-        uci set wireless."$DEVICE".country="US"
-    fi
-else
-    if [ -n "$CHANNEL" ] && [ "$CHANNEL" -ge 12 ] 2>/dev/null && { [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ] || [ "$CUR_CC" = "US" ]; }; then
-        uci set wireless."$DEVICE".country="IN"
-    elif [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ]; then
-        uci set wireless."$DEVICE".country="US"
-    fi
+if [ -z "$CUR_CC" ]; then
+    CUR_CC="US"
+    uci set wireless."$DEVICE".country="US"
 fi
 
 if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
     uci set wireless."$DEVICE".channel="$CHANNEL"
 fi
 
-# Match htmode to upstream AP width (avoid HE160/HE80 mismatch preventing hostapd start)
+# Match htmode to upstream AP width within regulatory limits (avoid HE160/HE80 mismatch preventing hostapd start)
 APPLY_HT=""
 case "$HTMODE" in
     NOHT|HT20|HT40|HT40+|HT40-|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160)
         APPLY_HT="$HTMODE"
         ;;
 esac
+clamp_5g_htmode() {
+    local ht="$1" ch="$2" cc="$3"
+    case "$ht" in
+        HE160|VHT160)
+            local down="HE80"
+            [ "$ht" = "VHT160" ] && down="VHT80"
+            case "$cc" in
+                00|IN)
+                    printf '%s' "$down"; return ;;
+                AU)
+                    case "$ch" in
+                        36|40|44|48|52|56|60|64|auto|"") ;;
+                        *) printf '%s' "$down"; return ;;
+                    esac
+                    ;;
+            esac
+            case "$ch" in
+                36|40|44|48|52|56|60|64|100|104|108|112|116|120|124|128|auto|"") ;;
+                *) printf '%s' "$down"; return ;;
+            esac
+            ;;
+    esac
+    printf '%s' "$ht"
+}
 if [ -n "$APPLY_HT" ]; then
     if [ "$TARGET_BAND" = "5g" ]; then
-        case "$CHANNEL" in
-            149|153|157|161|165)
-                [ "$APPLY_HT" = "HE160" ] && APPLY_HT="HE80"
-                [ "$APPLY_HT" = "VHT160" ] && APPLY_HT="VHT80"
-                ;;
-        esac
+        APPLY_HT=$(clamp_5g_htmode "$APPLY_HT" "$CHANNEL" "$CUR_CC")
     fi
     uci set wireless."$DEVICE".htmode="$APPLY_HT"
 elif [ "$TARGET_BAND" = "5g" ]; then
     CUR_HT=$(uci -q get wireless."$DEVICE".htmode || echo "HE80")
-    case "$CHANNEL" in
-        149|153|157|161|165)
-            [ "$CUR_HT" = "HE160" ] && uci set wireless."$DEVICE".htmode="HE80"
-            [ "$CUR_HT" = "VHT160" ] && uci set wireless."$DEVICE".htmode="VHT80"
-            ;;
-    esac
+    CLAMPED_HT=$(clamp_5g_htmode "$CUR_HT" "${CHANNEL:-$(uci -q get wireless."$DEVICE".channel)}" "$CUR_CC")
+    [ "$CLAMPED_HT" != "$CUR_HT" ] && uci set wireless."$DEVICE".htmode="$CLAMPED_HT"
 fi
 uci set wireless."$DEVICE".noscan='1'
 uci set wireless."$DEVICE".legacy_rates='0'
@@ -393,15 +425,22 @@ else
     uci -q delete wireless.wwan.bssid
 fi
 
-# Blacklist own AP BSSID(s) on wwan so same-SSID repeaters never attempt self-association
+# Blacklist own AP BSSID(s) on wwan (deduplicated) so same-SSID repeaters never attempt self-association
 uci -q delete wireless.wwan.bssid_blacklist
+_bl_seen=" "
 for ap_sec in default_radio0 default_radio1; do
-    own_bssid=$(uci -q get wireless."$ap_sec".macaddr || true)
-    [ -n "$own_bssid" ] && uci add_list wireless.wwan.bssid_blacklist="$own_bssid"
+    own_bssid=$(uci -q get wireless."$ap_sec".macaddr 2>/dev/null | tr 'A-Z' 'a-z')
+    [ -n "$own_bssid" ] || continue
+    case "$_bl_seen" in *" $own_bssid "*) continue ;; esac
+    _bl_seen="${_bl_seen}${own_bssid} "
+    uci add_list wireless.wwan.bssid_blacklist="$own_bssid"
 done
 for w_ap in $(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | grep -E 'ap[0-9]+$'); do
-    live_bssid=$(cat "/sys/class/net/${w_ap}/address" 2>/dev/null)
-    [ -n "$live_bssid" ] && uci add_list wireless.wwan.bssid_blacklist="$live_bssid"
+    live_bssid=$(cat "/sys/class/net/${w_ap}/address" 2>/dev/null | tr 'A-Z' 'a-z')
+    [ -n "$live_bssid" ] || continue
+    case "$_bl_seen" in *" $live_bssid "*) continue ;; esac
+    _bl_seen="${_bl_seen}${live_bssid} "
+    uci add_list wireless.wwan.bssid_blacklist="$live_bssid"
 done
 
 MAPPED_ENC="none"
@@ -451,65 +490,24 @@ fi
 
 uci commit wireless
 
-/etc/init.d/network reload >/dev/null 2>&1
-/sbin/wifi reload >/dev/null 2>&1
+# Mark pending interactive Wi-Fi connect so hotplug waits briefly for UI status poll to capture redirect IP
+rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip 2>/dev/null
+date +%s > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
+logger -t maxnet_wifi "CONNECT_START ssid=$SSID device=$DEVICE" 2>/dev/null || true
+touch /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 
-# Background probe: ensure STA link brings up fw4 rules & resolve LAN/WWAN subnet collision
-rm -f /tmp/maxnet_repeater_subnet_shifted 2>/dev/null
 (
-    for i in $(seq 1 20); do
-        sleep 1
-        WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
-        IFNAME=$(echo "$WWAN_JSON" | jq -r '.device // .l3_device // empty' 2>/dev/null)
-        WWAN_IP=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
-        WWAN_MASK=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null)
-        if [ -n "$IFNAME" ] && ip link show "$IFNAME" 2>/dev/null | grep -q "UP"; then
-            iw dev "$IFNAME" set power_save off >/dev/null 2>&1 || true
-            ip link set dev "$IFNAME" txqueuelen 2000 >/dev/null 2>&1 || true
-            command -v ethtool >/dev/null 2>&1 && ethtool -K "$IFNAME" rx-gro-list off rx-udp-gro-forwarding on >/dev/null 2>&1 || true
-            for _rxq in /sys/class/net/"$IFNAME"/queues/rx-*; do
-                [ -d "$_rxq" ] || continue
-                echo f > "$_rxq/rps_cpus" 2>/dev/null || true
-                echo 4096 > "$_rxq/rps_flow_cnt" 2>/dev/null || true
-            done
-            /sbin/ifup wwan >/dev/null 2>&1
-            WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
-            WWAN_IP=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
-            if [ -n "$WWAN_IP" ] && [ "$WWAN_IP" != "null" ]; then
-                MESH_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-                if [ "$MESH_MODE" = "repeater" ] && command -v relayd >/dev/null 2>&1; then
-                    /etc/init.d/relayd restart >/dev/null 2>&1 || true
-                elif [ "$MESH_MODE" != "ap" ] && [ "$MESH_MODE" != "mesh_node" ] && [ "$MESH_MODE" != "bridge" ]; then
-                    LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-                    WWAN_PFX=$(echo "$WWAN_IP" | awk -F. '{print $1"."$2"."$3}')
-                    LAN_PFX=$(echo "${LAN_IP:-10.0.0.1}" | awk -F. '{print $1"."$2"."$3}')
-                    if [ "$WWAN_PFX" = "$LAN_PFX" ]; then
-                        NEW_IP="10.0.10.1"
-                        [ "$WWAN_PFX" = "10.0.10" ] && NEW_IP="10.0.20.1"
-                        uci -q delete network.lan.ipaddr
-                        uci set network.lan.ipaddr="$NEW_IP"
-                        uci set network.lan.netmask="255.255.255.0"
-                        uci -q delete dhcp.lan.dhcp_option
-                        uci add_list dhcp.lan.dhcp_option="3,$NEW_IP"
-                        uci add_list dhcp.lan.dhcp_option="6,$NEW_IP,1.1.1.1,8.8.8.8"
-                        uci commit network
-                        uci commit dhcp
-                        printf "%s" "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
-                        /etc/init.d/network reload >/dev/null 2>&1
-                        /etc/init.d/dnsmasq restart >/dev/null 2>&1
-                    fi
-                fi
-                /etc/init.d/firewall reload >/dev/null 2>&1
-                iw dev "$IFNAME" set power_save off >/dev/null 2>&1 || true
-                break
-            fi
-        fi
-    done
-) &
+    /etc/init.d/network reload >/dev/null 2>&1
+    /sbin/wifi reload >/dev/null 2>&1
+    sleep 3
+    /sbin/ifup wwan >/dev/null 2>&1 || true
+    ( sleep 45; rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true ) &
+) </dev/null >/dev/null 2>&1 &
 
-jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg mirror "$MIRROR_SSID" '{
+jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg mirror "$MIRROR_SSID" --arg mode "$MESH_CUR_ROLE" '{
   status: "ok",
   device: $device,
+  mode: $mode,
   mirrored: ($mirror == "1"),
   message: ("Connecting to " + $ssid + " on " + $device + " (" + $proto + ")")
 }'

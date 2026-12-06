@@ -1,25 +1,58 @@
 #!/bin/sh
-# MAXNET Repeater High-Speed Uplink Hotplug Optimizer (ifup/ifupdate on wwan)
-[ "$INTERFACE" = "wwan" ] || exit 0
-[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+# MAXNET Repeater High-Speed Uplink & Datapath Runtime Optimizer
+[ "$INTERFACE" = "wwan" ] || [ "${1:-}" = "--force" ] || exit 0
+if [ "${1:-}" != "--force" ]; then
+    [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+fi
 
 DEV="${DEVICE:-}"
 if [ -z "$DEV" ] && command -v ubus >/dev/null 2>&1; then
     DEV=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n1)
 fi
-[ -n "$DEV" ] && [ -d "/sys/class/net/$DEV" ] || exit 0
+[ -z "$DEV" ] && DEV=$(ip -4 route show 2>/dev/null | awk '/dev (phy[0-9]+-sta[0-9]+|wlan[0-9]+)/ {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')
 
-iw dev "$DEV" set power_save off 2>/dev/null || true
-ip link set dev "$DEV" txqueuelen 2000 2>/dev/null || true
-if command -v ethtool >/dev/null 2>&1; then
-    ethtool -K "$DEV" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
-    ethtool -K "$DEV" gro on gso on 2>/dev/null || true
+# Helper: enable low-latency GRO forwarding + generous TX ring + RPS/RFS across active interfaces
+tune_netdev() {
+    local nd="$1"
+    [ -n "$nd" ] && [ -d "/sys/class/net/$nd" ] || return 0
+    ip link set dev "$nd" txqueuelen 2000 2>/dev/null || true
+    if command -v ethtool >/dev/null 2>&1; then
+        ethtool -K "$nd" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+        ethtool -K "$nd" gro on gso on 2>/dev/null || true
+    fi
+    for q in /sys/class/net/"$nd"/queues/rx-*; do
+        [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
+        [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+    done
+}
+
+# Helper: dynamically split Wi-Fi vs Ethernet IRQs across separate CPU cores to eliminate Core-3 IRQ contention
+pin_irq_by_pattern() {
+    local pat="$1" cpu="$2" irq
+    for irq in $(awk -v re="$pat" '$0 ~ re { gsub(/:/, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
+        [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
+    done
+}
+
+if [ -n "$DEV" ] && [ -d "/sys/class/net/$DEV" ]; then
+    iw dev "$DEV" set power_save off 2>/dev/null || true
+    tune_netdev "$DEV"
 fi
 
-for q in /sys/class/net/"$DEV"/queues/rx-*; do
-    [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-    [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+# Tune br-lan, Ethernet host CPU port, and AP interfaces alongside STA uplink
+for iface in br-lan eth0 $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
+    tune_netdev "$iface"
 done
+
+sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
+sysctl -w net.core.netdev_budget=1200 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_low_latency=1 >/dev/null 2>&1 || true
+
+NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+if [ "${NCPU:-1}" -ge 4 ]; then
+    pin_irq_by_pattern 'mt7915e|mt7996|mt76|ath11k|qcn9074' '2'
+    pin_irq_by_pattern 'mtk_eth|15100000\.ethernet|edma|nss' '1'
+fi
 
 for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -d "$mtk_dir" ] || continue
@@ -28,8 +61,8 @@ for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
-# Bind repeater l3_device into fw4 software/hardware flowtable immediately after wwan gets an IP
-if command -v nft >/dev/null 2>&1; then
+# Bind repeater l3_device into fw4 software flowtable immediately after wwan gets an IP
+if [ -n "$DEV" ] && command -v nft >/dev/null 2>&1; then
     if ! nft list table inet fw4 2>/dev/null | grep -q "\"$DEV\""; then
         ( /etc/init.d/firewall reload >/dev/null 2>&1 ) &
     fi

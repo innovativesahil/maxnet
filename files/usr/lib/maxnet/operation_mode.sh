@@ -22,6 +22,8 @@ EXTRA_ARG2="${8:-}"
 CFG="maxnet_mesh"
 CFG_FILE="/etc/config/maxnet_mesh"
 
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+
 ensure_cfg() {
     if [ ! -f "$CFG_FILE" ]; then
         cat << 'EOF_MESH' > "$CFG_FILE"
@@ -148,6 +150,7 @@ apply_upstream_ip_config() {
     uci -q delete network.globals.ula_prefix
     uci -q delete network.lan6
     uci -q delete dhcp.wwan
+    type remove_lan_failsafe_iface >/dev/null 2>&1 && remove_lan_failsafe_iface
 
     if [ "$ip_mode" = "static" ] && [ -n "$s_ip" ]; then
         uci -q set network.lan.proto='static'
@@ -199,9 +202,17 @@ restore_lan_dhcp_server() {
     restore_mask=$(uci -q get "${CFG}.backup.netmask" || echo "255.255.255.0")
     [ -z "$restore_mask" ] && restore_mask="255.255.255.0"
 
+    type remove_lan_failsafe_iface >/dev/null 2>&1 && remove_lan_failsafe_iface
+    type flush_relayd_routing_tables >/dev/null 2>&1 && flush_relayd_routing_tables
+    if uci -q get dropbear.main >/dev/null 2>&1 && [ "$(uci -q get dropbear.main.Interface)" != "lan" ]; then
+        uci -q set dropbear.main.Interface='lan'
+        uci -q commit dropbear
+        ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+    fi
     uci -q delete network.lan6
     uci -q delete network.wwan6
     uci -q delete dhcp.wwan
+    uci -q delete dhcp.wwan6
     uci -q delete network.lan.ipaddr
     uci -q delete network.lan.gateway
     uci -q delete network.lan.dns
@@ -233,9 +244,13 @@ restore_lan_dhcp_server() {
     uci -q set dhcp.wan_usb6.ignore='1'
     uci -q delete dhcp.lan.dns 2>/dev/null || true
     uci -q set dhcp.lan.force='1'
-    uci -q delete dhcp.lan.dhcp_option
-    uci -q add_list dhcp.lan.dhcp_option="3,$restore_ip"
-    uci -q add_list dhcp.lan.dhcp_option="6,$restore_ip,1.1.1.1,8.8.8.8"
+    if type sync_lan_dhcp_options >/dev/null 2>&1; then
+        sync_lan_dhcp_options "$restore_ip"
+    else
+        uci -q delete dhcp.lan.dhcp_option
+        uci -q add_list dhcp.lan.dhcp_option="3,$restore_ip"
+        uci -q add_list dhcp.lan.dhcp_option="6,$restore_ip,1.1.1.1,8.8.8.8"
+    fi
 }
 
 hostapd_supports_opt() {
@@ -281,6 +296,7 @@ set_local_roaming_state() {
 
 clear_repeater_relay() {
     uci -q delete network.repeater_bridge
+    type flush_relayd_routing_tables >/dev/null 2>&1 && flush_relayd_routing_tables
     if uci -q get wireless.wwan >/dev/null 2>&1; then
         uci -q set wireless.wwan.disabled='1'
         uci -q commit wireless
@@ -313,6 +329,20 @@ case "$TARGET_MODE" in
             mesh_node|ap|bridge|repeater) ;;
             *) KEEP_MODE="mesh_node" ;;
         esac
+        if [ "$KEEP_MODE" = "repeater" ]; then
+            if [ "$AP_IP_MODE" = "static" ] && [ -n "$STATIC_IP" ]; then
+                uci -q set "${CFG}.backup=backup"
+                uci -q set "${CFG}.backup.lan_ip=$STATIC_IP"
+                uci -q set "${CFG}.backup.netmask=${STATIC_MASK:-255.255.255.0}"
+                uci -q commit "$CFG"
+            fi
+            restore_lan_dhcp_server
+            uci -q commit network
+            uci -q commit dhcp
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            exit 0
+        fi
         apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "$KEEP_MODE"
         uci -q commit "$CFG"
         uci -q commit network
@@ -322,6 +352,9 @@ case "$TARGET_MODE" in
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
+            ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
+        fi
         exit 0
         ;;
 
@@ -393,7 +426,9 @@ case "$TARGET_MODE" in
         apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
         uci -q set network.wan.disabled='1'
         uci -q set network.wan6.disabled='1'
-        ensure_wan_firewall_nat '0'
+        uci -q get wireless.wwan >/dev/null 2>&1 && uci -q set wireless.wwan.disabled='1' && uci -q commit wireless
+        type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '0' || ensure_wan_firewall_nat '0'
+        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'mesh_node'
 
         apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "mesh_node"
         uci -q set "${CFG}.local.auto_sync_wifi=1"
@@ -410,10 +445,13 @@ case "$TARGET_MODE" in
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
-        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
-        ( sleep 3; curl -sS --max-time 4 "http://127.0.0.1:7682/mesh/local/join_now" >/dev/null 2>&1 || true ) &
+        if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
+            ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
+        fi
+        ( sleep 3; curl -sS --max-time 4 "http://127.0.0.1:7682/mesh/local/join_now" >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
         ;;
 
     ap)
@@ -425,7 +463,9 @@ case "$TARGET_MODE" in
         apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
         uci -q set network.wan.disabled='1'
         uci -q set network.wan6.disabled='1'
-        ensure_wan_firewall_nat '0'
+        uci -q get wireless.wwan >/dev/null 2>&1 && uci -q set wireless.wwan.disabled='1' && uci -q commit wireless
+        type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '0' || ensure_wan_firewall_nat '0'
+        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'ap'
 
         # Standalone Access Point does NOT mesh-sync with any Main Router
         uci -q delete "${CFG}.local.paired_controller_id"
@@ -445,9 +485,12 @@ case "$TARGET_MODE" in
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
-        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
+            ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
+        fi
         ;;
 
     bridge)
@@ -461,7 +504,9 @@ case "$TARGET_MODE" in
         apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
         uci -q set network.wan.disabled='1'
         uci -q set network.wan6.disabled='1'
-        ensure_wan_firewall_nat '0'
+        uci -q get wireless.wwan >/dev/null 2>&1 && uci -q set wireless.wwan.disabled='1' && uci -q commit wireless
+        type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '0' || ensure_wan_firewall_nat '0'
+        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'bridge'
 
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
@@ -487,9 +532,12 @@ case "$TARGET_MODE" in
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
-        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
+            ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
+        fi
         ;;
 
     repeater)
@@ -503,58 +551,51 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
-
-        if command -v relayd >/dev/null 2>&1; then
-            ensure_wan_firewall_nat '0'
-            apply_upstream_ip_config "${AP_IP_MODE:-static}" "${STATIC_IP:-10.0.0.254}" "${STATIC_MASK:-255.255.255.0}" "$STATIC_GW" "$STATIC_DNS" "repeater"
-            uci -q set network.repeater_bridge=interface
-            uci -q set network.repeater_bridge.proto='relay'
-            uci -q delete network.repeater_bridge.network
-            uci -q add_list network.repeater_bridge.network='lan'
-            uci -q add_list network.repeater_bridge.network='wwan'
-            # Relay upstream IPv6 RA/DHCPv6/NDP to LAN clients in Repeater mode
-            uci -q set network.wwan6=interface
-            uci -q set network.wwan6.device='@wwan'
-            uci -q set network.wwan6.proto='dhcpv6'
-            uci -q set dhcp.wwan=dhcp
-            uci -q set dhcp.wwan.interface='wwan'
-            uci -q set dhcp.wwan.master='1'
-            uci -q set dhcp.wwan.ra='relay'
-            uci -q set dhcp.wwan.dhcpv6='relay'
-            uci -q set dhcp.wwan.ndp='relay'
-            uci -q set dhcp.lan.ra='relay'
-            uci -q set dhcp.lan.dhcpv6='relay'
-            uci -q set dhcp.lan.ndp='relay'
-        else
-            # Graceful fallback when relayd is not yet installed: enable routed extender with WWAN
-            ensure_wan_firewall_nat '1'
-            restore_lan_dhcp_server
-            uci -q set "${CFG}.local=settings"
-            uci -q set "${CFG}.local.mode=repeater"
-        fi
-
-        if uci -q get wireless.wwan >/dev/null 2>&1; then
-            uci -q set wireless.wwan.disabled='0'
-            uci -q commit wireless
-        fi
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.mode=repeater"
         uci -q commit "$CFG"
-        uci -q commit network
-        uci -q commit dhcp
         chmod 600 "$CFG_FILE"
 
         brctl delif br-lan wan 2>/dev/null || true
         /sbin/ifdown wan >/dev/null 2>&1 || true
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
-        /etc/init.d/network reload >/dev/null 2>&1 || true
-        /sbin/ifup wwan >/dev/null 2>&1 || true
-        /etc/init.d/firewall reload >/dev/null 2>&1 || true
-        /sbin/wifi reload >/dev/null 2>&1 || true
+
+        WWAN_UP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.up // false' 2>/dev/null)
+        WWAN_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+        WWAN_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
+
+        if { [ "$CUR_MODE" = "wisp" ] || [ "$CUR_MODE" = "repeater" ]; } && \
+           [ "$WWAN_DIS" != "1" ] && [ "$WWAN_UP" = "true" ] && [ -n "$WWAN_IP" ] && [ "$WWAN_IP" != "null" ] && \
+           command -v relayd >/dev/null 2>&1 && type apply_repeater_bridge_live >/dev/null 2>&1; then
+            # Stage 2: Uplink already up (e.g. WISP -> Repeater); activate L2 relayd cleanly
+            apply_repeater_bridge_live 0 >/dev/null 2>&1 || true
+        else
+            # Stage 1 Safe State: NEVER wipe LAN IP or DHCP before user scans & connects Wi-Fi!
+            clear_repeater_relay
+            [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
+            rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted 2>/dev/null || true
+            if [ "$CUR_MODE" != "repeater" ] && uci -q get wireless.wwan >/dev/null 2>&1; then
+                uci -q set wireless.wwan.disabled='1'
+                uci -q commit wireless
+            fi
+            restore_lan_dhcp_server
+            type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '0' || ensure_wan_firewall_nat '0'
+            type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'repeater'
+            uci -q commit network
+            uci -q commit dhcp
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            /etc/init.d/firewall reload >/dev/null 2>&1 || true
+            /sbin/wifi reload >/dev/null 2>&1 || true
+        fi
         ;;
 
     wisp)
+        snapshot_router_backup_once "$CUR_MODE"
         clear_bridge_vlans
-        uci -q delete network.repeater_bridge
+        clear_repeater_relay
+        [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
+        rm -f /tmp/maxnet_repeater_active_ip 2>/dev/null || true
         restore_lan_dhcp_server
 
         LAN_PORTS=$(get_default_lan_ports)
@@ -566,10 +607,11 @@ case "$TARGET_MODE" in
         uci -q set network.wwan6.proto='dhcpv6'
         uci -q set network.wwan6.reqaddress='try'
         uci -q set network.wwan6.reqprefix='auto'
-        ensure_wan_firewall_nat '1'
+        type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '1' || ensure_wan_firewall_nat '1'
+        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'wisp'
 
-        if uci -q get wireless.wwan >/dev/null 2>&1; then
-            uci -q set wireless.wwan.disabled='0'
+        if [ "$CUR_MODE" != "wisp" ] && [ "$CUR_MODE" != "repeater" ] && uci -q get wireless.wwan >/dev/null 2>&1; then
+            uci -q set wireless.wwan.disabled='1'
             uci -q commit wireless
         fi
 
@@ -593,11 +635,21 @@ case "$TARGET_MODE" in
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        WWAN_UP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.up // false' 2>/dev/null)
+        if [ "$WWAN_UP" = "true" ]; then
+            ACTION=ifup INTERFACE=wwan sh /etc/hotplug.d/iface/40-maxnet-wwan >/dev/null 2>&1 || true
+        fi
         ;;
 
     router|*)
         clear_bridge_vlans
-        uci -q delete network.repeater_bridge
+        clear_repeater_relay
+        [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+        if uci -q get wireless.wwan >/dev/null 2>&1; then
+            uci -q set wireless.wwan.disabled='1'
+            uci -q commit wireless
+        fi
         restore_lan_dhcp_server
 
         LAN_PORTS=$(get_default_lan_ports)
@@ -610,7 +662,8 @@ case "$TARGET_MODE" in
         uci -q set network.wan6.reqaddress='try'
         uci -q set network.wan6.reqprefix='auto'
         uci -q set network.wan.proto="$RESTORE_WAN_PROTO"
-        ensure_wan_firewall_nat '1'
+        type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '1' || ensure_wan_firewall_nat '1'
+        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'router'
 
         uci -q set "${CFG}.local=settings"
         uci -q set "${CFG}.local.mode=router"
@@ -633,10 +686,10 @@ case "$TARGET_MODE" in
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
         ;;
 esac
 
-. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-type sync_router_identity_hosts >/dev/null 2>&1 && ( sleep 2; sync_router_identity_hosts ) &
+type sync_router_identity_hosts >/dev/null 2>&1 && ( sleep 2; sync_router_identity_hosts ) </dev/null >/dev/null 2>&1 &
 
 exit 0

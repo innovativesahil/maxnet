@@ -186,7 +186,7 @@ fi
 
 # ACTION: SET NETWORK SETTINGS
 if [ "$ACTION" = "set" ]; then
-    OLD_LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1)
+    OLD_LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1 | cut -d/ -f1)
     OLD_NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
     OLD_DEV_HOST=$(uci -q get system.@system[0].hostname || echo '')
     OLD_CUST_MAC=$(uci -q get network.lan.macaddr || echo '')
@@ -282,6 +282,19 @@ if [ "$ACTION" = "set" ]; then
         done
     fi
 
+    CUR_OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+    if [ "$CUR_OP_MODE" = "router" ] || [ "$CUR_OP_MODE" = "wisp" ] || { [ "$CUR_OP_MODE" = "repeater" ] && [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; }; then
+        if [ -n "$EFF_IP" ] && type sync_lan_dhcp_options >/dev/null 2>&1; then
+            sync_lan_dhcp_options "$EFF_IP" "$NORM_DNS"
+        fi
+    fi
+    if [ -n "$EFF_IP" ]; then
+        type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts "$EFF_IP" >/dev/null 2>&1 || true
+        if [ "$CUR_OP_MODE" = "router" ] || [ "$CUR_OP_MODE" = "wisp" ]; then
+            type save_real_backup_lan_ip >/dev/null 2>&1 && save_real_backup_lan_ip "$EFF_IP"
+        fi
+    fi
+
     [ -n "$DHCP_START" ] && uci set dhcp.lan.start="$DHCP_START"
     [ -n "$DHCP_LIMIT" ] && uci set dhcp.lan.limit="$DHCP_LIMIT"
     [ -n "$DHCP_LEASE" ] && uci set dhcp.lan.leasetime="$DHCP_LEASE"
@@ -373,36 +386,53 @@ if [ "$ACTION" = "set" ]; then
 
     uci commit network
     uci commit dhcp
-    [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) &
-    (/etc/init.d/dnsmasq restart >/dev/null 2>&1) &
-    [ $reload_v6 -eq 1 ] && (/etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/odhcpd restart >/dev/null 2>&1) &
+    [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) </dev/null &
 
-    if [ -n "$LAN_IP" ] && [ "$LAN_IP" != "$OLD_LAN_IP" ]; then
-        REBOOT_REQ="true"
-        REBOOT_REASONS="LAN IP address changed to $LAN_IP"
-    fi
-    if [ -n "$NETMASK" ] && [ "$NETMASK" != "$OLD_NETMASK" ]; then
-        REBOOT_REQ="true"
-        [ -n "$REBOOT_REASONS" ] && REBOOT_REASONS="$REBOOT_REASONS, "
-        REBOOT_REASONS="${REBOOT_REASONS}Subnet mask changed"
-    fi
-    if [ -n "$DEV_HOST" ] && [ "$DEV_HOST" != "$OLD_DEV_HOST" ]; then
-        REBOOT_REQ="true"
-        [ -n "$REBOOT_REASONS" ] && REBOOT_REASONS="$REBOOT_REASONS, "
-        REBOOT_REASONS="${REBOOT_REASONS}Gateway hostname changed to $DEV_HOST"
-    fi
+    reload_lan=0
+    REDIRECT_IP=""
+    [ -n "$LAN_IP" ] && [ "$LAN_IP" != "$OLD_LAN_IP" ] && { reload_lan=1; REDIRECT_IP="$LAN_IP"; }
+    [ -n "$NETMASK" ] && [ "$NETMASK" != "$OLD_NETMASK" ] && reload_lan=1
+
     if [ -n "$CUST_MAC" ] && [ "$CUST_MAC" != "$OLD_CUST_MAC" ]; then
         REBOOT_REQ="true"
-        [ -n "$REBOOT_REASONS" ] && REBOOT_REASONS="$REBOOT_REASONS, "
-        REBOOT_REASONS="${REBOOT_REASONS}LAN MAC address changed"
+        REBOOT_REASONS="LAN MAC address changed"
     fi
 
     if [ "$REBOOT_REQ" = "true" ]; then
         touch /var/run/maxnet_reboot_required 2>/dev/null || true
         printf "%s" "$REBOOT_REASONS" > /var/run/maxnet_reboot_reason 2>/dev/null || true
+        cat /proc/sys/kernel/random/boot_id > /var/run/maxnet_reboot_boot_id 2>/dev/null || true
+    elif [ "$reload_lan" -eq 1 ] || [ -n "$DEV_HOST" ] && [ "$DEV_HOST" != "$OLD_DEV_HOST" ]; then
+        # Live-applied LAN IP, netmask, and hostname take effect immediately; clear stale reboot flag
+        type clear_reboot_required_flags >/dev/null 2>&1 && clear_reboot_required_flags || \
+            rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     fi
 
-    echo "{\"status\": \"ok\", \"reboot_required\": $REBOOT_REQ, \"reboot_reason\": \"$REBOOT_REASONS\", \"message\": \"Network configuration applied successfully.\"}"
+    jq -cn \
+        --argjson reboot_req "$REBOOT_REQ" \
+        --arg reboot_reason "$REBOOT_REASONS" \
+        --arg lan_ip "${EFF_IP:-$OLD_LAN_IP}" \
+        --arg redirect_ip "$REDIRECT_IP" \
+        --arg msg "$([ -n "$REDIRECT_IP" ] && printf 'LAN IP updated to %s. Applying network settings...' "$REDIRECT_IP" || printf 'Network configuration applied successfully.')" \
+        '{status:"ok",reboot_required:$reboot_req,reboot_reason:$reboot_reason,lan_ip:$lan_ip,redirect_ip:$redirect_ip,message:$msg}'
+
+    (
+        if [ "$reload_lan" -eq 1 ]; then
+            sleep 1
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+            /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
+            [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+        else
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            [ $reload_v6 -eq 1 ] && { /etc/init.d/network reload >/dev/null 2>&1 || true; /etc/init.d/odhcpd restart >/dev/null 2>&1 || true; }
+            if [ -n "$DEV_HOST" ] && [ "$DEV_HOST" != "$OLD_DEV_HOST" ]; then
+                /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
+                [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
     exit 0
 fi
 

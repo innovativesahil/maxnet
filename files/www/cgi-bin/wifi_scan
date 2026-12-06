@@ -25,10 +25,6 @@ case "$ACTION" in
     status)
         ;;
     scan)
-        if [ "$SOURCE" = repeater ] && [ "$REPEATER_ENABLED" != 1 ]; then
-            json_error 'Enable wireless repeater controls before scanning'
-            exit 0
-        fi
         command -v iwinfo >/dev/null 2>&1 || {
             json_error 'Wireless scan tool (iwinfo) is not installed'
             exit 0
@@ -71,14 +67,48 @@ if [ "$ACTION" = scan ]; then
                 [ -z "$chosen" ] && chosen="$dev"
             fi
         done
+        if [ -z "$chosen" ]; then
+            chosen="$phy"
+        fi
         if [ -n "$chosen" ]; then
             SCAN_DEVS="$SCAN_DEVS $chosen"
             SEEN_PHYS="$SEEN_PHYS$phy "
         fi
     done
 
-    SCAN_RAW=$(for wdev in $SCAN_DEVS; do iwinfo "$wdev" scan 2>/dev/null; done)
-    SCAN_JSON=$(printf '%s\n' "$SCAN_RAW" | awk -v r2g="$R2G_DEV" -v r5g="$R5G_DEV" '
+    SCAN_RAW=""
+    IW_FALLBACK_RAW=""
+    IW_DUMP_RAW=""
+    for wdev in $SCAN_DEVS; do
+        dump_out=$(iw dev "$wdev" scan dump 2>/dev/null || true)
+        [ -n "$dump_out" ] && IW_DUMP_RAW="${IW_DUMP_RAW}
+${dump_out}"
+        dev_scan=$(iwinfo "$wdev" scan 2>/dev/null || true)
+        if ! printf '%s' "$dev_scan" | grep -q '^Cell '; then
+            sleep 1
+            dev_scan=$(iwinfo "$wdev" scan 2>/dev/null || true)
+        fi
+        if printf '%s' "$dev_scan" | grep -q '^Cell '; then
+            SCAN_RAW="${SCAN_RAW}
+${dev_scan}"
+            dump_after=$(iw dev "$wdev" scan dump 2>/dev/null || true)
+            [ -n "$dump_after" ] && IW_DUMP_RAW="${IW_DUMP_RAW}
+${dump_after}"
+        else
+            fb_scan=$(iw dev "$wdev" scan 2>/dev/null || true)
+            [ -n "$fb_scan" ] || fb_scan="$dump_out"
+            [ -n "$fb_scan" ] && IW_FALLBACK_RAW="${IW_FALLBACK_RAW}
+${fb_scan}"
+        fi
+    done
+
+    SCAN_JSON=$( {
+        printf '%s\n' "$IW_DUMP_RAW"
+        printf '===MAXNET_SCAN_SPLIT===\n'
+        printf '%s\n' "$SCAN_RAW"
+        printf '===MAXNET_FALLBACK_SPLIT===\n'
+        printf '%s\n' "$IW_FALLBACK_RAW"
+    } | awk -v r2g="$R2G_DEV" -v r5g="$R5G_DEV" '
     function quote_json(value, result, i, character) {
         result = "\""
         for (i = 1; i <= length(value); i++) {
@@ -112,26 +142,86 @@ if [ "$ACTION" = scan ]; then
             return (ht_width == 40) ? "HT40" : "HT20"
         }
     }
+    function promote_width_if_160(b,    diff) {
+        diff = ccfs2 - ccfs1
+        if (diff < 0) diff = -diff
+        if (iw160[b] == 1 || (ccfs1 > 0 && ccfs2 > 0 && diff == 8)) {
+            if (he_present || iwhe[b]) { he_present = 1; he_width = 160 }
+            else if (vht_present || iwvht[b]) { vht_present = 1; vht_width = 160 }
+            max_width = 160
+        }
+    }
     function emit_network() {
         if (bssid == "" || ssid == "") return
+        promote_width_if_160(bssid)
+        seen_bssid[bssid] = 1
         htmode = resolve_htmode()
         if (!first) printf ","
         printf "{\"bssid\":%s,\"ssid\":%s,\"freq\":%d,\"channel\":%s,\"signal_dbm\":%s,\"encryption\":%s,\"band\":%s,\"device\":%s,\"htmode\":%s,\"width\":%d}", quote_json(bssid), quote_json(ssid), frequency, quote_json(channel), quote_json(signal), quote_json(encryption), quote_json(band), quote_json(device), quote_json(htmode), max_width
         first = 0
     }
-    BEGIN { printf "["; first = 1 }
-    /^Cell [0-9]+ - Address:/ {
+    function freq_to_chan(f) {
+        if (f >= 2412 && f <= 2472) return int((f - 2407) / 5)
+        if (f == 2484) return 14
+        if (f >= 5180 && f <= 5885) return int((f - 5000) / 5)
+        return 0
+    }
+    function emit_fb_bss() {
+        if (fb_bssid == "" || fb_ssid == "" || seen_bssid[fb_bssid] == 1) return
+        bssid = fb_bssid
+        ssid = fb_ssid
+        frequency = fb_freq
+        if (fb_ch == "" || fb_ch == "0") fb_ch = freq_to_chan(fb_freq) ""
+        channel = fb_ch
+        signal = fb_sig
+        encryption = (fb_sae ? "WPA2/WPA3 SAE (CCMP)" : (fb_psk ? "WPA2 PSK (CCMP)" : (fb_cap_priv ? "WPA2/WEP" : "Open")))
+        if (frequency > 4000) { band = "5GHz"; device = r5g } else { band = "2.4GHz"; device = r2g }
+        in_sec = ""; ccfs1 = fb_ccfs1; ccfs2 = fb_ccfs2
+        ht_width = fb_ht40 ? 40 : 20; vht_width = fb_vht_w; he_width = fb_he_w
+        vht_present = fb_vht; he_present = fb_he; max_width = fb_max_w
+        emit_network()
+    }
+    BEGIN { printf "["; first = 1; phase = 0 }
+    /^===MAXNET_SCAN_SPLIT===$/ { phase = 1; next }
+    /^===MAXNET_FALLBACK_SPLIT===$/ { emit_network(); bssid = ""; ssid = ""; phase = 2; next }
+
+    phase == 0 && /^BSS / {
+        d_b = tolower($2); sub(/\(.*/, "", d_b)
+        d_sec = ""; d_c1 = 0; d_c2 = 0
+        next
+    }
+    phase == 0 && /^[ \t]*HT capabilities:/ { d_sec = "ht"; next }
+    phase == 0 && /^[ \t]*VHT operation:/ { d_sec = "vht"; iwvht[d_b] = 1; next }
+    phase == 0 && /^[ \t]*(HE capabilities:|HE Operation:)/ { d_sec = "he"; iwhe[d_b] = 1; next }
+    phase == 0 && /^[ \t]*\* channel width:/ {
+        if ($0 ~ /160 MHz/) iw160[d_b] = 1
+        next
+    }
+    phase == 0 && /^[ \t]*\* center freq segment 1:/ {
+        d_c1 = int($NF)
+        next
+    }
+    phase == 0 && /^[ \t]*\* center freq segment 2:/ {
+        d_c2 = int($NF)
+        if (d_c1 > 0 && d_c2 > 0 && ((d_c2 - d_c1 == 8) || (d_c1 - d_c2 == 8))) iw160[d_b] = 1
+        next
+    }
+
+    phase == 1 && /^Cell [0-9]+ - Address:/ {
         emit_network()
         bssid = tolower($5)
         ssid = ""; frequency = 0; channel = ""; signal = "-70"; encryption = "Open"; band = ""; device = ""
         in_sec = ""; ht_width = 20; vht_width = 0; he_width = 0; vht_present = 0; he_present = 0; max_width = 20
+        ccfs1 = 0; ccfs2 = 0
+        next
     }
-    /^[ \t]*ESSID:/ {
+    phase == 1 && /^[ \t]*ESSID:/ {
         sub(/^[ \t]*ESSID: *\"?/, "")
         sub(/\"$/, "")
         ssid = $0
+        next
     }
-    /^[ \t]*Mode:/ {
+    phase == 1 && /^[ \t]*Mode:/ {
         for (i = 1; i <= NF; i++) {
             if ($i == "Frequency:") {
                 frequency = int($(i + 1) * 1000)
@@ -143,21 +233,32 @@ if [ "$ACTION" = scan ]; then
         }
         if (frequency > 4000) { band = "5GHz"; device = r5g }
         else { band = "2.4GHz"; device = r2g }
+        next
     }
-    /^[ \t]*Signal:/ {
+    phase == 1 && /^[ \t]*Signal:/ {
         sig_raw = $2
         gsub(/[^0-9-]/, "", sig_raw)
         signal = (sig_raw ~ /^-?[0-9]+$/) ? sig_raw : "-70"
+        next
     }
-    /^[ \t]*Encryption:/ {
+    phase == 1 && /^[ \t]*Encryption:/ {
         sub(/^[ \t]*Encryption: */, "")
         encryption = (tolower($0) ~ /none/) ? "Open" : $0
+        next
     }
-    /^[ \t]*HT Operation:/ { in_sec = "ht" }
-    /^[ \t]*VHT Operation:/ { in_sec = "vht"; vht_present = 1 }
-    /^[ \t]*HE Operation:/ { in_sec = "he"; he_present = 1 }
-    /^[ \t]*EHT Operation:/ { in_sec = "eht"; he_present = 1 }
-    /^[ \t]*Channel Width:/ {
+    phase == 1 && /^[ \t]*HT Operation:/ { in_sec = "ht"; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*VHT Operation:/ { in_sec = "vht"; vht_present = 1; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*HE Operation:/ { in_sec = "he"; he_present = 1; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*EHT Operation:/ { in_sec = "eht"; he_present = 1; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*Center Frequency 1:/ {
+        if ($NF ~ /^[0-9]+$/) ccfs1 = int($NF)
+        next
+    }
+    phase == 1 && /^[ \t]*Center Frequency 2:/ {
+        if ($NF ~ /^[0-9]+$/) ccfs2 = int($NF)
+        next
+    }
+    phase == 1 && /^[ \t]*Channel Width:/ {
         if ($0 ~ /160/) {
             if (in_sec == "he") he_width = 160
             else vht_width = 160
@@ -170,8 +271,50 @@ if [ "$ACTION" = scan ]; then
             if (in_sec == "ht") ht_width = 40
             if (max_width < 40) max_width = 40
         }
+        next
     }
-    END { emit_network(); printf "]" }
+
+    phase == 2 && /^BSS / {
+        emit_fb_bss()
+        fb_bssid = tolower($2); sub(/\(.*/, "", fb_bssid)
+        fb_ssid = ""; fb_freq = 0; fb_ch = ""; fb_sig = "-70"; fb_sae = 0; fb_psk = 0; fb_cap_priv = 0
+        fb_ht40 = 0; fb_vht = 0; fb_he = 0; fb_vht_w = 0; fb_he_w = 0; fb_max_w = 20; fb_ccfs1 = 0; fb_ccfs2 = 0; fb_sec = ""
+        next
+    }
+    phase == 2 && /^[ \t]*freq:/ { fb_freq = int($2); next }
+    phase == 2 && /^[ \t]*capability:/ { if (tolower($0) ~ /privacy/) fb_cap_priv = 1; next }
+    phase == 2 && /^[ \t]*signal:/ {
+        fb_sr = $2; sub(/\..*/, "", fb_sr)
+        if (fb_sr ~ /^-?[0-9]+$/) fb_sig = fb_sr
+        next
+    }
+    phase == 2 && /^[ \t]*SSID:/ { s = $0; sub(/^[ \t]*SSID: */, "", s); fb_ssid = s; next }
+    phase == 2 && /Authentication suites:/ {
+        if ($0 ~ /SAE/) fb_sae = 1
+        if ($0 ~ /PSK/) fb_psk = 1
+        next
+    }
+    phase == 2 && /^[ \t]*DS Parameter set: channel/ { fb_ch = int($NF) ""; next }
+    phase == 2 && /^[ \t]*\* primary channel:/ { if (fb_ch == "") fb_ch = int($NF) ""; next }
+    phase == 2 && /^[ \t]*HT capabilities:/ { fb_sec = "ht_cap"; next }
+    phase == 2 && /^[ \t]*HT operation:/ { fb_sec = "ht"; next }
+    phase == 2 && /^[ \t]*VHT capabilities:/ { fb_sec = "vht_cap"; fb_vht = 1; next }
+    phase == 2 && /^[ \t]*VHT operation:/ { fb_sec = "vht"; fb_vht = 1; next }
+    phase == 2 && /^[ \t]*(HE capabilities:|HE Operation:)/ { fb_sec = "he"; fb_he = 1; next }
+    phase == 2 && /^[ \t]*\* secondary channel offset: (above|below)/ { fb_ht40 = 1; if (fb_max_w < 40) fb_max_w = 40; next }
+    phase == 2 && /^[ \t]*\* STA channel width: any/ { fb_ht40 = 1; if (fb_max_w < 40) fb_max_w = 40; next }
+    phase == 2 && /^[ \t]*\* channel width:/ {
+        if ($0 ~ /160 MHz/) { fb_vht_w = 160; fb_he_w = 160; fb_max_w = 160 }
+        else if ($0 ~ /80 MHz/) { if (fb_vht_w < 80) fb_vht_w = 80; if (fb_he_w < 80) fb_he_w = 80; if (fb_max_w < 80) fb_max_w = 80 }
+        next
+    }
+    phase == 2 && /^[ \t]*\* center freq segment 1:/ { fb_ccfs1 = int($NF); next }
+    phase == 2 && /^[ \t]*\* center freq segment 2:/ { fb_ccfs2 = int($NF); next }
+    END {
+        if (phase == 1) emit_network()
+        else if (phase == 2) emit_fb_bss()
+        printf "]"
+    }
     ')
     if [ -z "$SCAN_JSON" ] || ! printf '%s' "$SCAN_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
         SCAN_JSON='[]'
@@ -179,28 +322,40 @@ if [ "$ACTION" = scan ]; then
 fi
 
 [ "$REPEATER_ENABLED" = "1" ] || REPEATER_ENABLED=0
+MESH_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
 
 WWAN_SSID=$(uci -q get wireless.wwan.ssid)
+WWAN_DISABLED=$(uci -q get wireless.wwan.disabled || echo "0")
 WWAN_DEV=$(uci -q get wireless.wwan.device)
 WWAN_PROTO=$(uci -q get network.wwan.proto)
 WWAN_BSSID=$(uci -q get wireless.wwan.bssid)
 WWAN_STATUS=disconnected
 WWAN_IP=
+WWAN_GW=
 WWAN_HT=$(uci -q get wireless."${WWAN_DEV:-radio1}".htmode 2>/dev/null)
 WWAN_CH=$(uci -q get wireless."${WWAN_DEV:-radio1}".channel 2>/dev/null)
 WWAN_RATE=""
+WWAN_WPA_STATE=""
+WWAN_ERR=""
 LAN_CUR_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
 SUBNET_SHIFTED=0
 NEW_LAN_IP=""
+REDIRECT_IP=""
 if [ -f /tmp/maxnet_repeater_subnet_shifted ]; then
     SUBNET_SHIFTED=1
     NEW_LAN_IP=$(cat /tmp/maxnet_repeater_subnet_shifted 2>/dev/null)
+    [ -n "$NEW_LAN_IP" ] && REDIRECT_IP="$NEW_LAN_IP"
+fi
+if [ -f /tmp/maxnet_repeater_active_ip ] && [ "$MESH_MODE" = "repeater" ]; then
+    _act_ip=$(cat /tmp/maxnet_repeater_active_ip 2>/dev/null)
+    [ -n "$_act_ip" ] && REDIRECT_IP="$_act_ip"
 fi
 
-if [ -n "$WWAN_SSID" ]; then
+if [ "$WWAN_DISABLED" != "1" ] && [ -n "$WWAN_SSID" ]; then
     WWAN_UBUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
     WWAN_UP=$(printf '%s' "$WWAN_UBUS" | jq -r '.up // false' 2>/dev/null)
     WWAN_IP=$(printf '%s' "$WWAN_UBUS" | jq -r '."ipv4-address"[0].address // empty' 2>/dev/null)
+    WWAN_GW=$(printf '%s' "$WWAN_UBUS" | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop // empty' 2>/dev/null | head -n 1)
     WWAN_IF=$(printf '%s' "$WWAN_UBUS" | jq -r '.l3_device // .device // empty' 2>/dev/null)
     if [ -z "$WWAN_IP" ]; then
         WWAN_IP=$(ip -4 a show dev phy0-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
@@ -209,26 +364,53 @@ if [ -n "$WWAN_SSID" ]; then
     if [ -n "$WWAN_IF" ] && command -v iwinfo >/dev/null 2>&1; then
         WWAN_RATE=$(iwinfo "$WWAN_IF" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
     fi
+    WPA_OBJ=$(ubus -t 1 list 'wpa_supplicant.*' 2>/dev/null | grep -E "wpa_supplicant\.(${WWAN_IF:-phy[0-9]+-sta[0-9]+}|phy[0-9]+-sta[0-9]+)" | head -n 1)
+    EAP_FAIL=0
+    if [ -n "$WPA_OBJ" ]; then
+        WWAN_WPA_STATE=$(ubus -t 1 call "$WPA_OBJ" control '{"command":"STATUS"}' 2>/dev/null | jq -r '.result // ""' 2>/dev/null | awk -F= '/^wpa_state=/ {print $2; exit}')
+        EAP_FAIL=$(ubus -t 1 call "$WPA_OBJ" eapol_status 2>/dev/null | jq -r '.failure_count // 0' 2>/dev/null || echo 0)
+    fi
     if [ "$WWAN_UP" = true ] || [ -n "$WWAN_IP" ]; then
         WWAN_STATUS=connected
     else
         WWAN_STATUS=connecting
+        CONN_TS=$(cat /tmp/maxnet_wifi_connect_ts 2>/dev/null || echo 0)
+        NOW_TS=$(date +%s 2>/dev/null || echo 0)
+        AGE_TS=0
+        if [ "${CONN_TS:-0}" -gt 0 ] 2>/dev/null && [ "${NOW_TS:-0}" -ge "${CONN_TS:-0}" ] 2>/dev/null; then
+            AGE_TS=$((NOW_TS - CONN_TS))
+        fi
+        RECENT_AUTH_LOG=$(logread -l 60 2>/dev/null | awk '/CONNECT_START/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}')
+        if printf '%s' "$RECENT_AUTH_LOG" | grep -qiE '4-Way Handshake failed|pre-shared key may be incorrect|WRONG_KEY|AUTH_FAILED|SAE.*fail'; then
+            WWAN_STATUS=auth_error
+            WWAN_ERR="Incorrect Wi-Fi password or authentication rejected"
+        elif [ "${AGE_TS:-0}" -ge 18 ] && [ ! -f /tmp/maxnet_wifi_connect_pending ] && [ "$WWAN_WPA_STATE" = "DISCONNECTED" ] && [ "${EAP_FAIL:-0}" -gt 0 ] 2>/dev/null; then
+            WWAN_STATUS=auth_error
+            WWAN_ERR="Unable to authenticate with upstream Wi-Fi (check passphrase)"
+        fi
     fi
+else
+    [ "$WWAN_DISABLED" = "1" ] && WWAN_SSID=""
 fi
 
 jq -cn \
     --arg status "$WWAN_STATUS" \
+    --arg wpa_state "$WWAN_WPA_STATE" \
+    --arg err "$WWAN_ERR" \
     --arg ssid "$WWAN_SSID" \
     --arg ip "$WWAN_IP" \
+    --arg gateway "$WWAN_GW" \
     --arg device "$WWAN_DEV" \
     --arg proto "${WWAN_PROTO:-dhcp}" \
     --arg bssid "$WWAN_BSSID" \
     --arg htmode "$WWAN_HT" \
     --arg channel "$WWAN_CH" \
     --arg bitrate "$WWAN_RATE" \
+    --arg mode "$MESH_MODE" \
     --arg lan_ip "$LAN_CUR_IP" \
     --arg new_lan_ip "$NEW_LAN_IP" \
+    --arg redirect_ip "$REDIRECT_IP" \
     --argjson subnet_shifted "$SUBNET_SHIFTED" \
     --argjson repeater_enabled "$REPEATER_ENABLED" \
     --argjson networks "$SCAN_JSON" \
-    '{status:"ok",repeater_enabled:($repeater_enabled == 1),client_wan:{status:$status,ssid:$ssid,ip:$ip,device:$device,proto:$proto,bssid:$bssid,htmode:$htmode,channel:$channel,bitrate:$bitrate},lan_ip:$lan_ip,subnet_shifted:($subnet_shifted == 1),new_lan_ip:$new_lan_ip,networks:$networks}'
+    '{status:"ok",mode:$mode,repeater_enabled:($repeater_enabled == 1),client_wan:{status:$status,wpa_state:$wpa_state,error:$err,ssid:$ssid,ip:$ip,gateway:$gateway,device:$device,proto:$proto,bssid:$bssid,htmode:$htmode,channel:$channel,bitrate:$bitrate},lan_ip:$lan_ip,subnet_shifted:($subnet_shifted == 1),new_lan_ip:$new_lan_ip,redirect_ip:$redirect_ip,networks:$networks}'

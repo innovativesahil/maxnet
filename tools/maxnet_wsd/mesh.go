@@ -493,6 +493,26 @@ func getLocalFirmware() string {
 }
 
 func getLocalLanIP() string {
+	if uciGet("maxnet_mesh.local.mode") == "repeater" && uciGet("network.repeater_bridge.proto") == "relay" {
+		if b, err := os.ReadFile("/tmp/maxnet_repeater_active_ip"); err == nil {
+			if repIP := strings.TrimSpace(string(b)); net.ParseIP(repIP) != nil {
+				return repIP
+			}
+		}
+		for _, ifName := range []string{"phy1-sta0", "phy0-sta0"} {
+			if iface, err := net.InterfaceByName(ifName); err == nil {
+				if addrs, err := iface.Addrs(); err == nil {
+					for _, addr := range addrs {
+						if ipNet, ok := addr.(*net.IPNet); ok {
+							if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
+								return v4.String()
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	for _, ifName := range []string{"br-lan", "eth0"} {
 		iface, err := net.InterfaceByName(ifName)
 		if err != nil {
@@ -1643,7 +1663,7 @@ func syncControllerLocalRoaming(mobDomain string, enable bool) {
 }
 
 func readMainWifiSyncParams() map[string]interface{} {
-	bandSnap := func(band string) (bool, string, string, string, bool) {
+	bandSnap := func(band string) (bool, string, string, string, bool, string, string) {
 		radio := findRadioByBand(band)
 		apSec := findAPSection(radio)
 		rDis := uciGet("wireless." + radio + ".disabled")
@@ -1656,10 +1676,12 @@ func readMainWifiSyncParams() map[string]interface{} {
 		}
 		key := uciGet("wireless." + apSec + ".key")
 		hid := uciGet("wireless."+apSec+".hidden") == "1"
-		return en, ssid, enc, key, hid
+		ht := strings.TrimSpace(uciGet("wireless." + radio + ".htmode"))
+		cc := strings.ToUpper(strings.TrimSpace(uciGet("wireless." + radio + ".country")))
+		return en, ssid, enc, key, hid, ht, cc
 	}
-	en2, ssid2, enc2, key2, hid2 := bandSnap("2g")
-	en5, ssid5, enc5, key5, hid5 := bandSnap("5g")
+	en2, ssid2, enc2, key2, hid2, ht2, cc2 := bandSnap("2g")
+	en5, ssid5, enc5, key5, hid5, ht5, cc5 := bandSnap("5g")
 	roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
 	mobDomain := computeMobilityDomain(getLocalDeviceID())
 	params := map[string]interface{}{
@@ -1671,6 +1693,18 @@ func readMainWifiSyncParams() map[string]interface{} {
 		"hidden_5g":       hid5,
 		"roaming_enabled": roamEn,
 		"mobility_domain": mobDomain,
+	}
+	if ht2 != "" {
+		params["htmode_2g"] = ht2
+	}
+	if cc2 != "" {
+		params["country_2g"] = cc2
+	}
+	if ht5 != "" {
+		params["htmode_5g"] = ht5
+	}
+	if cc5 != "" {
+		params["country_5g"] = cc5
 	}
 	if ssid2 != "" {
 		params["ssid_2g"] = ssid2
@@ -1799,9 +1833,35 @@ func blocksFor5gChannel(ch int, htmode string) []string {
 	return []string{base}
 }
 
+func countrySupports160(country string) bool {
+	switch strings.ToUpper(strings.TrimSpace(country)) {
+	case "", "00", "IN":
+		return false
+	}
+	return true
+}
+
+func countryCan160Channel(country, ch string) bool {
+	if !countrySupports160(country) {
+		return false
+	}
+	c := strings.ToUpper(strings.TrimSpace(country))
+	switch strings.TrimSpace(ch) {
+	case "36", "40", "44", "48", "52", "56", "60", "64":
+		return true
+	case "100", "104", "108", "112", "116", "120", "124", "128":
+		return c != "AU"
+	case "auto", "":
+		return true
+	}
+	return false
+}
+
 func fiveGigPoolForCountry(country string) []string {
 	c := strings.ToUpper(strings.TrimSpace(country))
 	switch c {
+	case "IN":
+		return []string{"36", "149"}
 	case "JP", "DE", "FR", "IT", "ES", "NL", "BE", "AT", "CH", "SE", "NO", "DK", "FI", "PL", "CZ", "PT", "GR", "IE", "GB", "UK", "HU", "RO":
 		return []string{"36", "52", "100", "132"}
 	default:
@@ -1930,10 +1990,15 @@ func planMeshChannels(ctrl2g, ctrl5g, ctrlHt2g, ctrlHt5g, country string, peers 
 			}
 		}
 
+		target160 := strings.Contains(strings.ToUpper(ctrlHt5g), "160") && countrySupports160(country)
 		cur5, curHt5 := readPeerCachedWifiBand(tel, "radio_5g")
-		if canon5gSet[cur5] {
+		if canon5gSet[cur5] && (!target160 || countryCan160Channel(country, cur5)) {
 			if cur5Int, err := strconv.Atoi(cur5); err == nil {
-				blks := blocksFor5gChannel(cur5Int, curHt5)
+				effHt := curHt5
+				if target160 {
+					effHt = ctrlHt5g
+				}
+				blks := blocksFor5gChannel(cur5Int, effHt)
 				ok := true
 				for _, blk := range blks {
 					if ctrl5Blocks[blk] || used5g[blk] >= fairMax5g {
@@ -1982,21 +2047,33 @@ func planMeshChannels(ctrl2g, ctrl5g, ctrlHt2g, ctrlHt5g, country string, peers 
 
 		if pl.Ch5g == "" {
 			_, curHt5 := readPeerCachedWifiBand(tel, "radio_5g")
-			is160 := strings.Contains(strings.ToUpper(curHt5), "160")
+			ctrlWants160 := strings.Contains(strings.ToUpper(ctrlHt5g), "160") && countrySupports160(country)
+			peerWants160 := ctrlHt5g == "" && strings.Contains(strings.ToUpper(curHt5), "160") && countrySupports160(country)
+			is160 := ctrlWants160 || peerWants160
+			planHt := curHt5
+			if ctrlWants160 {
+				planHt = ctrlHt5g
+			}
 			best5 := ""
 			bestScore := 1 << 30
 			for _, candStr := range canon5g {
-				if is160 && candStr == "149" {
-					continue
+				candCan160 := countryCan160Channel(country, candStr)
+				candHt := planHt
+				if is160 && !candCan160 {
+					candHt = "HE80"
 				}
 				candInt, _ := strconv.Atoi(candStr)
-				blks := blocksFor5gChannel(candInt, curHt5)
+				blks := blocksFor5gChannel(candInt, candHt)
 				score := 0
 				for _, blk := range blks {
 					score += used5g[blk] * 10
 					if ctrl5Blocks[blk] {
 						score += 5
 					}
+				}
+				if is160 && !candCan160 {
+					// Strongly prefer valid 160 MHz blocks (36..64 / 100..128) while keeping 149 as clean non-overlapping fallback
+					score += 3
 				}
 				if score == 0 {
 					best5 = candStr
@@ -2009,8 +2086,12 @@ func planMeshChannels(ctrl2g, ctrl5g, ctrlHt2g, ctrlHt5g, country string, peers 
 			}
 			if best5 != "" {
 				pl.Ch5g = best5
+				bestHt := planHt
+				if is160 && !countryCan160Channel(country, best5) {
+					bestHt = "HE80"
+				}
 				best5Int, _ := strconv.Atoi(best5)
-				for _, blk := range blocksFor5gChannel(best5Int, curHt5) {
+				for _, blk := range blocksFor5gChannel(best5Int, bestHt) {
 					used5g[blk]++
 				}
 			}
@@ -2045,6 +2126,19 @@ func buildMainWifiSyncParamsForPeer(baseParams map[string]interface{}, plan *Mes
 		}
 		if plan.Ch5g != "" {
 			out["channel_5g"] = plan.Ch5g
+			if ht5, _ := out["htmode_5g"].(string); strings.Contains(strings.ToUpper(ht5), "160") {
+				cc5, _ := out["country_5g"].(string)
+				if cc5 == "" {
+					cc5 = "US"
+				}
+				if !countryCan160Channel(cc5, plan.Ch5g) {
+					if strings.EqualFold(ht5, "VHT160") {
+						out["htmode_5g"] = "VHT80"
+					} else {
+						out["htmode_5g"] = "HE80"
+					}
+				}
+			}
 		}
 	}
 	if multiNode {
@@ -2499,6 +2593,7 @@ func readAPWifiSnapshot() map[string]interface{} {
 		}
 		ch := uciGet("wireless." + radio + ".channel")
 		ht := uciGet("wireless." + radio + ".htmode")
+		cc := strings.ToUpper(strings.TrimSpace(uciGet("wireless." + radio + ".country")))
 		hid := uciGet("wireless."+apSec+".hidden") == "1"
 		return map[string]interface{}{
 			"enabled":    enabled,
@@ -2507,6 +2602,7 @@ func readAPWifiSnapshot() map[string]interface{} {
 			"encryption": enc,
 			"channel":    ch,
 			"htmode":     ht,
+			"country":    cc,
 			"hidden":     hid,
 		}
 	}
@@ -2599,6 +2695,17 @@ func isValidWifiEnc(e string) bool {
 		return true
 	}
 	return false
+}
+
+func isValidCountryCode(c string) (string, bool) {
+	up := strings.ToUpper(strings.TrimSpace(c))
+	if up == "00" {
+		return "00", true
+	}
+	if len(up) == 2 && up[0] >= 'A' && up[0] <= 'Z' && up[1] >= 'A' && up[1] <= 'Z' {
+		return up, true
+	}
+	return "", false
 }
 
 func isValidHtmode(h string) bool {
@@ -2793,6 +2900,19 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 		} else if uciGet("wireless."+radio+".channel") == "" {
 			setIfDiff("wireless."+radio+".channel", defCh)
 		}
+		if ccRaw, ok := params["country_"+prefix].(string); ok && strings.TrimSpace(ccRaw) != "" {
+			normCC, valid := isValidCountryCode(ccRaw)
+			if !valid {
+				return fmt.Errorf("invalid %s country code", prefix)
+			}
+			setIfDiff("wireless."+radio+".country", normCC)
+		} else if cRaw, ok := params["country"].(string); ok && strings.TrimSpace(cRaw) != "" {
+			normCC, valid := isValidCountryCode(cRaw)
+			if !valid {
+				return fmt.Errorf("invalid %s country code", prefix)
+			}
+			setIfDiff("wireless."+radio+".country", normCC)
+		}
 		if htRaw, ok := params["htmode_"+prefix].(string); ok && htRaw != "" {
 			if !isValidHtmode(htRaw) {
 				return fmt.Errorf("invalid %s htmode", prefix)
@@ -2802,9 +2922,22 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 				if chCheck == "" {
 					chCheck = uciGet("wireless." + radio + ".channel")
 				}
-				switch chCheck {
-				case "149", "153", "157", "161", "165":
-					htRaw = "HE80"
+				ccCheck, _ := params["country_5g"].(string)
+				if ccCheck == "" {
+					ccCheck, _ = params["country"].(string)
+				}
+				if ccCheck == "" {
+					ccCheck = uciGet("wireless." + radio + ".country")
+				}
+				if ccCheck == "" {
+					ccCheck = "US"
+				}
+				if !countryCan160Channel(ccCheck, chCheck) {
+					if htRaw == "VHT160" {
+						htRaw = "VHT80"
+					} else {
+						htRaw = "HE80"
+					}
 				}
 			}
 			setIfDiff("wireless."+radio+".htmode", htRaw)

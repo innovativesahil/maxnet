@@ -304,10 +304,30 @@ phy#0
 		t.Fatalf("expected new node 2 to pick unused [1, 52], got %+v", plans2["aa:bb:cc:dd:ee:02"])
 	}
 
-	// Case 3: Controller on ch 36 with HE160 consumes blocks 36+52 -> peer must avoid both & get 149
+	// Case 3: Controller on ch 36 with HE160 consumes blocks 36+52 -> IN lacks 160 DFS so peer falls back to 149
 	plans160 := planMeshChannels("1", "36", "HE20", "HE160", "IN", peers[:1], nil)
 	if plans160["aa:bb:cc:dd:ee:01"].Ch2g != "6" || plans160["aa:bb:cc:dd:ee:01"].Ch5g != "149" {
 		t.Fatalf("expected HE160 ctrl ch 36 exclusion to assign 2g=6 and 5g=149, got %+v", plans160["aa:bb:cc:dd:ee:01"])
+	}
+
+	// Case 4: Panama (PA) + Controller on ch 36 HE160 upgrades stale peer (149/HE80) to ch 100 (HE160 block 100+116)
+	plansPA := planMeshChannels("1", "36", "HE20", "HE160", "PA", peers[:1], telConflict)
+	if plansPA["aa:bb:cc:dd:ee:01"].Ch5g != "100" {
+		t.Fatalf("expected PA HE160 ctrl=36 to assign peer ch 100 (overriding stale 149), got %+v", plansPA["aa:bb:cc:dd:ee:01"])
+	}
+	baseSync := map[string]interface{}{"htmode_5g": "HE160", "country_5g": "PA"}
+	plPA := plansPA["aa:bb:cc:dd:ee:01"]
+	outPA := buildMainWifiSyncParamsForPeer(baseSync, &plPA, true)
+	if outPA["channel_5g"] != "100" || outPA["htmode_5g"] != "HE160" || outPA["country_5g"] != "PA" {
+		t.Fatalf("expected PA peer sync params channel=100 htmode=HE160, got %+v", outPA)
+	}
+
+	// Case 5: Regulatory 160 MHz channel guard
+	if !countryCan160Channel("PA", "100") || !countryCan160Channel("PA", "36") {
+		t.Fatal("expected PA channels 36 and 100 to permit HE160")
+	}
+	if countryCan160Channel("PA", "132") || countryCan160Channel("PA", "149") || countryCan160Channel("IN", "100") || countryCan160Channel("AU", "100") {
+		t.Fatal("expected ch 132/149 or IN/AU ch 100 to disallow HE160")
 	}
 }
 
