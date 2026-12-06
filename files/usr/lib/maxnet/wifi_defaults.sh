@@ -18,7 +18,7 @@ apply_maxnet_wifi_defaults() {
         return 0
     fi
 
-    local is_mtk=0 changed=0 radio band iface cur_ssid cur_cc cur_ht
+    local is_mtk=0 changed=0 radio band iface cur_ssid cur_cc cur_ht cur_he160 cur_base rpath phy_name
     grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && is_mtk=1
 
     for radio in $(uci -q show wireless | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
@@ -44,12 +44,56 @@ apply_maxnet_wifi_defaults() {
 
         if [ "$band" = "5g" ]; then
             cur_ht=$(uci -q get "wireless.${radio}.htmode")
+            cur_he160=$(uci -q get "wireless.${radio}.he160_enabled")
+            cur_base=$(uci -q get "wireless.${radio}.base_htmode")
+
             if [ -z "$cur_ht" ] || [ "$cur_ht" = "HE20" ] || [ "$cur_ht" = "HT20" ]; then
+                cur_ht="HE80"
                 uci set "wireless.${radio}.htmode=HE80" 2>/dev/null || true
                 changed=1
             fi
+
+            # Backward-compatible migration: preserve existing HE160/VHT160 configs, default OFF on new/80MHz radios
+            if [ -z "$cur_he160" ]; then
+                case "$cur_ht" in
+                    HE160|VHT160)
+                        uci set "wireless.${radio}.he160_enabled=1" 2>/dev/null || true
+                        uci set "wireless.${radio}.he160_confirmed=1" 2>/dev/null || true
+                        [ -z "$cur_base" ] && uci set "wireless.${radio}.base_htmode=$([ "$cur_ht" = "VHT160" ] && echo VHT80 || echo HE80)" 2>/dev/null || true
+                        ;;
+                    *)
+                        uci set "wireless.${radio}.he160_enabled=0" 2>/dev/null || true
+                        [ -z "$cur_base" ] && uci set "wireless.${radio}.base_htmode=${cur_ht:-HE80}" 2>/dev/null || true
+                        ;;
+                esac
+                changed=1
+            elif [ -z "$cur_base" ]; then
+                case "$cur_ht" in
+                    HE160) uci set "wireless.${radio}.base_htmode=HE80" 2>/dev/null || true ;;
+                    VHT160) uci set "wireless.${radio}.base_htmode=VHT80" 2>/dev/null || true ;;
+                    *) uci set "wireless.${radio}.base_htmode=${cur_ht}" 2>/dev/null || true ;;
+                esac
+                changed=1
+            fi
+
             if [ "$is_mtk" -eq 1 ]; then
-                uci set "wireless.${radio}.background_radar=1" 2>/dev/null || true
+                rpath=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
+                phy_name=""
+                [ -n "$rpath" ] && [ -r /etc/board.json ] && phy_name=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p or .value.info.bands["5G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                if [ -z "$phy_name" ]; then
+                    for wpath in /sys/class/ieee80211/phy*; do
+                        [ -d "$wpath" ] || continue
+                        if iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "5180(\.0)? MHz|Band 2:"; then
+                            phy_name=$(basename "$wpath")
+                            break
+                        fi
+                    done
+                fi
+                if [ -n "$phy_name" ] && iw phy "$phy_name" info 2>/dev/null | grep -q 'RADAR_BACKGROUND'; then
+                    uci set "wireless.${radio}.background_radar=1" 2>/dev/null || true
+                elif [ "$(uci -q get "wireless.${radio}.background_radar")" = "1" ]; then
+                    uci delete "wireless.${radio}.background_radar" 2>/dev/null || true
+                fi
             fi
             uci set "wireless.${radio}.he_su_beamformer=1" 2>/dev/null || true
             uci set "wireless.${radio}.he_mu_beamformer=1" 2>/dev/null || true

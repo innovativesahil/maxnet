@@ -329,6 +329,13 @@ phy#0
 	if countryCan160Channel("PA", "132") || countryCan160Channel("PA", "149") || countryCan160Channel("IN", "100") || countryCan160Channel("AU", "100") {
 		t.Fatal("expected ch 132/149 or IN/AU ch 100 to disallow HE160")
 	}
+
+	// Case 6: Respect he160_enabled=false toggle when syncing peer params
+	baseOff := map[string]interface{}{"htmode_5g": "HE160", "base_htmode_5g": "HE80", "he160_enabled": false, "country_5g": "US"}
+	outOff := buildMainWifiSyncParamsForPeer(baseOff, &plPA, true)
+	if outOff["htmode_5g"] != "HE80" {
+		t.Fatalf("expected he160_enabled=false to sync HE80 instead of HE160, got %+v", outOff)
+	}
 }
 
 func TestScale550MeshNodesChannelBalanceMemoryStoreAndIPv6(t *testing.T) {

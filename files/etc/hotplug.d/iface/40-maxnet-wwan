@@ -5,6 +5,7 @@
 [ "$INTERFACE" = "wwan" ] || exit 0
 [ -f /usr/lib/maxnet/net_helpers.sh ] || exit 0
 . /usr/lib/maxnet/net_helpers.sh
+[ -f /usr/lib/maxnet/wifi_reg_caps.sh ] && . /usr/lib/maxnet/wifi_reg_caps.sh
 
 LOCK_DIR="/tmp/.maxnet_wwan_hotplug.lock"
 
@@ -44,6 +45,7 @@ case "$ACTION" in
         if [ "$MODE" = "repeater" ]; then
             (
                 apply_repeater_bridge_live "$DELAY_SEC" >/dev/null 2>&1
+                type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
                 release_lock
             ) >/dev/null 2>&1 </dev/null &
             exit 0
@@ -70,6 +72,7 @@ case "$ACTION" in
                     /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
                     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
                     type kick_lan_wifi_clients_renew >/dev/null 2>&1 && kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
+                    type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
                     release_lock
                 ) >/dev/null 2>&1 </dev/null &
                 exit 0
@@ -78,6 +81,7 @@ case "$ACTION" in
             sync_lan_dhcp_options "${LAN_IP:-10.0.0.1}"
             /etc/init.d/firewall reload >/dev/null 2>&1 || true
             /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            type reconcile_apsta_radio_width >/dev/null 2>&1 && ( reconcile_apsta_radio_width >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
         fi
         release_lock
         ;;

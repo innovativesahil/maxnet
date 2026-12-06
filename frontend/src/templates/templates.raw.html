@@ -2248,10 +2248,11 @@
                   <option value="auto" selected>Auto Select</option>
                 </select>
                 <input type="hidden" id="wifiCountry" value="US">
+                <input type="hidden" id="wifi5gHe160Enabled" value="0">
+                <input type="hidden" id="wifi5gHe160Confirmed" value="0">
+                <input type="hidden" id="wifi5gBaseHtmode" value="HE80">
                 <select id="wifi5gHtmode">
                   <option value="HE80" selected>HE80 (80 MHz)</option>
-                  <option value="HE160">HE160 (160 MHz)</option>
-                  <option value="VHT160">VHT160 (160 MHz)</option>
                   <option value="VHT80">VHT80 (80 MHz)</option>
                   <option value="HE40">HE40 (40 MHz)</option>
                   <option value="HE20">HE20 (20 MHz)</option>
@@ -2312,10 +2313,24 @@
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wifi5_bandwidth')">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Channel Bandwidth</span>
-                  <span class="setting-label-sub" id="disp_wifi5_bandwidth">HE80 (80 MHz)</span>
+                  <span class="setting-label-sub" id="disp_wifi5_bandwidth">Configured: HE80 (80 MHz) • Actual: --</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
+              <div class="setting-row-item" id="wifi5gHe160Row">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Enable HE160 (160 MHz)</span>
+                  <span class="setting-label-sub">Enable 160 MHz channel bandwidth when supported by the hardware, driver and active regulatory domain.</span>
+                  <div id="wifi5gHe160Notice" class="he160-inline-notice" style="display:none;"></div>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="wifi5gHe160Toggle" onchange="onToggleHe160(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
                 </div>
               </div>
 
@@ -2329,6 +2344,24 @@
                     <input type="checkbox" id="wifi5gHidden" onchange="saveWifiSettings()">
                     <span class="toggle-slider"></span>
                   </label>
+                </div>
+              </div>
+
+              <!-- COMPACT 5 GHz RUNTIME & REGULATORY DIAGNOSTICS -->
+              <div class="he160-diag-box" id="wifi5gRuntimeDiag">
+                <div class="he160-diag-head">
+                  <span class="he160-diag-title">5 GHz Runtime &amp; Regulatory Status</span>
+                  <span class="setting-pill pill-cyan" id="diagWifi5StatusPill">CHECKING</span>
+                </div>
+                <div class="he160-diag-grid">
+                  <div class="he160-diag-item"><span class="he160-diag-k">Configured BW</span><span class="he160-diag-v" id="diagWifi5CfgBw">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">Actual Operating BW</span><span class="he160-diag-v" id="diagWifi5ActBw">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">Primary Channel</span><span class="he160-diag-v" id="diagWifi5PriCh">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">Center Frequency</span><span class="he160-diag-v" id="diagWifi5CenterFreq">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">Country Code</span><span class="he160-diag-v" id="diagWifi5Country">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">DFS Status</span><span class="he160-diag-v" id="diagWifi5DfsStatus">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">HE160 Capability</span><span class="he160-diag-v" id="diagWifi5He160Cap">--</span></div>
+                  <div class="he160-diag-item"><span class="he160-diag-k">Status / Fallback</span><span class="he160-diag-v" id="diagWifi5Reason">--</span></div>
                 </div>
               </div>
               </div><!-- /wifiControlsWrap -->

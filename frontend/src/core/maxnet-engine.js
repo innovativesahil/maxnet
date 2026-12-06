@@ -13020,11 +13020,31 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <select id="modalSelect_wifi_country" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
               ${opts.map(([code, label]) => `<option value="${escapeHtml(code)}" ${cur === code ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
             </select>
-            <div style="font-size:11px; color:var(--text-dim); margin-top:8px; line-height:1.45;">
-              Example: Panama (PA) allows 160 MHz on channels 36-64 and 100-128 without DFS waiting times.
-            </div>
+            <div id="wifiCountryPreviewHint" style="font-size:11px; color:var(--text-dim); margin-top:8px; line-height:1.45;">Checking installed regulatory database rules for ${escapeHtml(cur)}...</div>
           </div>
         `;
+        const refreshCountryHint = async (targetCode) => {
+          const hintEl = document.getElementById('wifiCountryPreviewHint');
+          if (!hintEl) return;
+          hintEl.textContent = `Checking regulatory rules for ${targetCode}...`;
+          const curCh = document.getElementById('wifi5gChannel')?.value || 'auto';
+          const pCaps = await preview5gCaps(targetCode, curCh);
+          const curHint = document.getElementById('wifiCountryPreviewHint');
+          if (!curHint || (document.getElementById('modalSelect_wifi_country')?.value || '').toUpperCase() !== targetCode) return;
+          if (!pCaps) {
+            curHint.textContent = `Region ${targetCode}: Regulatory check unavailable offline.`;
+            return;
+          }
+          const blks = (pCaps.blocks_160 || []).filter(b => b.usable).map(b => b.id + (b.dfs_required ? ' (DFS)' : ' (No DFS)'));
+          if (pCaps.supports_160) {
+            curHint.textContent = `Region ${targetCode} (DFS: ${pCaps.dfs_region || 'UNSET'}): HE160 permitted on ${blks.join(', ') || 'supported 160 MHz channels'}.`;
+          } else {
+            curHint.textContent = `Region ${targetCode} (DFS: ${pCaps.dfs_region || 'UNSET'}): ${pCaps.reason_message || 'Max 80 MHz permitted.'}`;
+          }
+        };
+        const selEl = document.getElementById('modalSelect_wifi_country');
+        if (selEl) selEl.addEventListener('change', (e) => refreshCountryHint(String(e.target.value || 'US').toUpperCase()));
+        refreshCountryHint(cur);
       } else if (key === 'wifi5_channel') {
         titleEl.textContent = '5 GHz Operating Channel';
         descEl.textContent = `Select radio frequency channel for ${window._wifi5HardwareLabel || '5 GHz Wi-Fi 6 radio'}.`;
@@ -13034,7 +13054,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const chanOpts = build5gChannelOptions(eff, cur);
         const regHint = eff.supports160
           ? `Region ${escapeHtml(curCC)}: 160 MHz supported on channels ${eff.channels160.join(', ') || '36-64, 100-128'}${eff.dfsChannels.length === 0 ? ' (No DFS wait)' : ''}.`
-          : `Region ${escapeHtml(curCC)}: Regulatory rules permit up to 80 MHz.`;
+          : `Region ${escapeHtml(curCC)}: Regulatory rules permit up to ${eff.supports80 === false ? '40' : '80'} MHz.`;
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Radio Channel (${escapeHtml(curCC)})</label>
@@ -13046,24 +13066,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'wifi5_bandwidth') {
         titleEl.textContent = '5 GHz Channel Bandwidth';
-        const cur = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
+        const he160On = document.getElementById('wifi5gHe160Enabled')?.value === '1';
+        const curBase = (document.getElementById('wifi5gBaseHtmode')?.value || 'HE80');
         const curCh = (document.getElementById('wifi5gChannel')?.value || 'auto');
         const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
         const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
-        const bwOpts = build5gBandwidthOptions(eff, curCh, curCC);
-        descEl.textContent = eff.supports160
-          ? `Select channel bandwidth for region ${curCC}. HE160 (160 MHz) is supported on channels ${eff.channels160.includes('100') ? '36-64 and 100-128' : '36-64'} (or Auto).`
-          : `Select channel bandwidth for region ${curCC}. Regulatory/hardware limits permit up to 80 MHz.`;
-        const chWarn = (eff.supports160 && curCh !== 'auto' && !eff.channels160.includes(curCh))
-          ? `<div style="font-size:11px; color:#f59e0b; margin-top:8px; line-height:1.45;">Note: Channel ${escapeHtml(curCh)} supports max 80 MHz. Choosing HE160 will automatically switch to Channel ${eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'auto')}.</div>`
+        const bwOpts = build5gBandwidthOptions(eff, curCh, curCC, false);
+        descEl.textContent = `Select standard 20 / 40 / 80 MHz channel bandwidth for region ${curCC}. Use the Enable HE160 (160 MHz) toggle for 160 MHz operation.`;
+        const he160Note = he160On
+          ? `<div style="font-size:11px; color:#06b6d4; margin-top:8px; line-height:1.45;">Enable HE160 (160 MHz) is currently ON. Selected base width acts as the fallback / non-160 width.</div>`
           : '';
         bodyEl.innerHTML = `
           <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Bandwidth (HT Mode)</label>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Standard Bandwidth (20 / 40 / 80 MHz)</label>
             <select id="modalSelect_wifi5_bandwidth" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              ${bwOpts.map(o => `<option value="${escapeHtml(o.value)}" ${cur === o.value ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              ${bwOpts.map(o => `<option value="${escapeHtml(o.value)}" ${curBase === o.value ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHtml(o.label)}</option>`).join('')}
             </select>
-            ${chWarn}
+            ${he160Note}
           </div>
         `;
       } else if (key === 'notif_retention') {
@@ -14306,22 +14325,31 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const val = (document.getElementById('modalSelect_wifi_country')?.value || 'US').toUpperCase();
         const ccEl = document.getElementById('wifiCountry');
         if (ccEl) ccEl.value = val;
+        const pCaps = await preview5gCaps(val, 'auto');
+        if (pCaps) window._wifi5Capabilities = pCaps;
         const eff = getEffective5gCaps(val, window._wifi5Capabilities);
         const htEl = document.getElementById('wifi5gHtmode');
+        const baseEl = document.getElementById('wifi5gBaseHtmode');
+        const heEl = document.getElementById('wifi5gHe160Enabled');
+        const tglEl = document.getElementById('wifi5gHe160Toggle');
         const chEl = document.getElementById('wifi5gChannel');
-        const curHt = htEl?.value || 'HE80';
         const curCh = chEl?.value || 'auto';
+        const baseHt = baseEl?.value || 'HE80';
+        const heOn = heEl?.value === '1';
+
         if (!eff.channels.includes(curCh) && curCh !== 'auto' && chEl) {
           ensureSelectHasOption(chEl, 'auto', 'Auto Select');
           chEl.value = 'auto';
         }
-        if ((curHt === 'HE160' || curHt === 'VHT160') && (!eff.supports160 || (chEl && chEl.value !== 'auto' && !eff.channels160.includes(chEl.value)))) {
-          const down = curHt === 'VHT160' ? 'VHT80' : 'HE80';
+        const effChAfter = chEl?.value || curCh;
+        if (heOn && (!eff.supports160 || (effChAfter !== 'auto' && !eff.channels160.includes(effChAfter)))) {
+          if (heEl) heEl.value = '0';
+          if (tglEl) tglEl.checked = false;
           if (htEl) {
-            ensureSelectHasOption(htEl, down, down);
-            htEl.value = down;
+            ensureSelectHasOption(htEl, baseHt, baseHt);
+            htEl.value = baseHt;
           }
-          showToast(`Region ${val} adjusted 5 GHz width to ${down} on channel ${chEl?.value || curCh}`, 'info');
+          showToast(pCaps?.reason_message || `Region ${val} restricted 5 GHz width to ${baseHt} on channel ${effChAfter}`, 'info');
         }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
@@ -14333,34 +14361,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           el.value = val;
         }
         const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
-        const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
+        const pCaps = await preview5gCaps(curCC, val);
+        const eff = getEffective5gCaps(curCC, pCaps || window._wifi5Capabilities);
         const htEl = document.getElementById('wifi5gHtmode');
-        if (htEl && (htEl.value === 'HE160' || htEl.value === 'VHT160') && val !== 'auto' && !eff.channels160.includes(val)) {
-          const down = htEl.value === 'VHT160' ? 'VHT80' : 'HE80';
-          ensureSelectHasOption(htEl, down, down);
-          htEl.value = down;
-          showToast(`Channel ${val} supports up to ${down}; bandwidth adjusted`, 'info');
+        const baseEl = document.getElementById('wifi5gBaseHtmode');
+        const heEl = document.getElementById('wifi5gHe160Enabled');
+        const tglEl = document.getElementById('wifi5gHe160Toggle');
+        const baseHt = baseEl?.value || 'HE80';
+        if (heEl?.value === '1' && val !== 'auto' && !eff.channels160.includes(val)) {
+          heEl.value = '0';
+          if (tglEl) tglEl.checked = false;
+          if (htEl) {
+            ensureSelectHasOption(htEl, baseHt, baseHt);
+            htEl.value = baseHt;
+          }
+          showToast(`Channel ${val} supports up to ${baseHt}; HE160 disabled`, 'info');
         }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
       } else if (currentModalKey === 'wifi5_bandwidth') {
         const val = document.getElementById('modalSelect_wifi5_bandwidth')?.value || 'HE80';
+        const baseEl = document.getElementById('wifi5gBaseHtmode');
+        if (baseEl) baseEl.value = val;
         const el = document.getElementById('wifi5gHtmode');
         if (el) {
           ensureSelectHasOption(el, val, val);
           el.value = val;
-        }
-        if (val === 'HE160' || val === 'VHT160') {
-          const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
-          const eff = getEffective5gCaps(curCC, window._wifi5Capabilities);
-          const chEl = document.getElementById('wifi5gChannel');
-          const curCh = chEl?.value || 'auto';
-          if (chEl && curCh !== 'auto' && !eff.channels160.includes(curCh)) {
-            const nextCh = eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'auto');
-            ensureSelectHasOption(chEl, nextCh, nextCh === 'auto' ? 'Auto Select' : `Channel ${nextCh}`);
-            chEl.value = nextCh;
-            showToast(`Switched 5 GHz channel to ${nextCh === 'auto' ? 'Auto' : 'Channel ' + nextCh} for 160 MHz support`, 'info');
-          }
         }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
@@ -19081,7 +19107,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
         // ==================== GLOBAL TOAST & MODAL SYSTEM ====================
-    function customConfirm(message, title = 'Confirm Action', confirmBtnText = 'Confirm', isDanger = false) {
+    function customConfirm(message, title = 'Confirm Action', confirmBtnText = 'Confirm', isDanger = false, options = null) {
       return new Promise((resolve) => {
         let modal = document.getElementById('customConfirmModal');
         if (!modal) {
@@ -19110,12 +19136,29 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const cancelBtn = document.getElementById('customConfirmCancel');
 
         if (titleEl) titleEl.textContent = title;
-        if (descEl) descEl.textContent = message;
+        if (descEl) {
+          if (options && Array.isArray(options.paragraphs) && options.paragraphs.length > 0) {
+            descEl.innerHTML = '';
+            options.paragraphs.forEach(txt => {
+              const p = document.createElement('p');
+              p.textContent = String(txt || '');
+              descEl.appendChild(p);
+            });
+          } else {
+            descEl.textContent = message;
+          }
+        }
+        if (cancelBtn) cancelBtn.textContent = options?.cancelText || 'Cancel';
+        const isWarn = options?.tone === 'warning';
         if (iconWrap) {
           if (isDanger) {
             iconWrap.style.background = 'rgba(239, 68, 68, 0.12)';
             iconWrap.style.color = '#ef4444';
             iconWrap.style.borderColor = 'rgba(239, 68, 68, 0.25)';
+          } else if (isWarn) {
+            iconWrap.style.background = 'rgba(245, 158, 11, 0.14)';
+            iconWrap.style.color = '#f59e0b';
+            iconWrap.style.borderColor = 'rgba(245, 158, 11, 0.35)';
           } else {
             iconWrap.style.background = 'rgba(6, 182, 212, 0.12)';
             iconWrap.style.color = '#06b6d4';
@@ -19126,6 +19169,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           okBtn.textContent = confirmBtnText;
           if (isDanger) {
             okBtn.style.background = '#ef4444';
+            okBtn.style.color = '#ffffff';
+          } else if (isWarn) {
+            okBtn.style.background = 'linear-gradient(135deg, #f59e0b, #d97706)';
             okBtn.style.color = '#ffffff';
           } else {
             okBtn.style.background = 'linear-gradient(135deg, #06b6d4, #0891b2)';
@@ -20074,16 +20120,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const cc = String(countryCode || 'US').toUpperCase();
       const hwSupports160 = capsObj?.hw_supports_160 !== false;
       const hwModes = Array.isArray(capsObj?.hw_modes) ? capsObj.hw_modes : null;
-      const useLive = capsObj && String(capsObj.reg_country || '').toUpperCase() === cc && Array.isArray(capsObj.channels) && capsObj.channels.length > 0;
-      if (useLive) {
+      const cachedPreview = window._wifi5PreviewCaps?.[cc];
+      const srcCaps = (capsObj && String(capsObj.country || capsObj.reg_country || '').toUpperCase() === cc && Array.isArray(capsObj.channels) && capsObj.channels.length > 0)
+        ? capsObj
+        : cachedPreview;
+      if (srcCaps) {
         return {
-          hwSupports160,
-          supports160: hwSupports160 && !!capsObj.supports_160,
-          channels: capsObj.channels.map(String),
-          channels80: (capsObj.channels_80 || []).map(String),
-          channels160: (capsObj.channels_160 || []).map(String),
-          dfsChannels: (capsObj.dfs_channels || []).map(String),
-          htmodes: (capsObj.htmodes || []).map(String),
+          hwSupports160: srcCaps.hw_supports_160 !== false,
+          supports160: (srcCaps.hw_supports_160 !== false) && !!srcCaps.supports_160,
+          supports80: srcCaps.supports_80 !== false,
+          channel160Ok: srcCaps.channel_160_ok !== false,
+          recommended160Channel: Number(srcCaps.recommended_160_channel || 0),
+          dfsRegion: srcCaps.dfs_region || 'UNSET',
+          reasonCode: srcCaps.reason_code || '',
+          reasonMessage: srcCaps.reason_message || '',
+          blocks160: Array.isArray(srcCaps.blocks_160) ? srcCaps.blocks_160 : [],
+          channels: (srcCaps.channels || []).map(String),
+          channels80: (srcCaps.channels_80 || []).map(String),
+          channels160: (srcCaps.channels_160 || []).map(String),
+          dfsChannels: (srcCaps.dfs_channels || []).map(String),
+          htmodes: (srcCaps.htmodes || srcCaps.supported_base_htmodes || []).map(String),
           hwModes
         };
       }
@@ -20115,7 +20171,24 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const channels80 = [...base36, ...dfs52, '100', '104', '108', '112', '116', '120', '124', '128', '149', '153', '157', '161'].filter(c => channels.includes(c));
       const supports160 = hwSupports160 && channels160.length > 0;
       const htmodes = supports160 ? ['HE160', 'HE80', 'HE40', 'HE20'] : ['HE80', 'HE40', 'HE20'];
-      return { hwSupports160, supports160, channels, channels80, channels160, dfsChannels, htmodes, hwModes };
+      return { hwSupports160, supports160, supports80: channels80.length > 0, channel160Ok: supports160, recommended160Channel: channels160[0] ? Number(channels160[0]) : 36, dfsRegion: no160Country ? 'UNSET' : 'FCC', reasonCode: no160Country ? 'REG_DFS_UNSET' : 'OK', reasonMessage: '', blocks160: [], channels, channels80, channels160, dfsChannels, htmodes, hwModes };
+    }
+
+    async function preview5gCaps(countryCode, channel) {
+      const cc = String(countryCode || 'US').toUpperCase();
+      const ch = String(channel || 'auto');
+      try {
+        const res = await apiFetch(`/cgi-bin/wifi?action=preview_caps&country=${encodeURIComponent(cc)}&channel=${encodeURIComponent(ch)}`);
+        const data = await res.json();
+        if (data && data.status === 'ok' && data.capabilities) {
+          window._wifi5PreviewCaps = window._wifi5PreviewCaps || {};
+          window._wifi5PreviewCaps[cc] = data.capabilities;
+          return data.capabilities;
+        }
+      } catch (e) {
+        console.warn('preview5gCaps error:', e);
+      }
+      return null;
     }
 
     function channelFreqMHz5g(ch) {
@@ -20132,7 +20205,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const n = Number(ch);
         const isDfs = eff.dfsChannels.includes(ch);
         const is160 = eff.channels160.includes(ch);
-        const bandTag = n <= 48 ? 'UNII-1' : n <= 64 ? 'UNII-2a' : n <= 144 ? 'UNII-2e' : 'UNII-3';
+        const bandTag = n <= 48 ? 'UNII-1' : n <= 64 ? 'UNII-2a' : n <= 144 ? 'UNII-2e' : (n <= 165 ? 'UNII-3' : 'UNII-4');
         const tags = [bandTag];
         if (isDfs) tags.push('DFS');
         if (is160) tags.push('160 MHz Ready');
@@ -20142,23 +20215,352 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       return list;
     }
 
-    function build5gBandwidthOptions(eff, curCh, curCC) {
+    function build5gBandwidthOptions(eff, curCh, curCC, include160 = true) {
       const is160Capable = eff.hwSupports160 && eff.supports160;
-      const useVhtOnly = eff.htmodes.includes('VHT160') && !eff.htmodes.includes('HE160');
+      const useVhtOnly = eff.htmodes.includes('VHT160') || (eff.htmodes.includes('VHT80') && !eff.htmodes.includes('HE80'));
       const opts = [];
-      if (is160Capable) {
-        const mode160 = useVhtOnly ? 'VHT160' : 'HE160';
-        const note = (curCh && curCh !== 'auto' && !eff.channels160.includes(curCh))
-          ? ` (Switches Ch ${curCh} -> ${eff.channels160.includes('100') ? '100' : (eff.channels160[0] || 'Auto')})`
-          : ' - Ultra Speed 160 MHz';
-        opts.push({ value: mode160, label: `${mode160} (160 MHz${note})`, disabled: false });
-      } else {
-        opts.push({ value: 'HE160', label: `HE160 (160 MHz - Not permitted in ${curCC})`, disabled: true });
+      if (include160) {
+        if (is160Capable) {
+          const mode160 = useVhtOnly ? 'VHT160' : 'HE160';
+          const note = (curCh && curCh !== 'auto' && !eff.channels160.includes(curCh))
+            ? ` (Requires compatible channel e.g. ${eff.channels160[0] || 'Auto'})`
+            : ' - 160 MHz';
+          opts.push({ value: mode160, label: `${mode160} (160 MHz${note})`, disabled: false });
+        } else {
+          opts.push({ value: 'HE160', label: `HE160 (160 MHz - Not permitted in ${curCC})`, disabled: true });
+        }
       }
-      opts.push({ value: useVhtOnly ? 'VHT80' : 'HE80', label: `${useVhtOnly ? 'VHT80' : 'HE80'} (80 MHz - Standard 5 GHz)`, disabled: false });
-      opts.push({ value: 'HE40', label: 'HE40 (40 MHz)', disabled: false });
-      opts.push({ value: 'HE20', label: 'HE20 (20 MHz)', disabled: false });
+      opts.push({ value: useVhtOnly ? 'VHT80' : 'HE80', label: `${useVhtOnly ? 'VHT80' : 'HE80'} (80 MHz)`, disabled: eff.supports80 === false });
+      opts.push({ value: useVhtOnly ? 'VHT40' : 'HE40', label: `${useVhtOnly ? 'VHT40' : 'HE40'} (40 MHz)`, disabled: false });
+      opts.push({ value: useVhtOnly ? 'VHT20' : 'HE20', label: `${useVhtOnly ? 'VHT20' : 'HE20'} (20 MHz)`, disabled: false });
       return opts;
+    }
+
+    function renderWifi5He160Notice(diag, caps) {
+      const box = document.getElementById('wifi5gHe160Notice');
+      if (!box) return;
+      const cc = (document.getElementById('wifiCountry')?.value || diag?.country || 'US').toUpperCase();
+      const ch = document.getElementById('wifi5gChannel')?.value || diag?.configured_channel || 'auto';
+      const heOn = document.getElementById('wifi5gHe160Enabled')?.value === '1';
+      const eff = getEffective5gCaps(cc, caps);
+      const pendingBlock = window._he160PendingChannelPrompt;
+
+      box.className = 'he160-inline-notice';
+      if (pendingBlock && pendingBlock.channel) {
+        const recCh = String(pendingBlock.recommended || eff.recommended160Channel || eff.channels160[0] || '36');
+        const hasRec = recCh && recCh !== '0' && eff.channels160.includes(recCh);
+        box.style.display = 'block';
+        box.innerHTML = `
+          <div>Channel ${escapeHtml(pendingBlock.channel)} cannot operate at 160 MHz under country ${escapeHtml(cc)}. Your fixed channel was kept at 80 MHz.</div>
+          <div class="he160-inline-actions">
+            ${hasRec ? `<button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('${escapeHtml(recCh)}')">Switch to Channel ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
+            <button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('auto')">Use Auto &amp; Enable HE160</button>
+          </div>
+        `;
+        return;
+      }
+
+      if (diag && diag.dfs_cac_active) {
+        box.style.display = 'block';
+        box.classList.add('is-info');
+        box.textContent = `DFS CAC check in progress (${Number(diag.dfs_cac_left || 0)}s remaining of ${Number(diag.dfs_cac_seconds || 60)}s). Clients may disconnect temporarily until radar check completes.`;
+        return;
+      }
+
+      if (diag && (diag.status_code === 'UPSTREAM_CAPPED_80' || diag.status_code === 'UPSTREAM_CAPPED_40' || diag.status_code === 'UPSTREAM_CAPPED_20' || diag.status_code === 'UPSTREAM_NOT_160')) {
+        box.style.display = 'block';
+        box.classList.add('is-info');
+        box.textContent = diag.fallback_reason || diag.status_message || 'Upstream 5 GHz network does not use 160 MHz; shared AP+STA radio matches upstream bandwidth.';
+        return;
+      }
+
+      if (diag && (diag.status_code === 'DRIVER_REJECTED_HE160' || diag.status_code === 'CHANNEL_NOT_160_CAPABLE' || diag.status_code === 'REG_NO_160_SUPPORT' || diag.status_code === 'REG_DFS_UNSET') && diag.fallback_reason && diag.status_code !== 'HE160_OFF') {
+        box.style.display = 'block';
+        box.textContent = diag.fallback_reason;
+        return;
+      }
+
+      if (!eff.hwSupports160) {
+        box.style.display = 'block';
+        box.textContent = eff.reasonMessage || '5 GHz radio hardware or driver does not support 160 MHz bandwidth.';
+        return;
+      }
+
+      if (!eff.supports160) {
+        box.style.display = 'block';
+        box.textContent = eff.reasonMessage || `Country ${cc} does not permit 160 MHz in the regulatory database. Maximum permitted bandwidth retained.`;
+        return;
+      }
+
+      if (ch !== 'auto' && !eff.channels160.includes(String(ch)) && !heOn) {
+        const recCh = String(eff.recommended160Channel || eff.channels160[0] || '36');
+        box.style.display = 'block';
+        box.classList.add('is-info');
+        box.innerHTML = `
+          <div>Channel ${escapeHtml(ch)} supports max 80 MHz in ${escapeHtml(cc)}. Switch to Channel ${escapeHtml(recCh)} or Auto to use HE160.</div>
+          <div class="he160-inline-actions">
+            ${eff.channels160.includes(recCh) ? `<button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('${escapeHtml(recCh)}')">Switch to Ch ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
+            <button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('auto')">Use Auto &amp; Enable HE160</button>
+          </div>
+        `;
+        return;
+      }
+
+      if (heOn && diag && Number(diag.actual_width_mhz || 0) === 160) {
+        box.style.display = 'block';
+        box.classList.add('is-ok');
+        box.textContent = `Operating at 160 MHz (${diag.configured_htmode || 'HE160'}) on Channel ${diag.primary_channel || ch} (Center ${diag.center_freq1_mhz || diag.frequency_mhz || '--'} MHz).`;
+        return;
+      }
+
+      box.style.display = 'none';
+      box.innerHTML = '';
+    }
+
+    function updateWifi5DiagnosticsUI(diag, caps) {
+      const cfgEl = document.getElementById('diagWifi5CfgBw');
+      const actEl = document.getElementById('diagWifi5ActBw');
+      const priEl = document.getElementById('diagWifi5PriCh');
+      const cfEl = document.getElementById('diagWifi5CenterFreq');
+      const ccEl = document.getElementById('diagWifi5Country');
+      const dfsEl = document.getElementById('diagWifi5DfsStatus');
+      const capEl = document.getElementById('diagWifi5He160Cap');
+      const rsnEl = document.getElementById('diagWifi5Reason');
+      const pillEl = document.getElementById('diagWifi5StatusPill');
+
+      const curCC = (document.getElementById('wifiCountry')?.value || diag?.country || 'US').toUpperCase();
+      const curHt = document.getElementById('wifi5gHtmode')?.value || diag?.configured_htmode || 'HE80';
+      const eff = getEffective5gCaps(curCC, caps);
+
+      if (cfgEl) {
+        const w = diag?.configured_width_mhz || (curHt.includes('160') ? 160 : curHt.includes('80') ? 80 : curHt.includes('40') ? 40 : 20);
+        cfgEl.textContent = `${curHt} (${w} MHz)`;
+      }
+      if (actEl) {
+        const aw = Number(diag?.actual_width_mhz || 0);
+        actEl.textContent = diag?.dfs_cac_active
+          ? `CAC Wait (${diag.dfs_cac_left || 0}s)`
+          : (aw > 0 ? `${diag.actual_htmode || ('HE' + aw)} (${aw} MHz)` : 'Unavailable / Starting');
+      }
+      if (priEl) {
+        const pch = Number(diag?.primary_channel || 0);
+        priEl.textContent = pch > 0 ? `Ch ${pch} (${diag?.frequency_mhz || channelFreqMHz5g(pch)} MHz)` : (diag?.configured_channel || 'auto');
+      }
+      if (cfEl) {
+        const c1 = Number(diag?.center_freq1_mhz || 0);
+        cfEl.textContent = c1 > 0 ? `${c1} MHz` : (diag?.frequency_mhz ? `${diag.frequency_mhz} MHz` : '--');
+      }
+      if (ccEl) {
+        const regCc = diag?.reg_country && diag.reg_country !== curCC ? ` (active ${diag.reg_country})` : '';
+        ccEl.textContent = `${curCC} • DFS ${diag?.dfs_region || eff.dfsRegion || 'UNSET'}${regCc}`;
+      }
+      if (dfsEl) {
+        dfsEl.textContent = diag?.dfs_status || 'Non-DFS (Active)';
+      }
+      if (capEl) {
+        if (!eff.hwSupports160) capEl.textContent = 'Unsupported by hardware';
+        else if (!eff.supports160) capEl.textContent = `Restricted in ${curCC}`;
+        else if (eff.blocks160 && eff.blocks160.length) {
+          const usableIds = eff.blocks160.filter(b => b.usable).map(b => b.id);
+          capEl.textContent = usableIds.length ? `Ready (${usableIds.join(', ')})` : 'Restricted';
+        } else {
+          capEl.textContent = eff.supports160 ? 'Supported' : 'Restricted';
+        }
+      }
+      if (rsnEl) {
+        rsnEl.textContent = diag?.fallback_reason || diag?.status_message || (eff.supports160 ? 'Nominal' : (eff.reasonMessage || 'Restricted'));
+      }
+      if (pillEl) {
+        const aw = Number(diag?.actual_width_mhz || 0);
+        if (diag?.status_code === 'RADIO_DISABLED') {
+          pillEl.textContent = 'DISABLED';
+          pillEl.className = 'setting-pill';
+        } else if (diag?.dfs_cac_active) {
+          pillEl.textContent = `DFS CAC ${diag.dfs_cac_left || 0}s`;
+          pillEl.className = 'setting-pill pill-gold';
+        } else if (aw === 160) {
+          pillEl.textContent = '160 MHz ACTIVE';
+          pillEl.className = 'setting-pill pill-green';
+        } else if (diag?.status_code === 'UPSTREAM_CAPPED_80' || diag?.status_code === 'UPSTREAM_NOT_160') {
+          pillEl.textContent = `CAPPED (${aw || 80} MHz)`;
+          pillEl.className = 'setting-pill pill-cyan';
+        } else if (!eff.supports160) {
+          pillEl.textContent = `REG MAX ${eff.supports80 === false ? '40' : '80'} MHz`;
+          pillEl.className = 'setting-pill pill-cyan';
+        } else {
+          pillEl.textContent = aw > 0 ? `${aw} MHz ACTIVE` : 'ACTIVE';
+          pillEl.className = 'setting-pill pill-green';
+        }
+      }
+      renderWifi5He160Notice(diag, caps);
+    }
+
+    function stopWifi5DiagPolling() {
+      if (window._wifi5DiagPollTimer) {
+        clearTimeout(window._wifi5DiagPollTimer);
+        window._wifi5DiagPollTimer = null;
+      }
+    }
+
+    function startWifi5DiagPolling(maxPolls = 18) {
+      stopWifi5DiagPolling();
+      let attempts = 0;
+      const tick = async () => {
+        attempts++;
+        try {
+          const acc = document.getElementById('acc-wifi');
+          if (acc && !acc.classList.contains('open')) {
+            stopWifi5DiagPolling();
+            return;
+          }
+          const res = await apiFetch('/cgi-bin/wifi?action=diag');
+          const data = await res.json();
+          if (data && data.status === 'ok' && data.diagnostics) {
+            const d = data.diagnostics;
+            window._wifi5Diagnostics = d;
+            const htEl = document.getElementById('wifi5gHtmode');
+            const heEl = document.getElementById('wifi5gHe160Enabled');
+            const tglEl = document.getElementById('wifi5gHe160Toggle');
+            if (htEl && d.configured_htmode) {
+              ensureSelectHasOption(htEl, d.configured_htmode, d.configured_htmode);
+              htEl.value = d.configured_htmode;
+            }
+            if (heEl) heEl.value = d.he160_enabled ? '1' : '0';
+            if (tglEl && !window._he160ModalBusy) tglEl.checked = !!d.he160_enabled;
+            updateWifiDisplayLabels();
+            if (d.dfs_cac_active && attempts < 40) {
+              window._wifi5DiagPollTimer = setTimeout(tick, 2500);
+              return;
+            }
+            if (d.hostapd_status === 'ENABLED' && Number(d.actual_width_mhz || 0) > 0 && attempts >= 3) {
+              stopWifi5DiagPolling();
+              return;
+            }
+          }
+        } catch (e) {}
+        if (attempts < maxPolls) {
+          window._wifi5DiagPollTimer = setTimeout(tick, 2500);
+        } else {
+          stopWifi5DiagPolling();
+        }
+      };
+      window._wifi5DiagPollTimer = setTimeout(tick, 1800);
+    }
+
+    async function onToggleHe160(checked) {
+      const tgl = document.getElementById('wifi5gHe160Toggle');
+      const enHidden = document.getElementById('wifi5gHe160Enabled');
+      const confHidden = document.getElementById('wifi5gHe160Confirmed');
+      const baseHidden = document.getElementById('wifi5gBaseHtmode');
+      const htEl = document.getElementById('wifi5gHtmode');
+      const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+      const curCh = document.getElementById('wifi5gChannel')?.value || 'auto';
+
+      if (window._he160ModalBusy) return;
+      window._he160PendingChannelPrompt = null;
+
+      if (!checked) {
+        if (enHidden) enHidden.value = '0';
+        const baseHt = baseHidden?.value || 'HE80';
+        if (htEl) {
+          ensureSelectHasOption(htEl, baseHt, baseHt);
+          htEl.value = baseHt;
+        }
+        updateWifiDisplayLabels();
+        await saveWifiSettings();
+        return;
+      }
+
+      window._he160ModalBusy = true;
+      let confirmed = false;
+      try {
+        confirmed = await customConfirm(
+          '160 MHz uses a wider frequency range and may require DFS radar detection.',
+          'Warning: 160 MHz Channel Bandwidth',
+          'Enable HE160',
+          false,
+          {
+            tone: 'warning',
+            cancelText: 'Cancel',
+            paragraphs: [
+              '160 MHz uses a wider frequency range and may require DFS radar detection. Availability depends on your country, regulatory domain, channel and hardware capabilities. Some devices may experience channel changes or temporary disconnections during DFS channel availability checks.',
+              'MAXNET will enforce the active regulatory rules. Unsupported configurations will not be applied.'
+            ]
+          }
+        );
+      } finally {
+        window._he160ModalBusy = false;
+      }
+
+      if (!confirmed) {
+        if (tgl) tgl.checked = false;
+        if (enHidden) enHidden.value = '0';
+        updateWifiDisplayLabels();
+        return;
+      }
+
+      const pCaps = await preview5gCaps(curCC, curCh);
+      if (pCaps) window._wifi5Capabilities = pCaps;
+      const eff = getEffective5gCaps(curCC, pCaps || window._wifi5Capabilities);
+
+      if (!eff.supports160) {
+        if (tgl) tgl.checked = false;
+        if (enHidden) enHidden.value = '0';
+        showToast(eff.reasonMessage || `HE160 is not permitted for country ${curCC}. Retained 80 MHz.`, 'error');
+        updateWifiDisplayLabels();
+        return;
+      }
+
+      if (curCh !== 'auto' && !eff.channel160Ok) {
+        // Strict fixed-channel rule: preserve manual fixed channel at safe BW and show explicit quick-switch actions
+        if (tgl) tgl.checked = false;
+        if (enHidden) enHidden.value = '0';
+        window._he160PendingChannelPrompt = {
+          channel: curCh,
+          recommended: eff.recommended160Channel || eff.channels160[0] || '36'
+        };
+        showToast(`Channel ${curCh} does not support 160 MHz under ${curCC}. Switch to a compatible channel below or Auto to enable HE160.`, 'info');
+        updateWifiDisplayLabels();
+        return;
+      }
+
+      if (enHidden) enHidden.value = '1';
+      if (confHidden) confHidden.value = '1';
+      const baseHt = baseHidden?.value || 'HE80';
+      const mode160 = baseHt.startsWith('VHT') ? 'VHT160' : 'HE160';
+      if (htEl) {
+        ensureSelectHasOption(htEl, mode160, mode160);
+        htEl.value = mode160;
+      }
+      updateWifiDisplayLabels();
+      await saveWifiSettings({ allowChannelSwitch: false });
+    }
+
+    async function switchChannelAndEnableHe160(targetChannel) {
+      const chEl = document.getElementById('wifi5gChannel');
+      const enHidden = document.getElementById('wifi5gHe160Enabled');
+      const confHidden = document.getElementById('wifi5gHe160Confirmed');
+      const baseHidden = document.getElementById('wifi5gBaseHtmode');
+      const htEl = document.getElementById('wifi5gHtmode');
+      const tgl = document.getElementById('wifi5gHe160Toggle');
+      const target = String(targetChannel || 'auto');
+
+      window._he160PendingChannelPrompt = null;
+      if (chEl) {
+        ensureSelectHasOption(chEl, target, target === 'auto' ? 'Auto Select' : `Channel ${target}`);
+        chEl.value = target;
+      }
+      if (enHidden) enHidden.value = '1';
+      if (confHidden) confHidden.value = '1';
+      if (tgl) tgl.checked = true;
+      const baseHt = baseHidden?.value || 'HE80';
+      const mode160 = baseHt.startsWith('VHT') ? 'VHT160' : 'HE160';
+      if (htEl) {
+        ensureSelectHasOption(htEl, mode160, mode160);
+        htEl.value = mode160;
+      }
+      updateWifiDisplayLabels();
+      await saveWifiSettings({ allowChannelSwitch: true });
     }
 
     function updateWifiDisplayLabels() {
@@ -20208,6 +20610,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const k5 = (document.getElementById('wifi5gKey')?.value || '');
       const c5 = (document.getElementById('wifi5gChannel')?.value || 'auto');
       const h5 = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
+      const base5 = (document.getElementById('wifi5gBaseHtmode')?.value || 'HE80');
+      const he160On = document.getElementById('wifi5gHe160Enabled')?.value === '1';
 
       const dCc = document.getElementById('disp_wifi_country');
       const d5Ssid = document.getElementById('disp_wifi5_ssid');
@@ -20221,7 +20625,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (d5Enc) d5Enc.textContent = encNames[e5] || e5;
       if (d5Key) d5Key.textContent = (e5 === 'none' || !k5) ? 'None (Open Network)' : '••••••••';
       if (d5Ch) d5Ch.textContent = c5 === 'auto' ? 'Auto Select' : `Channel ${c5}`;
-      if (d5Bw) d5Bw.textContent = ht5Names[h5] || h5;
+      if (d5Bw) {
+        const cfgLabel = ht5Names[he160On ? (base5.startsWith('VHT') ? 'VHT160' : 'HE160') : h5] || h5;
+        const diag = window._wifi5Diagnostics;
+        const aw = Number(diag?.actual_width_mhz || 0);
+        const actLabel = diag?.dfs_cac_active
+          ? `CAC Wait (${diag.dfs_cac_left || 0}s)`
+          : (aw > 0 ? `${diag.actual_htmode || ('HE' + aw)} (${aw} MHz)` : '--');
+        d5Bw.textContent = `Configured: ${cfgLabel} • Actual: ${actLabel}`;
+      }
+      updateWifi5DiagnosticsUI(window._wifi5Diagnostics, window._wifi5Capabilities);
     }
 
 
@@ -20554,9 +20967,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (r2gHt && data.radio_2g) r2gHt.value = data.radio_2g.htmode || 'HE20';
         if (r2gHid && data.radio_2g) r2gHid.checked = data.radio_2g.hidden === 1;
 
-        // 5 GHz + Regulatory Capabilities
+        // 5 GHz + Regulatory Capabilities & Diagnostics
         window._wifiCountries = Array.isArray(data.countries) ? data.countries : [];
         window._wifi5Capabilities = data.radio_5g?.capabilities || null;
+        window._wifi5Diagnostics = data.radio_5g?.diagnostics || null;
         const ccEl = document.getElementById('wifiCountry');
         const resolvedCC = String(data.radio_5g?.country || data.country || 'US').toUpperCase();
         window._cachedMainCountry = resolvedCC;
@@ -20568,6 +20982,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const r5gKey = document.getElementById('wifi5gKey');
         const r5gCh = document.getElementById('wifi5gChannel');
         const r5gHt = document.getElementById('wifi5gHtmode');
+        const r5gBaseHt = document.getElementById('wifi5gBaseHtmode');
+        const r5gHeEn = document.getElementById('wifi5gHe160Enabled');
+        const r5gHeConf = document.getElementById('wifi5gHe160Confirmed');
+        const r5gHeTgl = document.getElementById('wifi5gHe160Toggle');
         const r5gHid = document.getElementById('wifi5gHidden');
 
         if (r5gEn && data.radio_5g) r5gEn.checked = data.radio_5g.enabled === 1;
@@ -20581,8 +20999,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }
         if (r5gHt && data.radio_5g) {
           const ht5 = data.radio_5g.htmode || 'HE80';
+          const base5 = data.radio_5g.base_htmode || (ht5.includes('160') ? (ht5.startsWith('VHT') ? 'VHT80' : 'HE80') : ht5);
+          if (r5gBaseHt) r5gBaseHt.value = base5;
           ensureSelectHasOption(r5gHt, ht5, ht5);
           r5gHt.value = ht5;
+        }
+        if (r5gHeEn && data.radio_5g) {
+          const is160On = !!data.radio_5g.he160_enabled;
+          r5gHeEn.value = is160On ? '1' : '0';
+          if (r5gHeConf) r5gHeConf.value = data.radio_5g.he160_confirmed ? '1' : '0';
+          if (r5gHeTgl && !window._he160ModalBusy) r5gHeTgl.checked = is160On;
         }
         if (r5gHid && data.radio_5g) r5gHid.checked = data.radio_5g.hidden === 1;
 
@@ -20598,7 +21024,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
         });
 
-        // Update subtitle labels beneath settings
+        // Update subtitle labels and runtime diagnostics
         updateWifiDisplayLabels();
         if (data.repeater_lock && data.repeater_lock.active) {
           const lockDev = data.repeater_lock.device;
@@ -20606,6 +21032,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             ? document.getElementById('disp_wifi5_channel')
             : document.getElementById('disp_wifi24_channel');
           if (lockEl) lockEl.textContent += ` (Synced to Repeater: ${data.repeater_lock.ssid || 'Uplink'})`;
+        }
+        if (window._wifi5Diagnostics?.dfs_cac_active) {
+          startWifi5DiagPolling(40);
         }
 
         // Stations are managed on the dedicated Wi-Fi Clients settings page.
@@ -20943,13 +21372,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                     cw.gateway ? `GW: ${cw.gateway}` : null,
                     `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
                     `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
-                    cw.htmode ? cw.htmode : null,
+                    cw.htmode ? `Config: ${cw.htmode}` : null,
+                    cw.actual_width_mhz > 0 ? `Actual: ${cw.actual_width_mhz} MHz` : null,
                     cw.bitrate ? cw.bitrate : null
                   ].filter(Boolean)
                 : [
                     `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
                     `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
-                    cw.htmode ? cw.htmode : null,
+                    cw.htmode ? `Config: ${cw.htmode}` : null,
                     isAuthErr ? 'Status: Auth Failed' : 'Status: Awaiting IP'
                   ].filter(Boolean);
               if (infoEl) infoEl.textContent = metaParts.join(' • ');
@@ -21618,9 +22048,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }).join('');
     }
 
-    async function saveWifiSettings() {
+    async function saveWifiSettings(opts = {}) {
       try {
         const curCC = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
+        const he160En = document.getElementById('wifi5gHe160Enabled')?.value === '1' ? 1 : 0;
+        const he160Conf = document.getElementById('wifi5gHe160Confirmed')?.value === '1' ? 1 : 0;
+        const baseHt5 = document.getElementById('wifi5gBaseHtmode')?.value || 'HE80';
+        const effHt5 = he160En ? (baseHt5.startsWith('VHT') ? 'VHT160' : 'HE160') : baseHt5;
         const payload = {
           action: 'set',
           country: curCC,
@@ -21640,7 +22074,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           enc_5g: document.getElementById('wifi5gEnc')?.value || 'none',
           key_5g: document.getElementById('wifi5gKey')?.value || '',
           channel_5g: document.getElementById('wifi5gChannel')?.value || '36',
-          htmode_5g: document.getElementById('wifi5gHtmode')?.value || 'HE80',
+          htmode_5g: effHt5,
+          base_htmode_5g: baseHt5,
+          he160_enabled: he160En,
+          he160_confirmed: he160Conf,
+          allow_channel_switch: opts?.allowChannelSwitch ? 1 : 0,
           hidden_5g: document.getElementById('wifi5gHidden')?.checked ? 1 : 0
         };
 
@@ -21653,8 +22091,41 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          showToast(data.message || 'Wi-Fi settings applied successfully!', data.adjusted ? 'info' : 'success');
-          setTimeout(fetchWifiConfig, 2200);
+          if (data.capabilities) window._wifi5Capabilities = data.capabilities;
+          if (data.diagnostics) window._wifi5Diagnostics = data.diagnostics;
+          const r5gHeEn = document.getElementById('wifi5gHe160Enabled');
+          const r5gHeTgl = document.getElementById('wifi5gHe160Toggle');
+          const r5gHt = document.getElementById('wifi5gHtmode');
+          const r5gCh = document.getElementById('wifi5gChannel');
+          const r5gBase = document.getElementById('wifi5gBaseHtmode');
+          if (typeof data.he160_enabled === 'boolean') {
+            if (r5gHeEn) r5gHeEn.value = data.he160_enabled ? '1' : '0';
+            if (r5gHeTgl && !window._he160ModalBusy) r5gHeTgl.checked = data.he160_enabled;
+          }
+          if (data.base_htmode && r5gBase) r5gBase.value = data.base_htmode;
+          if (data.htmode_5g && r5gHt) {
+            ensureSelectHasOption(r5gHt, data.htmode_5g, data.htmode_5g);
+            r5gHt.value = data.htmode_5g;
+          }
+          if (data.channel_5g && r5gCh) {
+            ensureSelectHasOption(r5gCh, data.channel_5g, data.channel_5g === 'auto' ? 'Auto Select' : `Channel ${data.channel_5g}`);
+            r5gCh.value = data.channel_5g;
+          }
+          if (data.rejected && data.reason_code === 'CHANNEL_NOT_160_CAPABLE') {
+            window._he160PendingChannelPrompt = {
+              channel: data.channel_5g || payload.channel_5g,
+              recommended: data.recommended_channel || 36
+            };
+          } else {
+            window._he160PendingChannelPrompt = null;
+          }
+          if (window._stagedChanges?.has('wifi')) {
+            window._stagedChanges.delete('wifi');
+            updateStagedChangesTopbar();
+          }
+          updateWifiDisplayLabels();
+          showToast(data.message || 'Wi-Fi settings applied successfully!', (data.rejected || data.adjusted) ? 'info' : 'success');
+          startWifi5DiagPolling(22);
         } else {
           showToast(data?.message || 'Failed to apply Wi-Fi settings', 'error');
         }
@@ -24942,6 +25413,8 @@ export {
   confirmCleanUpdate,
   fetchWifiConfig,
   fetchWifiClients,
+  onToggleHe160,
+  switchChannelAndEnableHe160,
   setWifiApFilter,
   wifiClientAction,
   renderWifiClients,

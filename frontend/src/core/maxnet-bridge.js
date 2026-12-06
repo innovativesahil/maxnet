@@ -143,6 +143,8 @@ import {
   toggleScheduledAutoReboot,
   saveScheduledAutoRebootTime,
   saveWifiSettings,
+  onToggleHe160,
+  switchChannelAndEnableHe160,
   scanNearbyWifi,
   connectToWifiNetwork,
   disconnectWifiWan,
@@ -409,6 +411,8 @@ if (typeof window !== 'undefined') {
   window.toggleScheduledAutoReboot = toggleScheduledAutoReboot;
   window.saveScheduledAutoRebootTime = saveScheduledAutoRebootTime;
   window.saveWifiSettings = saveWifiSettings;
+  window.onToggleHe160 = onToggleHe160;
+  window.switchChannelAndEnableHe160 = switchChannelAndEnableHe160;
   window.scanNearbyWifi = scanNearbyWifi;
   window.connectToWifiNetwork = connectToWifiNetwork;
   window.disconnectWifiWan = disconnectWifiWan;
@@ -567,6 +571,8 @@ if (typeof window !== 'undefined') {
     toggleScheduledAutoReboot,
     saveScheduledAutoRebootTime,
     saveWifiSettings,
+    onToggleHe160,
+    switchChannelAndEnableHe160,
     scanNearbyWifi,
     connectToWifiNetwork,
     disconnectWifiWan,
@@ -844,6 +850,8 @@ export {
   toggleScheduledAutoReboot,
   saveScheduledAutoRebootTime,
   saveWifiSettings,
+  onToggleHe160,
+  switchChannelAndEnableHe160,
   scanNearbyWifi,
   connectToWifiNetwork,
   disconnectWifiWan,

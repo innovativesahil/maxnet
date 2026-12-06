@@ -348,7 +348,9 @@ elif uci get firewall.@zone[1] >/dev/null 2>&1; then
     uci commit firewall
 fi
 
-# Preserve regulatory country unless unset, and align channel/htmode with regulatory 160 MHz blocks
+# Preserve regulatory country unless unset, and align channel/htmode with regulatory 160 MHz blocks & HE160 opt-in
+. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
+
 CUR_CC=$(uci -q get wireless."$DEVICE".country)
 if [ -z "$CUR_CC" ]; then
     CUR_CC="US"
@@ -359,46 +361,81 @@ if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
     uci set wireless."$DEVICE".channel="$CHANNEL"
 fi
 
-# Match htmode to upstream AP width within regulatory limits (avoid HE160/HE80 mismatch preventing hostapd start)
+# Migrate missing he160_enabled cleanly without losing explicit user preference
+CUR_HE160=$(uci -q get wireless."$DEVICE".he160_enabled || true)
+CUR_HT_PREV=$(uci -q get wireless."$DEVICE".htmode || echo "HE80")
+if [ -z "$CUR_HE160" ]; then
+    case "$CUR_HT_PREV" in
+        HE160|VHT160)
+            CUR_HE160="1"
+            uci set wireless."$DEVICE".he160_enabled="1"
+            uci set wireless."$DEVICE".he160_confirmed="1"
+            [ -z "$(uci -q get wireless."$DEVICE".base_htmode)" ] && uci set wireless."$DEVICE".base_htmode="$(sanitize_base_htmode "$CUR_HT_PREV" "HE80")"
+            ;;
+        *)
+            CUR_HE160="0"
+            uci set wireless."$DEVICE".he160_enabled="0"
+            [ -z "$(uci -q get wireless."$DEVICE".base_htmode)" ] && uci set wireless."$DEVICE".base_htmode="$(sanitize_base_htmode "$CUR_HT_PREV" "HE80")"
+            ;;
+    esac
+fi
+
+# Match htmode to upstream AP width within regulatory limits and user HE160 opt-in
 APPLY_HT=""
 case "$HTMODE" in
     NOHT|HT20|HT40|HT40+|HT40-|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160)
         APPLY_HT="$HTMODE"
         ;;
 esac
-clamp_5g_htmode() {
-    local ht="$1" ch="$2" cc="$3"
-    case "$ht" in
+
+resolve_shared_5g_htmode() {
+    local req_ht="$1" req_ch="$2" req_cc="$3" he160_on="$4"
+    local eff="$req_ht" pfx="HE"
+    case "$req_ht" in VHT*) pfx="VHT" ;; esac
+
+    case "$req_ht" in
         HE160|VHT160)
-            local down="HE80"
-            [ "$ht" = "VHT160" ] && down="VHT80"
-            case "$cc" in
-                00|IN)
-                    printf '%s' "$down"; return ;;
-                AU)
-                    case "$ch" in
-                        36|40|44|48|52|56|60|64|auto|"") ;;
-                        *) printf '%s' "$down"; return ;;
-                    esac
-                    ;;
-            esac
-            case "$ch" in
-                36|40|44|48|52|56|60|64|100|104|108|112|116|120|124|128|auto|"") ;;
-                *) printf '%s' "$down"; return ;;
-            esac
+            local down="${pfx}80"
+            if [ "$he160_on" != "1" ]; then
+                save_5g_fallback_state "HE160_DISABLED" "Upstream AP advertises 160 MHz, but Enable HE160 is OFF; shared AP+STA capped at ${down}." "$req_ht" "$down" "$req_cc" "$req_ch"
+                printf '%s' "$down"
+                return
+            fi
+            local caps_json supp160 ch_ok r_code r_msg
+            caps_json=$(probe_5g_reg_caps "$req_cc" "${req_ch:-auto}")
+            supp160=$(printf '%s' "$caps_json" | jq -r '.supports_160' 2>/dev/null || echo "false")
+            ch_ok=$(printf '%s' "$caps_json" | jq -r '.channel_160_ok' 2>/dev/null || echo "false")
+            if [ "$supp160" = "true" ] && { [ -z "$req_ch" ] || [ "$req_ch" = "auto" ] || [ "$ch_ok" = "true" ]; }; then
+                clear_5g_fallback_state
+                printf '%s' "$req_ht"
+            else
+                r_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"' 2>/dev/null || echo "REG_NO_160_SUPPORT")
+                r_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // "Regulatory or channel rules disallow 160 MHz; shared AP+STA set to 80 MHz."' 2>/dev/null || true)
+                save_5g_fallback_state "$r_code" "$r_msg" "$req_ht" "$down" "$req_cc" "$req_ch"
+                printf '%s' "$down"
+            fi
+            return
+            ;;
+        *)
+            if [ "$he160_on" = "1" ] && [ -n "$req_ht" ]; then
+                save_5g_fallback_state "UPSTREAM_CAPPED_80" "Upstream 5 GHz network operates at $(htmode_to_width_mhz "$req_ht") MHz; shared AP+STA radio matched to ${req_ht}." "HE160" "$req_ht" "$req_cc" "$req_ch"
+            else
+                clear_5g_fallback_state
+            fi
+            printf '%s' "$eff"
+            return
             ;;
     esac
-    printf '%s' "$ht"
 }
+
 if [ -n "$APPLY_HT" ]; then
     if [ "$TARGET_BAND" = "5g" ]; then
-        APPLY_HT=$(clamp_5g_htmode "$APPLY_HT" "$CHANNEL" "$CUR_CC")
+        APPLY_HT=$(resolve_shared_5g_htmode "$APPLY_HT" "$CHANNEL" "$CUR_CC" "$CUR_HE160")
     fi
     uci set wireless."$DEVICE".htmode="$APPLY_HT"
 elif [ "$TARGET_BAND" = "5g" ]; then
-    CUR_HT=$(uci -q get wireless."$DEVICE".htmode || echo "HE80")
-    CLAMPED_HT=$(clamp_5g_htmode "$CUR_HT" "${CHANNEL:-$(uci -q get wireless."$DEVICE".channel)}" "$CUR_CC")
-    [ "$CLAMPED_HT" != "$CUR_HT" ] && uci set wireless."$DEVICE".htmode="$CLAMPED_HT"
+    CLAMPED_HT=$(resolve_shared_5g_htmode "$CUR_HT_PREV" "${CHANNEL:-$(uci -q get wireless."$DEVICE".channel)}" "$CUR_CC" "$CUR_HE160")
+    [ "$CLAMPED_HT" != "$CUR_HT_PREV" ] && uci set wireless."$DEVICE".htmode="$CLAMPED_HT"
 fi
 uci set wireless."$DEVICE".noscan='1'
 uci set wireless."$DEVICE".legacy_rates='0'
@@ -501,6 +538,7 @@ touch /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
     /sbin/wifi reload >/dev/null 2>&1
     sleep 3
     /sbin/ifup wwan >/dev/null 2>&1 || true
+    type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
     ( sleep 45; rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true ) &
 ) </dev/null >/dev/null 2>&1 &
 

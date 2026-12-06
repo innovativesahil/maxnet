@@ -393,6 +393,13 @@ else
     [ "$WWAN_DISABLED" = "1" ] && WWAN_SSID=""
 fi
 
+. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
+DIAG_5G_JSON='{}'
+if type read_5g_runtime_diag >/dev/null 2>&1; then
+    DIAG_5G_JSON=$(read_5g_runtime_diag 2>/dev/null || echo '{}')
+    [ -n "$DIAG_5G_JSON" ] || DIAG_5G_JSON='{}'
+fi
+
 jq -cn \
     --arg status "$WWAN_STATUS" \
     --arg wpa_state "$WWAN_WPA_STATE" \
@@ -410,7 +417,38 @@ jq -cn \
     --arg lan_ip "$LAN_CUR_IP" \
     --arg new_lan_ip "$NEW_LAN_IP" \
     --arg redirect_ip "$REDIRECT_IP" \
+    --argjson diag_5g "$DIAG_5G_JSON" \
     --argjson subnet_shifted "$SUBNET_SHIFTED" \
     --argjson repeater_enabled "$REPEATER_ENABLED" \
     --argjson networks "$SCAN_JSON" \
-    '{status:"ok",mode:$mode,repeater_enabled:($repeater_enabled == 1),client_wan:{status:$status,wpa_state:$wpa_state,error:$err,ssid:$ssid,ip:$ip,gateway:$gateway,device:$device,proto:$proto,bssid:$bssid,htmode:$htmode,channel:$channel,bitrate:$bitrate},lan_ip:$lan_ip,subnet_shifted:($subnet_shifted == 1),new_lan_ip:$new_lan_ip,redirect_ip:$redirect_ip,networks:$networks}'
+    '{
+      status:"ok",
+      mode:$mode,
+      repeater_enabled:($repeater_enabled == 1),
+      diag_5g:$diag_5g,
+      client_wan:{
+        status:$status,
+        wpa_state:$wpa_state,
+        error:$err,
+        ssid:$ssid,
+        ip:$ip,
+        gateway:$gateway,
+        device:$device,
+        proto:$proto,
+        bssid:$bssid,
+        htmode:$htmode,
+        channel:$channel,
+        bitrate:$bitrate,
+        actual_htmode:($diag_5g.actual_htmode // ""),
+        actual_width_mhz:($diag_5g.actual_width_mhz // 0),
+        primary_channel:($diag_5g.primary_channel // 0),
+        he160_enabled:($diag_5g.he160_enabled // false),
+        dfs_status:($diag_5g.dfs_status // ""),
+        fallback_reason:($diag_5g.fallback_reason // "")
+      },
+      lan_ip:$lan_ip,
+      subnet_shifted:($subnet_shifted == 1),
+      new_lan_ip:$new_lan_ip,
+      redirect_ip:$redirect_ip,
+      networks:$networks
+    }'

@@ -23,6 +23,7 @@ CFG="maxnet_mesh"
 CFG_FILE="/etc/config/maxnet_mesh"
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
 
 ensure_cfg() {
     if [ ! -f "$CFG_FILE" ]; then
@@ -447,7 +448,9 @@ case "$TARGET_MODE" in
         /etc/init.d/network reload >/dev/null 2>&1 || true
         ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        type reconcile_radio_after_mode_leave >/dev/null 2>&1 && reconcile_radio_after_mode_leave >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
         if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
             ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
         fi
@@ -487,7 +490,9 @@ case "$TARGET_MODE" in
         /etc/init.d/network reload >/dev/null 2>&1 || true
         ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        type reconcile_radio_after_mode_leave >/dev/null 2>&1 && reconcile_radio_after_mode_leave >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
         if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
             ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
         fi
@@ -534,7 +539,9 @@ case "$TARGET_MODE" in
         /etc/init.d/network reload >/dev/null 2>&1 || true
         ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        type reconcile_radio_after_mode_leave >/dev/null 2>&1 && reconcile_radio_after_mode_leave >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
         if [ "$AP_IP_MODE" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
             ( sleep 15; ensure_lan_failsafe_iface ) </dev/null >/dev/null 2>&1 &
         fi
@@ -686,7 +693,9 @@ case "$TARGET_MODE" in
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        type reconcile_radio_after_mode_leave >/dev/null 2>&1 && reconcile_radio_after_mode_leave >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
+        type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
         ;;
 esac
 
