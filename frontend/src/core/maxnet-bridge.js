@@ -145,6 +145,7 @@ import {
   saveWifiSettings,
   onToggleHe160,
   switchChannelAndEnableHe160,
+  refreshWifi5DiagModal,
   scanNearbyWifi,
   connectToWifiNetwork,
   disconnectWifiWan,
@@ -171,6 +172,8 @@ import {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
+  toggleOpModeRoleSelector,
+  setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,
@@ -413,6 +416,7 @@ if (typeof window !== 'undefined') {
   window.saveWifiSettings = saveWifiSettings;
   window.onToggleHe160 = onToggleHe160;
   window.switchChannelAndEnableHe160 = switchChannelAndEnableHe160;
+  window.refreshWifi5DiagModal = refreshWifi5DiagModal;
   window.scanNearbyWifi = scanNearbyWifi;
   window.connectToWifiNetwork = connectToWifiNetwork;
   window.disconnectWifiWan = disconnectWifiWan;
@@ -439,6 +443,8 @@ if (typeof window !== 'undefined') {
   window.renderOpModeApLists = renderOpModeApLists;
   window.drawMeshNodeIcon = drawMeshNodeIcon;
   window.selectRouterRole = selectRouterRole;
+  window.toggleOpModeRoleSelector = toggleOpModeRoleSelector;
+  window.setOpModeRoleSelectorExpanded = setOpModeRoleSelectorExpanded;
   window.applyRoleRestrictions = applyRoleRestrictions;
   window.renderRoleConfigPanel = renderRoleConfigPanel;
   window.toggleRoleRoaming = toggleRoleRoaming;
@@ -515,6 +521,8 @@ if (typeof window !== 'undefined') {
     renderOpModeApLists,
     drawMeshNodeIcon,
     selectRouterRole,
+    toggleOpModeRoleSelector,
+    setOpModeRoleSelectorExpanded,
     applyRoleRestrictions,
     renderRoleConfigPanel,
     toggleRoleRoaming,
@@ -573,6 +581,7 @@ if (typeof window !== 'undefined') {
     saveWifiSettings,
     onToggleHe160,
     switchChannelAndEnableHe160,
+    refreshWifi5DiagModal,
     scanNearbyWifi,
     connectToWifiNetwork,
     disconnectWifiWan,
@@ -852,6 +861,7 @@ export {
   saveWifiSettings,
   onToggleHe160,
   switchChannelAndEnableHe160,
+  refreshWifi5DiagModal,
   scanNearbyWifi,
   connectToWifiNetwork,
   disconnectWifiWan,
@@ -878,6 +888,8 @@ export {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
+  toggleOpModeRoleSelector,
+  setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,

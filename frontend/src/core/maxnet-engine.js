@@ -13085,6 +13085,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             ${he160Note}
           </div>
         `;
+      } else if (key === 'wifi5_runtime_diag') {
+        titleEl.textContent = '5 GHz Runtime & Regulatory Status';
+        descEl.textContent = 'Live radio parameters, DFS radar state and regulatory capabilities reported by iw, hostapd and regulatory.db.';
+        if (saveBtn) {
+          saveBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg><span>REFRESH</span>';
+          saveBtn.setAttribute('aria-label', 'Refresh diagnostics');
+          saveBtn.title = 'Refresh runtime diagnostics';
+        }
+        bodyEl.innerHTML = `<div id="wifi5DiagModalList" class="wifi5-diag-popup-list">${buildWifi5DiagRowsHtml(window._wifi5Diagnostics, window._wifi5Capabilities)}</div>`;
       } else if (key === 'notif_retention') {
         titleEl.textContent = 'Notification Storage & Retention';
         descEl.textContent = 'Set maximum alert count and auto-pruning duration to protect flash storage from filling.';
@@ -13624,6 +13633,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function saveSettingModal() {
       if (!currentModalKey) { closeSettingModal(); return; }
+      if (currentModalKey === 'wifi5_runtime_diag') {
+        await refreshWifi5DiagModal();
+        return;
+      }
 
       if (currentModalKey === 'topology_add_node') {
         const name = (document.getElementById('modalTopoNodeName')?.value || '').trim();
@@ -14382,11 +14395,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (currentModalKey === 'wifi5_bandwidth') {
         const val = document.getElementById('modalSelect_wifi5_bandwidth')?.value || 'HE80';
         const baseEl = document.getElementById('wifi5gBaseHtmode');
+        const he160On = document.getElementById('wifi5gHe160Enabled')?.value === '1';
         if (baseEl) baseEl.value = val;
         const el = document.getElementById('wifi5gHtmode');
         if (el) {
-          ensureSelectHasOption(el, val, val);
-          el.value = val;
+          const targetHt = he160On ? (val.startsWith('VHT') ? 'VHT160' : 'HE160') : val;
+          ensureSelectHasOption(el, targetHt, targetHt);
+          el.value = targetHt;
         }
         updateWifiDisplayLabels();
         stageSettingChange('wifi');
@@ -20236,8 +20251,89 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       return opts;
     }
 
+    function getWifi5DiagSnapshot(diag, caps) {
+      const curCC = (document.getElementById('wifiCountry')?.value || diag?.country || 'US').toUpperCase();
+      const heOn = document.getElementById('wifi5gHe160Enabled')?.value === '1';
+      const baseHt = document.getElementById('wifi5gBaseHtmode')?.value || diag?.base_htmode || 'HE80';
+      const curHt = heOn ? (baseHt.startsWith('VHT') ? 'VHT160' : 'HE160') : (document.getElementById('wifi5gHtmode')?.value || diag?.configured_htmode || baseHt);
+      const eff = getEffective5gCaps(curCC, caps);
+      const cfgW = diag?.configured_width_mhz || (curHt.includes('160') ? 160 : curHt.includes('80') ? 80 : curHt.includes('40') ? 40 : 20);
+      const aw = Number(diag?.actual_width_mhz || 0);
+      const actHt = diag?.actual_htmode || (aw > 0 ? ('HE' + aw) : '');
+      const actText = diag?.dfs_cac_active
+        ? `DFS CAC Wait (${diag.dfs_cac_left || 0}s)`
+        : (aw > 0 ? `${actHt} (${aw} MHz)` : 'Starting / Unavailable');
+      const pch = Number(diag?.primary_channel || 0);
+      const chText = pch > 0
+        ? `Ch ${pch} (${diag?.frequency_mhz || channelFreqMHz5g(pch)} MHz)`
+        : (diag?.configured_channel || document.getElementById('wifi5gChannel')?.value || 'auto');
+      const cf = Number(diag?.center_freq1_mhz || 0);
+      const cfText = cf > 0 ? `${cf} MHz` : (diag?.frequency_mhz ? `${diag.frequency_mhz} MHz` : '--');
+      const dfsReg = diag?.dfs_region || eff.dfsRegion || 'UNSET';
+      const regCc = diag?.reg_country && diag.reg_country !== curCC ? ` (active ${diag.reg_country})` : '';
+      const countryText = `${curCC} • DFS ${dfsReg}${regCc}`;
+      const dfsText = diag?.dfs_status || 'Non-DFS (Active)';
+      let capText = eff.supports160 ? 'Supported' : 'Restricted';
+      if (!eff.hwSupports160) capText = 'Unsupported by hardware';
+      else if (!eff.supports160) capText = `Restricted in ${curCC}`;
+      else if (eff.blocks160 && eff.blocks160.length) {
+        const usableIds = eff.blocks160.filter(b => b.usable).map(b => b.id);
+        capText = usableIds.length ? `Ready (${usableIds.join(', ')})` : 'Restricted';
+      }
+      const statusText = diag?.fallback_reason || diag?.status_message || (eff.supports160 ? 'Nominal' : (eff.reasonMessage || 'Restricted'));
+      const upstreamText = diag?.apsta_shared
+        ? `${diag.upstream_ssid || 'Upstream STA'} • ${diag.upstream_width_mhz || '--'} MHz (Ch ${diag.upstream_channel || '--'})`
+        : '';
+      return {
+        curCC, curHt, eff, cfgW, aw, pch, cf, dfsReg,
+        cfgText: `${curHt} (${cfgW} MHz)`,
+        actText, chText, cfText, countryText, dfsText, capText, statusText, upstreamText
+      };
+    }
+
+    function buildWifi5DiagRowsHtml(diag, caps) {
+      const s = getWifi5DiagSnapshot(diag, caps);
+      const items = [
+        ['Configured Bandwidth', s.cfgText],
+        ['Actual Operating Bandwidth', s.actText],
+        ['Primary Channel', s.chText],
+        ['Center Frequency', s.cfText],
+        ['Country Code', s.countryText],
+        ['DFS Status', s.dfsText],
+        ['HE160 Capability', s.capText],
+        ...(s.upstreamText ? [['Upstream Repeater Link', s.upstreamText]] : []),
+        ['Status / Fallback', s.statusText]
+      ];
+      return items.map(([k, v]) => `
+        <div class="wifi5-diag-popup-row">
+          <span class="wifi5-diag-popup-k">${escapeHtml(k)}</span>
+          <span class="wifi5-diag-popup-v">${escapeHtml(v)}</span>
+        </div>
+      `).join('');
+    }
+
+    async function refreshWifi5DiagModal() {
+      const saveBtn = document.getElementById('btnModalSave');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await apiFetch('/cgi-bin/wifi?action=diag');
+        const data = await res.json();
+        if (data && data.status === 'ok' && data.diagnostics) {
+          window._wifi5Diagnostics = data.diagnostics;
+          updateWifiDisplayLabels();
+          if (typeof showToast === 'function') showToast('5 GHz runtime status refreshed', 'success');
+        }
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Unable to refresh 5 GHz diagnostics', 'error');
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    }
+
     function renderWifi5He160Notice(diag, caps) {
       const box = document.getElementById('wifi5gHe160Notice');
+      const subEl = document.getElementById('disp_wifi5_he160_sub');
+      const defaultDesc = 'Enable 160 MHz channel bandwidth when supported by the hardware, driver and active regulatory domain.';
       if (!box) return;
       const cc = (document.getElementById('wifiCountry')?.value || diag?.country || 'US').toUpperCase();
       const ch = document.getElementById('wifi5gChannel')?.value || diag?.configured_channel || 'auto';
@@ -20249,6 +20345,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (pendingBlock && pendingBlock.channel) {
         const recCh = String(pendingBlock.recommended || eff.recommended160Channel || eff.channels160[0] || '36');
         const hasRec = recCh && recCh !== '0' && eff.channels160.includes(recCh);
+        if (subEl) subEl.textContent = `Fixed channel ${pendingBlock.channel} kept at 80 MHz under ${cc}.`;
         box.style.display = 'block';
         box.innerHTML = `
           <div>Channel ${escapeHtml(pendingBlock.channel)} cannot operate at 160 MHz under country ${escapeHtml(cc)}. Your fixed channel was kept at 80 MHz.</div>
@@ -20261,39 +20358,43 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       if (diag && diag.dfs_cac_active) {
-        box.style.display = 'block';
-        box.classList.add('is-info');
-        box.textContent = `DFS CAC check in progress (${Number(diag.dfs_cac_left || 0)}s remaining of ${Number(diag.dfs_cac_seconds || 60)}s). Clients may disconnect temporarily until radar check completes.`;
+        if (subEl) subEl.textContent = `DFS CAC check in progress (${Number(diag.dfs_cac_left || 0)}s left of ${Number(diag.dfs_cac_seconds || 60)}s).`;
+        box.style.display = 'none';
+        box.innerHTML = '';
         return;
       }
 
       if (diag && (diag.status_code === 'UPSTREAM_CAPPED_80' || diag.status_code === 'UPSTREAM_CAPPED_40' || diag.status_code === 'UPSTREAM_CAPPED_20' || diag.status_code === 'UPSTREAM_NOT_160')) {
-        box.style.display = 'block';
-        box.classList.add('is-info');
-        box.textContent = diag.fallback_reason || diag.status_message || 'Upstream 5 GHz network does not use 160 MHz; shared AP+STA radio matches upstream bandwidth.';
+        if (subEl) subEl.textContent = diag.fallback_reason || diag.status_message || 'Shared AP+STA radio matched to upstream 5 GHz bandwidth.';
+        box.style.display = 'none';
+        box.innerHTML = '';
         return;
       }
 
       if (diag && (diag.status_code === 'DRIVER_REJECTED_HE160' || diag.status_code === 'CHANNEL_NOT_160_CAPABLE' || diag.status_code === 'REG_NO_160_SUPPORT' || diag.status_code === 'REG_DFS_UNSET') && diag.fallback_reason && diag.status_code !== 'HE160_OFF') {
-        box.style.display = 'block';
-        box.textContent = diag.fallback_reason;
+        if (subEl) subEl.textContent = diag.fallback_reason;
+        box.style.display = 'none';
+        box.innerHTML = '';
         return;
       }
 
       if (!eff.hwSupports160) {
-        box.style.display = 'block';
-        box.textContent = eff.reasonMessage || '5 GHz radio hardware or driver does not support 160 MHz bandwidth.';
+        if (subEl) subEl.textContent = eff.reasonMessage || '5 GHz radio hardware or driver does not support 160 MHz bandwidth.';
+        box.style.display = 'none';
+        box.innerHTML = '';
         return;
       }
 
       if (!eff.supports160) {
-        box.style.display = 'block';
-        box.textContent = eff.reasonMessage || `Country ${cc} does not permit 160 MHz in the regulatory database. Maximum permitted bandwidth retained.`;
+        if (subEl) subEl.textContent = eff.reasonMessage || `Country ${cc} does not permit 160 MHz in the regulatory database.`;
+        box.style.display = 'none';
+        box.innerHTML = '';
         return;
       }
 
       if (ch !== 'auto' && !eff.channels160.includes(String(ch)) && !heOn) {
         const recCh = String(eff.recommended160Channel || eff.channels160[0] || '36');
+        if (subEl) subEl.textContent = `Channel ${ch} supports max 80 MHz in ${cc}. Choose Ch ${recCh} or Auto for 160 MHz.`;
         box.style.display = 'block';
         box.classList.add('is-info');
         box.innerHTML = `
@@ -20307,90 +20408,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       if (heOn && diag && Number(diag.actual_width_mhz || 0) === 160) {
-        box.style.display = 'block';
-        box.classList.add('is-ok');
-        box.textContent = `Operating at 160 MHz (${diag.configured_htmode || 'HE160'}) on Channel ${diag.primary_channel || ch} (Center ${diag.center_freq1_mhz || diag.frequency_mhz || '--'} MHz).`;
-        return;
+        if (subEl) subEl.textContent = `Active at 160 MHz on Ch ${diag.primary_channel || ch} (Center ${diag.center_freq1_mhz || diag.frequency_mhz || '--'} MHz).`;
+      } else if (subEl) {
+        subEl.textContent = defaultDesc;
       }
-
       box.style.display = 'none';
       box.innerHTML = '';
     }
 
     function updateWifi5DiagnosticsUI(diag, caps) {
-      const cfgEl = document.getElementById('diagWifi5CfgBw');
-      const actEl = document.getElementById('diagWifi5ActBw');
-      const priEl = document.getElementById('diagWifi5PriCh');
-      const cfEl = document.getElementById('diagWifi5CenterFreq');
-      const ccEl = document.getElementById('diagWifi5Country');
-      const dfsEl = document.getElementById('diagWifi5DfsStatus');
-      const capEl = document.getElementById('diagWifi5He160Cap');
-      const rsnEl = document.getElementById('diagWifi5Reason');
-      const pillEl = document.getElementById('diagWifi5StatusPill');
-
-      const curCC = (document.getElementById('wifiCountry')?.value || diag?.country || 'US').toUpperCase();
-      const curHt = document.getElementById('wifi5gHtmode')?.value || diag?.configured_htmode || 'HE80';
-      const eff = getEffective5gCaps(curCC, caps);
-
-      if (cfgEl) {
-        const w = diag?.configured_width_mhz || (curHt.includes('160') ? 160 : curHt.includes('80') ? 80 : curHt.includes('40') ? 40 : 20);
-        cfgEl.textContent = `${curHt} (${w} MHz)`;
-      }
-      if (actEl) {
-        const aw = Number(diag?.actual_width_mhz || 0);
-        actEl.textContent = diag?.dfs_cac_active
-          ? `CAC Wait (${diag.dfs_cac_left || 0}s)`
-          : (aw > 0 ? `${diag.actual_htmode || ('HE' + aw)} (${aw} MHz)` : 'Unavailable / Starting');
-      }
-      if (priEl) {
-        const pch = Number(diag?.primary_channel || 0);
-        priEl.textContent = pch > 0 ? `Ch ${pch} (${diag?.frequency_mhz || channelFreqMHz5g(pch)} MHz)` : (diag?.configured_channel || 'auto');
-      }
-      if (cfEl) {
-        const c1 = Number(diag?.center_freq1_mhz || 0);
-        cfEl.textContent = c1 > 0 ? `${c1} MHz` : (diag?.frequency_mhz ? `${diag.frequency_mhz} MHz` : '--');
-      }
-      if (ccEl) {
-        const regCc = diag?.reg_country && diag.reg_country !== curCC ? ` (active ${diag.reg_country})` : '';
-        ccEl.textContent = `${curCC} • DFS ${diag?.dfs_region || eff.dfsRegion || 'UNSET'}${regCc}`;
-      }
-      if (dfsEl) {
-        dfsEl.textContent = diag?.dfs_status || 'Non-DFS (Active)';
-      }
-      if (capEl) {
-        if (!eff.hwSupports160) capEl.textContent = 'Unsupported by hardware';
-        else if (!eff.supports160) capEl.textContent = `Restricted in ${curCC}`;
-        else if (eff.blocks160 && eff.blocks160.length) {
-          const usableIds = eff.blocks160.filter(b => b.usable).map(b => b.id);
-          capEl.textContent = usableIds.length ? `Ready (${usableIds.join(', ')})` : 'Restricted';
-        } else {
-          capEl.textContent = eff.supports160 ? 'Supported' : 'Restricted';
-        }
-      }
-      if (rsnEl) {
-        rsnEl.textContent = diag?.fallback_reason || diag?.status_message || (eff.supports160 ? 'Nominal' : (eff.reasonMessage || 'Restricted'));
-      }
-      if (pillEl) {
-        const aw = Number(diag?.actual_width_mhz || 0);
+      const s = getWifi5DiagSnapshot(diag, caps);
+      const sumEl = document.getElementById('disp_wifi5_runtime_summary');
+      if (sumEl) {
         if (diag?.status_code === 'RADIO_DISABLED') {
-          pillEl.textContent = 'DISABLED';
-          pillEl.className = 'setting-pill';
+          sumEl.textContent = '5 GHz wireless radio is currently disabled';
         } else if (diag?.dfs_cac_active) {
-          pillEl.textContent = `DFS CAC ${diag.dfs_cac_left || 0}s`;
-          pillEl.className = 'setting-pill pill-gold';
-        } else if (aw === 160) {
-          pillEl.textContent = '160 MHz ACTIVE';
-          pillEl.className = 'setting-pill pill-green';
-        } else if (diag?.status_code === 'UPSTREAM_CAPPED_80' || diag?.status_code === 'UPSTREAM_NOT_160') {
-          pillEl.textContent = `CAPPED (${aw || 80} MHz)`;
-          pillEl.className = 'setting-pill pill-cyan';
-        } else if (!eff.supports160) {
-          pillEl.textContent = `REG MAX ${eff.supports80 === false ? '40' : '80'} MHz`;
-          pillEl.className = 'setting-pill pill-cyan';
+          sumEl.textContent = `DFS CAC Wait (${diag.dfs_cac_left || 0}s left) • Ch ${s.pch || s.chText} • ${s.curCC} (${s.dfsReg})`;
+        } else if (s.aw > 0) {
+          const dfsShort = diag?.dfs_channel ? (diag?.dfs_status || 'DFS Active') : 'Non-DFS';
+          sumEl.textContent = `Actual: ${s.aw} MHz • Ch ${s.pch || '--'} (Center ${s.cfText}) • ${s.curCC} (${s.dfsReg}) • ${dfsShort}`;
         } else {
-          pillEl.textContent = aw > 0 ? `${aw} MHz ACTIVE` : 'ACTIVE';
-          pillEl.className = 'setting-pill pill-green';
+          sumEl.textContent = `Configured: ${s.cfgText} • ${s.countryText} • ${s.capText}`;
         }
+      }
+      if (window._isSettingModalOpen && currentModalKey === 'wifi5_runtime_diag') {
+        const modalList = document.getElementById('wifi5DiagModalList');
+        if (modalList) modalList.innerHTML = buildWifi5DiagRowsHtml(diag, caps);
       }
       renderWifi5He160Notice(diag, caps);
     }
@@ -21326,10 +21369,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const data = await res.json();
         if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Unable to load repeater status');
         setRepeaterScanControls(true);
-        const badge = document.getElementById('repeaterStatusBadge');
+        const activeDot = document.getElementById('repeaterActiveDot');
         const activeCard = document.getElementById('repeaterActiveCard');
-        const activeBox = document.getElementById('repeaterActiveBox');
-        const activeTag = document.getElementById('repeaterActiveTag');
         const ssidEl = document.getElementById('repeaterConnectedSsid');
         const infoEl = document.getElementById('repeaterConnectedInfo');
         const progWrap = document.getElementById('repeaterConnectProgressWrap');
@@ -21350,17 +21391,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             bssid: (cw.bssid || '').toLowerCase(),
             device: cw.device || ''
           };
-          if (badge) {
-            badge.textContent = isConn ? 'CONNECTED' : (isAuthErr ? 'AUTH FAILED' : (isConnecting ? 'CONNECTING' : 'DISCONNECTED'));
-            badge.className = isConn ? 'card-badge emerald opmode-badge-keep' : (isAuthErr ? 'card-badge rose opmode-badge-keep' : (isConnecting ? 'card-badge gold opmode-badge-keep' : 'card-badge sky opmode-badge-keep'));
-          }
-          if (activeBox) {
-            activeBox.classList.toggle('is-online', isConn);
-            activeBox.classList.toggle('is-error', isAuthErr);
-          }
-          if (activeTag) {
-            activeTag.textContent = isConn ? 'ACTIVE UPLINK' : (isAuthErr ? 'PASSWORD ERROR' : 'CONNECTING');
-            activeTag.className = isConn ? 'card-badge emerald opmode-badge-keep' : (isAuthErr ? 'card-badge rose opmode-badge-keep' : 'card-badge gold opmode-badge-keep');
+          if (activeDot) {
+            activeDot.className = isConn ? 'opmode-status-dot online' : (isAuthErr ? 'opmode-status-dot offline' : 'opmode-status-dot');
           }
           if (activeCard) {
             if (isConn || isConnecting || isAuthErr) {
@@ -21368,19 +21400,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               if (ssidEl) ssidEl.textContent = cw.ssid || '--';
               const metaParts = isConn
                 ? [
-                    `IP: ${cw.ip || 'Connected'}`,
-                    cw.gateway ? `GW: ${cw.gateway}` : null,
-                    `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
-                    `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
-                    cw.htmode ? `Config: ${cw.htmode}` : null,
-                    cw.actual_width_mhz > 0 ? `Actual: ${cw.actual_width_mhz} MHz` : null,
-                    cw.bitrate ? cw.bitrate : null
+                    'Connected',
+                    cw.ip || 'DHCP pending',
+                    cw.gateway ? `GW ${cw.gateway}` : null,
+                    `${cw.device || 'Radio'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
+                    cw.actual_width_mhz > 0 ? `${cw.actual_width_mhz} MHz` : (cw.htmode || null),
+                    cw.bitrate || null
                   ].filter(Boolean)
                 : [
+                    isAuthErr ? 'Password Rejected' : 'Connecting',
                     `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
-                    `Radio: ${cw.device || 'Auto'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
-                    cw.htmode ? `Config: ${cw.htmode}` : null,
-                    isAuthErr ? 'Status: Auth Failed' : 'Status: Awaiting IP'
+                    `${cw.device || 'Radio'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
+                    cw.htmode || null
                   ].filter(Boolean);
               if (infoEl) infoEl.textContent = metaParts.join(' • ');
               if (progWrap) {
@@ -21456,7 +21487,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (!listContainer) return;
 
         if (_repeaterScanResults.length === 0) {
-          listContainer.innerHTML = '<div style="padding:16px; text-align:center; color:var(--text-muted); font-size:12px;">No visible networks found.</div><button type="button" class="setting-row-item repeater-hidden-network-action" onclick="openRepeaterHiddenNetworkModal()"><span>Connect to a hidden Wi-Fi network</span><span aria-hidden="true">›</span></button>';
+          listContainer.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-size:12px;">No visible networks found. Tap Connect to Hidden Network below if needed.</div>';
           return;
         }
 
@@ -21476,40 +21507,35 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           else if (sig < -65) sigColor = '#f59e0b';
 
           const band = net.band || (net.freq > 4000 ? '5GHz' : '2.4GHz');
-          const bandBadge = band === '5GHz' ? 'card-badge cyan opmode-badge-keep' : 'card-badge emerald opmode-badge-keep';
+          const bandLabel = band === '5GHz' ? '5 GHz' : '2.4 GHz';
           const safeSsid = escapeHtml(net.ssid || 'Hidden Network');
-          const widthNum = parseInt(net.width, 10) || ((net.htmode || '').includes('160') ? 160 : 0);
           const isCurr = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (net.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (net.ssid === _activeRepeaterUplink.ssid && net.device === _activeRepeaterUplink.device));
           const showRec = !isCurr && !recAssigned && band === '5GHz' && sig >= -76;
           if (showRec) recAssigned = true;
 
-          const widthBadge = (widthNum >= 160)
-            ? `<span class="card-badge gold opmode-badge-keep" style="font-size:9px; font-weight:800;">${escapeHtml(net.htmode || '160MHz')}</span>`
-            : (net.htmode ? `<span style="font-size:10px; color:var(--text-sub); font-weight:600; font-family:var(--font-mono); opacity:0.85;">${escapeHtml(net.htmode)}</span>` : '');
-          const statusPill = isCurr
-            ? '<span class="card-badge emerald opmode-badge-keep" style="font-size:9px; font-weight:800;">CONNECTED</span>'
-            : (showRec ? '<span class="card-badge purple opmode-badge-keep" style="font-size:9px; font-weight:800;">FASTEST 5G</span>' : '');
+          const htLabel = net.htmode ? escapeHtml(net.htmode) : '';
           const secShort = (!net.encryption || /open|none/i.test(net.encryption)) ? 'Open' : (/sae/i.test(net.encryption) ? 'WPA2/WPA3' : 'WPA2');
+          const statusPrefix = isCurr
+            ? '<span style="color:#10b981; font-weight:700;">Connected</span> &bull; '
+            : (showRec ? '<span style="color:#06b6d4; font-weight:700;">Best 5 GHz</span> &bull; ' : '');
 
           return `
-            <div class="repeater-net-row${isCurr ? ' is-connected' : ''}">
+            <div class="setting-row-item setting-clickable-row" onclick="openRepeaterConnectModal(${idx})">
+              <div style="display:flex; align-items:center; justify-content:center; width:14px; min-width:14px; flex-shrink:0;">
+                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isCurr ? '#10b981' : sigColor};${isCurr ? ' box-shadow:0 0 0 3px rgba(16,185,129,0.18);' : ''}"></span>
+              </div>
               <div class="setting-label-col" style="min-width:0; flex:1;">
-                <div class="repeater-net-badges">
-                  <span class="${bandBadge}" style="font-size:9px; font-weight:800; flex-shrink:0;">${band}</span>
-                  <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${safeSsid}</span>
-                  ${statusPill}
-                  ${widthBadge}
-                </div>
-                <span class="setting-label-sub" style="margin-top:3px; font-size:11px;">
-                  Ch ${net.channel || '--'} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${secShort}
+                <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${safeSsid}</span>
+                <span class="setting-label-sub" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                  ${statusPrefix}${bandLabel} &bull; Ch ${net.channel || '--'}${htLabel ? ` &bull; ${htLabel}` : ''} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${secShort}
                 </span>
               </div>
-              <div class="setting-control-col" style="flex-shrink:0;">
-                <button type="button" class="mh-btn btn-sm${isCurr ? ' btn-secondary' : ''}" onclick="openRepeaterConnectModal(${idx})" style="padding:5px 12px; font-size:11px; font-weight:700;">${isCurr ? 'SWITCH / EDIT' : 'CONNECT'}</button>
+              <div class="setting-arrow-col">
+                <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </div>
             </div>
           `;
-        }).join('') + '<button type="button" class="setting-row-item repeater-hidden-network-action" onclick="openRepeaterHiddenNetworkModal()"><span>Connect to a hidden Wi-Fi network</span><span aria-hidden="true">›</span></button>';
+        }).join('');
 
       } catch (err) {
         if (listContainer) {
@@ -22000,8 +22026,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         ? allStations
         : allStations.filter(s => String(s.ap_id || 'root').toLowerCase() === String(_wifiActiveApFilter).toLowerCase());
 
-      const countEl = document.getElementById('wifiClientCount');
-      if (countEl) countEl.textContent = `${stations.length} CLIENT${stations.length === 1 ? '' : 'S'}`;
+      const subEl = document.getElementById('wifiClientsSubtitle');
+      if (subEl) {
+        subEl.textContent = stations.length === 0
+          ? 'No active wireless stations connected'
+          : `${stations.length} active client${stations.length === 1 ? '' : 's'} connected across wireless radios`;
+      }
       if (stations.length === 0) {
         container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">No Wi-Fi clients connected right now.</div>';
         return;
@@ -22020,26 +22050,30 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const txRate = station.tx_mbps ?? station.tx_rate ?? station.txrate;
         const apId = String(station.ap_id || 'root');
         const isRemoteAp = apId !== 'root';
-        const apBadgeText = isRemoteAp
+        const apSourceLabel = isRemoteAp
           ? `Mesh: ${station.ap_name || 'Mesh Node'}${station.ap_ip ? ` (${station.ap_ip})` : ''}`
           : (station.ap_role === 'Mesh Node' || station.ap_role === 'AP Mode' ? 'This Node' : 'Main Router');
         const safeMac = escapeHtml(mac || 'Unknown MAC');
         const actionMac = validMac ? `'${mac}'` : "''";
         const safeApId = `'${escapeHtml(apId)}'`;
         const safeNameArg = `'${escapeHtml(String(name).replace(/'/g, ''))}'`;
+        const subMeta = [
+          isBlocked ? '<span style="color:#ef4444; font-weight:700;">Blocked</span>' : null,
+          ip ? escapeHtml(ip) : null,
+          safeMac,
+          escapeHtml(band),
+          signalLabel,
+          txRate !== undefined && txRate !== null && txRate !== '' ? `${escapeHtml(txRate)} Mbps` : null,
+          escapeHtml(apSourceLabel)
+        ].filter(Boolean).join(' &bull; ');
         return `
-          <div class="setting-row-item" style="display:flex; align-items:center; gap:12px; padding:11px 14px;">
-            <div style="display:flex; align-items:center; justify-content:center; width:18px; min-width:18px;"><span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${isBlocked ? '#ef4444' : '#10b981'}; box-shadow:0 0 7px ${isBlocked ? 'rgba(239,68,68,.4)' : 'rgba(16,185,129,.4)'};"></span></div>
-            <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:3px;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span class="setting-label-bold" style="font-size:13px;">${escapeHtml(name)}</span>
-                <span class="wifi-ap-badge ${isRemoteAp ? 'ap-remote' : ''}">${escapeHtml(apBadgeText)}</span>
-                ${isBlocked ? '<span class="card-badge ruby opmode-badge-keep" style="font-size:9px;">BLOCKED</span>' : ''}
-              </div>
-              <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted);">${safeMac}${ip ? ` · ${escapeHtml(ip)}` : ''}</div>
-              <div style="font-size:11px; color:var(--text-dim);">${escapeHtml(band)} · ${signalLabel}${txRate !== undefined && txRate !== null && txRate !== '' ? ` · ${escapeHtml(txRate)} Mbps` : ''}</div>
+          <div class="setting-row-item" style="display:flex; align-items:center; gap:12px;">
+            <div style="display:flex; align-items:center; justify-content:center; width:14px; min-width:14px;"><span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isBlocked ? '#ef4444' : '#10b981'};"></span></div>
+            <div class="setting-label-col" style="flex:1; min-width:0;">
+              <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(name)}</span>
+              <span class="setting-label-sub" style="overflow-wrap:anywhere;">${subMeta}</span>
             </div>
-            <div style="display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-shrink:0;">
               ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac}, false, ${safeApId})" style="padding:5px 8px; font-size:10px;">KICK</button>` : ''}
               <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked}, ${safeApId}, ${safeNameArg})" style="padding:5px 8px; font-size:10px; color:${isBlocked ? '' : '#ef4444'};">${isBlocked ? 'UNBLOCK' : 'BLOCK'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
             </div>
@@ -23117,14 +23151,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         return;
       } else if (role === 'mesh_node') {
         rows += `<div class="setting-section-header">Mesh Node Settings</div>`;
+        rows += buildRoleNavRow(
+          'Pairing',
+          pc.id ? `Paired to ${pc.name || 'Main Router'} (${pc.ip || '--'}) · Tap to re-request join` : 'Sending join request to Main Router · Tap to retry now',
+          pc.id ? 'Paired' : 'Join Now',
+          'triggerMeshJoinNow()'
+        );
         rows += `
-          <div class="setting-row-item setting-clickable-row" onclick="triggerMeshJoinNow()">
-            <div class="setting-label-col">
-              <span class="setting-label-bold">Pairing</span>
-              <span class="setting-label-sub">${pc.id ? `Paired to ${escapeHtml(pc.name || 'Main Router')} (${escapeHtml(pc.ip || '--')}) · Tap to re-request join` : 'Sending join request to Main Router · Tap to retry now'}</span>
-            </div>
-            <span class="opmode-status-pill ${pc.id ? '' : 'amber'}">${pc.id ? 'Paired' : 'Join Now'}</span>
-          </div>
           <div class="setting-row-item">
             <div class="setting-label-col">
               <span class="setting-label-bold">SSID Sync</span>
@@ -23281,6 +23314,34 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } catch (e) {}
     }
 
+    let _opModeRoleExpanded = false;
+
+    function setOpModeRoleSelectorExpanded(expanded) {
+      _opModeRoleExpanded = !!expanded;
+      const row = document.getElementById('opModeRoleToggleRow');
+      const wrap = document.getElementById('opModeRoleGroupWrap');
+      if (row) row.setAttribute('aria-expanded', _opModeRoleExpanded ? 'true' : 'false');
+      if (wrap) wrap.classList.toggle('is-open', _opModeRoleExpanded);
+    }
+
+    function toggleOpModeRoleSelector() {
+      setOpModeRoleSelectorExpanded(!_opModeRoleExpanded);
+    }
+
+    function updateOpModeRoleSummary(role, data) {
+      const sumEl = document.getElementById('disp_opmode_role_summary');
+      if (!sumEl) return;
+      const roleHints = {
+        router: 'Main Router · WAN, LAN, DHCP, NAT & Firewall',
+        mesh_node: `Mesh Node${data?.paired_controller?.ip ? ' · Paired to ' + data.paired_controller.ip : ''}`,
+        ap: `Access Point · Bridged LAN (${data?.lan_ip || '--'})`,
+        repeater: `Wi-Fi Repeater${data?.repeater_ssid ? ' · ' + data.repeater_ssid : ''}`,
+        bridge: `Bridge · L2 Switch${data?.bridge?.vlan_enabled ? ' (VLAN ' + (data.bridge?.vlan_id || '1') + ')' : ''}`,
+        wisp: `WISP Router${data?.repeater_ssid ? ' · ' + data.repeater_ssid : ''}`
+      };
+      sumEl.textContent = `${roleHints[role] || 'Main Router'} · Tap to change`;
+    }
+
     function applyOperationModeUI(data) {
       if (!data) return;
       _opModeState = data;
@@ -23294,6 +23355,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setRadioRowState('opModeBtnRepeater', role === 'repeater');
       setRadioRowState('opModeBtnBridge', role === 'bridge');
       setRadioRowState('opModeBtnWisp', role === 'wisp');
+      updateOpModeRoleSummary(role, data);
 
       renderRoleConfigPanel(data);
       const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
@@ -23322,6 +23384,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const role = targetRole || 'router';
       const curRole = _opModeState?.mode || 'router';
       if (curRole === role) {
+        setOpModeRoleSelectorExpanded(false);
         showToast(`Router is already in ${getRoleDisplayLabel(role)} Mode`, 'info');
         return;
       }
@@ -23341,6 +23404,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       );
       if (!ok) return;
 
+      setOpModeRoleSelectorExpanded(false);
       showToast(`Switching to ${getRoleDisplayLabel(role)} Mode...`, 'info');
       try {
         const res = await apiFetch('/cgi-bin/operation_mode', {
@@ -23515,6 +23579,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function loadOperationModePage() {
+      setOpModeRoleSelectorExpanded(false);
       await refreshOperationModeBadge();
       if (_opModeState) {
         applyOperationModeUI(_opModeState);
@@ -24968,6 +25033,8 @@ if (typeof window !== 'undefined') {
     renderOpModeApLists,
     drawMeshNodeIcon,
     selectRouterRole,
+    toggleOpModeRoleSelector,
+    setOpModeRoleSelectorExpanded,
     applyRoleRestrictions,
     renderRoleConfigPanel,
     toggleRoleRoaming,
@@ -25415,6 +25482,7 @@ export {
   fetchWifiClients,
   onToggleHe160,
   switchChannelAndEnableHe160,
+  refreshWifi5DiagModal,
   setWifiApFilter,
   wifiClientAction,
   renderWifiClients,
@@ -25536,6 +25604,8 @@ export {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
+  toggleOpModeRoleSelector,
+  setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,

@@ -1497,9 +1497,6 @@ body[data-theme="dark"] {
     #settingsDetailPageView .card-badge {
       display: none !important;
     }
-    .opmode-badge-keep:not([style*="display: none"]):not([style*="display:none"]),
-    #acc-operation-mode .card-badge:not([style*="display: none"]):not([style*="display:none"]),
-    .wifi-ap-badge,
     .android-modal-card .card-badge:not([style*="display: none"]):not([style*="display:none"]) {
       display: inline-flex !important;
     }
@@ -3125,9 +3122,6 @@ body[data-theme="dark"] {
     #settingsDetailPageView .card-badge {
       display: none !important;
     }
-    .opmode-badge-keep:not([style*="display: none"]):not([style*="display:none"]),
-    #acc-operation-mode .card-badge:not([style*="display: none"]):not([style*="display:none"]),
-    .wifi-ap-badge,
     .android-modal-card .card-badge:not([style*="display: none"]):not([style*="display:none"]) {
       display: inline-flex !important;
     }
@@ -8411,15 +8405,36 @@ body[data-theme="dark"] {
       color: #10b981;
     }
 
-    /* OPERATION MODE SMOOTH RADIO LIST & AP STATUS PILLS */
+    /* OPERATION MODE COLLAPSIBLE ROLE LIST & STATUS */
+    .opmode-fold-chevron {
+      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #opModeRoleToggleRow[aria-expanded="true"] .opmode-fold-chevron {
+      transform: rotate(90deg);
+      opacity: 1;
+      stroke: #10b981;
+    }
+    .opmode-role-wrap {
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      margin: 0;
+      pointer-events: none;
+      transition: max-height 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease, margin 0.2s ease;
+    }
+    .opmode-role-wrap.is-open {
+      max-height: 620px;
+      opacity: 1;
+      margin: 6px 0 8px;
+      pointer-events: auto;
+    }
     .opmode-radio-group {
       display: flex;
       flex-direction: column;
-      border-radius: 14px;
+      border-radius: 12px;
       border: 1px solid var(--border-sub, rgba(255, 255, 255, 0.08));
-      background: var(--card-inner, rgba(255, 255, 255, 0.025));
+      background: var(--card-inner, rgba(255, 255, 255, 0.02));
       overflow: hidden;
-      margin-bottom: 12px;
     }
     [data-theme="light"] .opmode-radio-group {
       background: #ffffff;
@@ -10710,59 +10725,38 @@ body:has(#loginScreen:not([style*="display: none"]):not([style*="display:none"])
   color: #0e7490;
 }
 
-.he160-diag-box {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-sub, rgba(255, 255, 255, 0.08));
-  background: rgba(255, 255, 255, 0.02);
-}
-[data-theme="light"] .he160-diag-box {
-  background: rgba(0, 0, 0, 0.02);
-}
-.he160-diag-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.he160-diag-title {
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.2px;
-  color: var(--text-main, #ffffff);
-}
-.he160-diag-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
-}
-@media (max-width: 520px) {
-  .he160-diag-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.he160-diag-item {
+.wifi5-diag-popup-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 0;
 }
-.he160-diag-k {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-  color: var(--text-dim, #71717a);
+.wifi5-diag-popup-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border-sub, rgba(255, 255, 255, 0.07));
 }
-.he160-diag-v {
-  font-size: 11.5px;
+.wifi5-diag-popup-row:last-child {
+  border-bottom: none;
+}
+[data-theme="light"] .wifi5-diag-popup-row {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.wifi5-diag-popup-k {
+  font-size: 12px;
   font-weight: 600;
+  color: var(--text-dim, #94a3b8);
+  flex-shrink: 0;
+}
+.wifi5-diag-popup-v {
+  font-size: 12px;
+  font-weight: 700;
   font-family: var(--font-mono);
   color: var(--text-main, #f4f4f5);
+  text-align: right;
   overflow-wrap: anywhere;
 }
-[data-theme="light"] .he160-diag-v {
-  color: #18181b;
+[data-theme="light"] .wifi5-diag-popup-v {
+  color: #0f172a;
 }
