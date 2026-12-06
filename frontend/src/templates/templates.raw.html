@@ -681,19 +681,22 @@
             </div>
           </div>
 
-          <!-- Log Out Card (Bottom of Settings Hub) -->
-          <div class="settings-nav-card" id="card-logout" onclick="showLogoutConfirm()" data-search="logout log out sign out exit session terminate disconnect" style="border-color:rgba(239, 68, 68, 0.28); background:linear-gradient(135deg, rgba(239, 68, 68, 0.06), rgba(15, 23, 42, 0.65));">
+        </div>
+
+        <!-- Log Out Standalone Danger Surface -->
+        <div class="om-surface om-danger-surface" id="settingsLogoutWrap">
+          <div class="settings-nav-card om-logout-card" id="card-logout" onclick="showLogoutConfirm()" data-search="logout log out sign out exit session terminate disconnect">
             <div class="snc-left">
-              <div class="snc-icon-box" style="color:#ef4444; background:rgba(239, 68, 68, 0.12); border:1px solid rgba(239, 68, 68, 0.25);">
+              <div class="snc-icon-box om-logout-icon">
                 <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
               </div>
               <div class="snc-info">
-                <span class="snc-title" style="color:#f87171;">Log Out</span>
+                <span class="snc-title om-logout-title">Log Out</span>
                 <span class="snc-desc">Terminate administrator session and return to secure login screen</span>
               </div>
             </div>
             <div class="snc-right">
-              <svg class="snc-arrow" viewBox="0 0 24 24" style="color:#ef4444;"><polyline points="9 18 15 12 9 6"/></svg>
+              <svg class="snc-arrow om-logout-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
         </div>
@@ -789,128 +792,154 @@
             </div>
           </div>
           <div class="accordion-content">
-            <div class="settings-card-body">
-              <div class="setting-row-item setting-clickable-row" id="opModeRoleToggleRow" onclick="toggleOpModeRoleSelector()" aria-expanded="false">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Router Role</span>
-                  <span class="setting-label-sub" id="disp_opmode_role_summary">Main Router &middot; Tap to choose mode</span>
+            <div class="settings-card-body om-opmode-root">
+              <!-- Router Role Surface (Folded by default, expands to radio options + Switch Mode footer) -->
+              <section class="om-surface" id="opModeRoleSection">
+                <button type="button" class="om-row-item clickable" id="opModeRoleToggleRow" onclick="toggleOpModeRoleSelector()" aria-expanded="false" aria-controls="opModeRoleGroupWrap">
+                  <div class="om-row-main">
+                    <div class="om-row-title">Router Role</div>
+                    <div class="om-row-sub" id="disp_opmode_role_summary">Main Router</div>
+                  </div>
+                  <span class="om-chevron" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                  </span>
+                </button>
+                <div class="om-role-panel" id="opModeRoleGroupWrap" role="radiogroup" aria-label="Select router role">
+                  <div id="opModeRoleList"></div>
+                  <div class="om-role-action-footer" id="opModeRoleActionFooter">
+                    <span class="om-role-warning-note">Network restarts on mode switch.</span>
+                    <button type="button" class="om-btn om-btn-primary" id="btnConfirmOpModeRole" onclick="confirmPendingRouterRole()">Switch Mode</button>
+                  </div>
                 </div>
-                <div class="setting-arrow-col">
-                  <svg class="opmode-fold-chevron" id="opModeRoleChevron" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
+              </section>
+
+              <!-- Unified Wi-Fi Uplink Section (Visible in Repeater / WISP) -->
+              <div id="opModeWifiUplinkPanel" style="display:none;">
+                <div class="om-section-label">Active Wi-Fi Uplink</div>
+                <section class="om-surface" id="repeaterActiveCard">
+                  <div class="om-uplink-body">
+                    <div class="om-uplink-head">
+                      <div class="om-row-title" style="min-width:0; flex:1;">
+                        <span class="om-status-dot down" id="repeaterActiveDot"></span>
+                        <span class="om-uplink-ssid" id="repeaterConnectedSsid">No Uplink Selected</span>
+                      </div>
+                      <span class="om-pill neutral om-mono" id="uplinkSignalPill">Offline</span>
+                    </div>
+
+                    <div class="om-telemetry-line" id="repeaterConnectedInfo">
+                      Tap Switch Network to connect to an upstream access point.
+                    </div>
+
+                    <div id="repeaterConnectProgressWrap" class="om-uplink-progress" style="display:none;">
+                      <div class="om-uplink-progress-meta">
+                        <span id="repeaterConnectStageText">Connecting to upstream router...</span>
+                        <span id="repeaterConnectStagePct" class="om-mono">25%</span>
+                      </div>
+                      <div class="repeater-progress-track"><div class="repeater-progress-bar" id="repeaterConnectProgressBar" style="width:25%;"></div></div>
+                    </div>
+                    <div id="repeaterAuthErrorBanner" class="repeater-auth-error-banner" style="display:none;"></div>
+
+                    <div class="om-action-strip" id="repeaterActionStrip">
+                      <button type="button" class="om-btn" id="btnOpModeEditPass" onclick="openOpModePasswordSheet()" disabled>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                        Password
+                      </button>
+                      <button type="button" class="om-btn" id="btnOpModeSwitchNet" onclick="openOpModeScannerSheet()">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+                        Switch Network
+                      </button>
+                      <button type="button" class="om-btn" id="btnRepeaterRetryAuth" onclick="retryLastRepeaterConnect()" style="display:none;">Retry Password</button>
+                      <button type="button" class="om-btn om-btn-danger" id="btnOpModeDisconnect" onclick="openOpModeDisconnectSheet()" disabled>Disconnect</button>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="om-section-label">Local Broadcast</div>
+                <section class="om-surface">
+                  <button type="button" class="om-row-item clickable" id="btnOpModeLocalWifi" onclick="openSettingPage('acc-wifi')">
+                    <div class="om-row-main">
+                      <div class="om-row-title">Repeated Wi-Fi AP</div>
+                      <div class="om-row-sub" id="localApSub">2.4 GHz &amp; 5 GHz &middot; Manage local SSID &amp; security</div>
+                    </div>
+                    <span class="om-chevron" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                    </span>
+                  </button>
+                </section>
               </div>
-              <div class="opmode-role-wrap" id="opModeRoleGroupWrap">
-                <div class="opmode-radio-group" role="radiogroup" aria-label="Router Role">
-                  <button type="button" class="opmode-radio-row active" id="opModeBtnRouter" role="radio" aria-checked="true" onclick="selectRouterRole('router')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">Main Router</span>
-                      <span class="setting-label-sub">WAN, LAN, DHCP, NAT, Firewall, DNS, QoS</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
 
-                  <button type="button" class="opmode-radio-row" id="opModeBtnMeshNode" role="radio" aria-checked="false" onclick="selectRouterRole('mesh_node')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">Mesh Node</span>
-                      <span class="setting-label-sub">Pairing, SSID Sync, Roaming, Backhaul, Node Status</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
-
-                  <button type="button" class="opmode-radio-row" id="opModeBtnAp" role="radio" aria-checked="false" onclick="selectRouterRole('ap')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">Access Point</span>
-                      <span class="setting-label-sub">LAN, DHCP, Wi-Fi, Ethernet Backhaul</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
-
-                  <button type="button" class="opmode-radio-row" id="opModeBtnRepeater" role="radio" aria-checked="false" onclick="selectRouterRole('repeater')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">Wi-Fi Repeater</span>
-                      <span class="setting-label-sub">Wi-Fi Uplink, SSID, Password, Signal</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
-
-                  <button type="button" class="opmode-radio-row" id="opModeBtnBridge" role="radio" aria-checked="false" onclick="selectRouterRole('bridge')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">Bridge</span>
-                      <span class="setting-label-sub">Bridge Interface, WAN/LAN, VLAN</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
-
-                  <button type="button" class="opmode-radio-row" id="opModeBtnWisp" role="radio" aria-checked="false" onclick="selectRouterRole('wisp')">
-                    <div class="opmode-radio-copy">
-                      <span class="setting-label-bold">WISP</span>
-                      <span class="setting-label-sub">Wi-Fi WAN, NAT, DHCP, Local LAN/Wi-Fi</span>
-                    </div>
-                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- DYNAMIC PER-ROLE SETTINGS PANEL (STANDARD SETTINGS ROWS + INPUT-ONLY MODALS) -->
+              <!-- Dynamic Per-Role Settings Panel (Mesh Node / AP / Bridge & VLAN / WISP details) -->
               <div id="opModeRolePanel" style="display:flex; flex-direction:column;"></div>
 
-              <!-- UNIFIED WI-FI UPLINK SCAN & CONNECT PANEL (SHOWN IN REPEATER / WISP MODES) -->
-              <div id="opModeWifiUplinkPanel" style="display:none; margin-top:6px;">
-                <div class="setting-section-divider"></div>
-                <div class="setting-section-header">Wi-Fi Uplink Connection</div>
-                <div id="repeaterActiveCard" style="display:none;">
-                  <div class="setting-row-item" id="repeaterActiveBox">
-                    <div class="setting-label-col" style="min-width:0; flex:1;">
-                      <div style="display:flex; align-items:center; gap:8px;">
-                        <span class="opmode-status-dot" id="repeaterActiveDot"></span>
-                        <span class="setting-label-bold" id="repeaterConnectedSsid" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">--</span>
+              <!-- LAN & Management IP Section (Visible in Repeater / AP / Bridge / Mesh Node) -->
+              <div id="opModeLanSection" style="display:none;">
+                <div class="om-section-label" id="lanSectionLabel">LAN &amp; Management IP</div>
+                <section class="om-surface">
+                  <div class="om-row-item static om-lan-head-row">
+                    <div class="om-row-main">
+                      <div class="om-row-title">IP Assignment</div>
+                      <div class="om-row-sub" id="lanModeDesc">IP obtained automatically from upstream router</div>
+                    </div>
+                    <div class="om-segmented" role="tablist" aria-label="LAN IP Assignment Mode">
+                      <button type="button" class="om-seg-btn active" id="segLanDhcp" role="tab" aria-selected="true" onclick="setOpModeLanDraftMode('dhcp')">DHCP</button>
+                      <button type="button" class="om-seg-btn" id="segLanStatic" role="tab" aria-selected="false" onclick="setOpModeLanDraftMode('static')">Static</button>
+                    </div>
+                  </div>
+
+                  <div class="om-form-fields hidden" id="opModeStaticForm">
+                    <div class="om-field">
+                      <div class="om-field-header">
+                        <label class="om-field-label" for="inpLanIp">Static IP Address</label>
                       </div>
-                      <span class="setting-label-sub" id="repeaterConnectedInfo">IP: -- &bull; Band: -- &bull; Signal: --</span>
-                      <div id="repeaterConnectProgressWrap" style="display:none; margin-top:8px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-bottom:4px;">
-                          <span id="repeaterConnectStageText" style="color:var(--text-sub); font-weight:600;">Connecting to upstream router...</span>
-                          <span id="repeaterConnectStagePct" style="color:var(--mh-cyan, #38bdf8); font-family:var(--font-mono); font-weight:700;">25%</span>
-                        </div>
-                        <div class="repeater-progress-track"><div class="repeater-progress-bar" id="repeaterConnectProgressBar" style="width:25%;"></div></div>
+                      <input class="om-input" id="inpLanIp" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="e.g. 10.0.0.228" oninput="onOpModeLanInputChange('ip', this.value)">
+                      <div class="om-field-error" id="errLanIp">Enter a valid IPv4 address (e.g. 10.0.0.228).</div>
+                    </div>
+
+                    <div class="om-field">
+                      <div class="om-field-header">
+                        <label class="om-field-label" for="inpLanMask">Subnet Mask</label>
                       </div>
-                      <div id="repeaterAuthErrorBanner" class="repeater-auth-error-banner" style="display:none;"></div>
+                      <input class="om-input" id="inpLanMask" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="255.255.255.0" oninput="onOpModeLanInputChange('mask', this.value)">
+                      <div class="om-field-error" id="errLanMask">Enter a valid contiguous subnet mask (e.g. 255.255.255.0).</div>
                     </div>
-                    <div class="setting-control-col" style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-                      <button type="button" class="round-action-btn" id="btnRepeaterRetryAuth" onclick="retryLastRepeaterConnect()" title="Retry Wi-Fi Password" aria-label="Retry Wi-Fi Password" style="display:none;">
-                        <svg viewBox="0 0 24 24" style="width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
-                      </button>
-                      <button type="button" class="round-action-btn btn-danger-action" onclick="disconnectRepeaterWifi()" title="Disconnect Wi-Fi Uplink" aria-label="Disconnect Wi-Fi Uplink">
-                        <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                      </button>
+
+                    <div class="om-field">
+                      <div class="om-field-header">
+                        <label class="om-field-label" for="inpLanGw">Gateway IP</label>
+                      </div>
+                      <input class="om-input" id="inpLanGw" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="e.g. 10.0.0.1" oninput="onOpModeLanInputChange('gw', this.value)">
+                      <div class="om-field-error" id="errLanGw">Enter a valid gateway IPv4 address.</div>
                     </div>
-                  </div>
-                </div>
-                <div id="repeaterScanControls">
-                  <div class="setting-row-item">
-                    <div class="setting-label-col">
-                      <span class="setting-label-bold">Nearby Wi-Fi Networks</span>
-                      <span class="setting-label-sub" id="repeaterScanSub">Scan and pick an upstream 2.4 GHz or 5 GHz Wi-Fi network</span>
-                    </div>
-                    <div class="setting-control-col">
-                      <button type="button" class="round-action-btn" id="btnScanRepeater" onclick="scanRepeaterWifi()" title="Search nearby Wi-Fi networks" aria-label="Search Wi-Fi networks">
-                        <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                      </button>
+
+                    <div class="om-field">
+                      <div class="om-field-header">
+                        <label class="om-field-label" for="inpLanDns">DNS Servers</label>
+                        <span class="om-field-hint" id="lanDnsAutoHint">Blank uses Gateway</span>
+                      </div>
+                      <input class="om-input" id="inpLanDns" type="text" autocomplete="off" spellcheck="false" placeholder="Auto (Gateway)" oninput="onOpModeLanInputChange('dns', this.value)">
+                      <div class="om-field-error" id="errLanDns">Use comma-separated IPv4 addresses or leave blank for auto.</div>
                     </div>
                   </div>
-                  <div class="setting-section-header" style="margin-top:4px;">Available Networks</div>
-                  <div id="repeaterScanResultsList" style="display:flex; flex-direction:column;">
-                    <div style="font-size:11.5px; color:var(--text-dim); padding:10px 14px;">Tap scan above to list nearby 2.4 GHz and 5 GHz access points.</div>
-                  </div>
-                  <div class="setting-row-item setting-clickable-row" onclick="openRepeaterHiddenNetworkModal()">
-                    <div class="setting-label-col">
-                      <span class="setting-label-bold">Connect to Hidden Network</span>
-                      <span class="setting-label-sub">Manually enter a non-broadcast SSID and password</span>
+
+                  <div class="om-dhcp-summary" id="opModeDhcpSummary">
+                    <div>
+                      <div class="om-kv-label">Leased IP</div>
+                      <div class="om-kv-val" id="leaseLanIp">--</div>
                     </div>
-                    <div class="setting-arrow-col">
-                      <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                    <div>
+                      <div class="om-kv-label">Subnet Mask</div>
+                      <div class="om-kv-val" id="leaseLanMask">--</div>
+                    </div>
+                    <div>
+                      <div class="om-kv-label">Gateway</div>
+                      <div class="om-kv-val" id="leaseLanGw">--</div>
+                    </div>
+                    <div>
+                      <div class="om-kv-label">Resolved DNS</div>
+                      <div class="om-kv-val" id="leaseLanDns">--</div>
                     </div>
                   </div>
-                </div>
+                </section>
               </div>
             </div>
           </div>
@@ -5713,6 +5742,29 @@
         <!-- Dynamically injected edit controls -->
       </div>
 
+    </div>
+  </div>
+
+  <!-- Operation Mode Sticky Save Bar (LAN & Management IP changes) -->
+  <div class="om-save-bar" id="opModeSaveBar" role="region" aria-live="polite">
+    <span class="om-save-bar-text">Unsaved IP changes</span>
+    <div class="om-save-bar-actions">
+      <button type="button" class="om-btn om-btn-ghost" id="btnDiscardLan" onclick="discardOpModeLanDraft()">Discard</button>
+      <button type="button" class="om-btn om-btn-primary" id="btnSaveLan" onclick="saveOpModeLanDraft()">Save &amp; Apply</button>
+    </div>
+  </div>
+
+  <!-- Operation Mode Bottom Sheet / Modal -->
+  <div class="om-overlay" id="opModeSheetOverlay" role="dialog" aria-modal="true" aria-labelledby="opModeSheetTitle" onclick="onOpModeOverlayClick(event)">
+    <div class="om-sheet">
+      <div class="om-sheet-head">
+        <span class="om-sheet-title" id="opModeSheetTitle">Modal</span>
+        <button type="button" class="om-icon-btn" id="btnCloseOpModeSheet" aria-label="Close" onclick="closeOpModeSheet()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="om-sheet-body" id="opModeSheetBody"></div>
+      <div class="om-sheet-footer" id="opModeSheetFooter"></div>
     </div>
   </div>
 

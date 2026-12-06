@@ -30,6 +30,7 @@ HIDDEN=$(echo "$POST_DATA" | jq -r 'if .hidden == true then "1" else "0" end' 2>
 HTMODE=$(echo "$POST_DATA" | jq -r '.htmode // ""' 2>/dev/null)
 MIRROR_SSID=$(echo "$POST_DATA" | jq -r 'if .mirror_ssid == true or .mirror_ssid == 1 or .mirror_ssid == "1" then "1" else "0" end' 2>/dev/null)
 MIRROR_BAND=$(echo "$POST_DATA" | jq -r '.mirror_band // "all"' 2>/dev/null)
+FORGET_SAVED=$(echo "$POST_DATA" | jq -r 'if .forget == true or .forget == 1 or .forget == "1" then "1" else "0" end' 2>/dev/null)
 
 send_error() {
     jq -n --arg msg "$1" '{"status": "error", "message": $msg}'
@@ -65,6 +66,11 @@ if [ "$ACTION" = "disconnect" ]; then
     (
         sleep 1
         uci -q set wireless.wwan.disabled='1'
+        if [ "$FORGET_SAVED" = "1" ]; then
+            uci -q delete wireless.wwan.ssid
+            uci -q delete wireless.wwan.key
+            uci -q delete wireless.wwan.bssid
+        fi
         uci -q delete network.wwan
         uci -q delete network.wwan6
         uci -q delete network.repeater_bridge

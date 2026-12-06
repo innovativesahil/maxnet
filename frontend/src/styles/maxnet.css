@@ -10760,3 +10760,1218 @@ body:has(#loginScreen:not([style*="display: none"]):not([style*="display:none"])
 [data-theme="light"] .wifi5-diag-popup-v {
   color: #0f172a;
 }
+
+/* ============================================================================
+   UNIFIED SETTINGS UI DESIGN SYSTEM (BASED ON Operation-mode.html SPEC)
+   Maps seamlessly onto existing MAXNET [data-theme="light"] / [data-theme="dark"]
+   ============================================================================ */
+:root,
+[data-theme="dark"] {
+  --om-bg: #000000;
+  --om-surface: #0e1014;
+  --om-surface-subtle: #15181e;
+  --om-surface-hover: #1b1f27;
+  --om-border: #1f242d;
+  --om-border-strong: #2d3440;
+  --om-text: #f3f5f8;
+  --om-text-secondary: #9aa3b2;
+  --om-text-muted: #687282;
+  --om-accent: #10b981;
+  --om-accent-soft: rgba(16, 185, 129, 0.14);
+  --om-accent-border: rgba(16, 185, 129, 0.35);
+  --om-warn: #f59e0b;
+  --om-warn-soft: rgba(245, 158, 11, 0.14);
+  --om-danger: #ef4444;
+  --om-danger-soft: rgba(239, 68, 68, 0.14);
+  --om-danger-border: rgba(239, 68, 68, 0.32);
+  --om-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.4);
+  --om-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.7);
+  --om-radius-pill: 999px;
+  --om-radius-lg: 20px;
+  --om-radius-md: 14px;
+  --om-radius-sm: 10px;
+}
+
+[data-theme="light"] {
+  --om-bg: #f4f5f7;
+  --om-surface: #ffffff;
+  --om-surface-subtle: #f8f9fb;
+  --om-surface-hover: #f1f3f6;
+  --om-border: #e6e8ec;
+  --om-border-strong: #d4d8df;
+  --om-text: #111418;
+  --om-text-secondary: #5c6573;
+  --om-text-muted: #848d9b;
+  --om-accent: #0f9d68;
+  --om-accent-soft: rgba(15, 157, 104, 0.1);
+  --om-accent-border: rgba(15, 157, 104, 0.28);
+  --om-warn: #d97706;
+  --om-warn-soft: rgba(217, 119, 6, 0.12);
+  --om-danger: #dc2626;
+  --om-danger-soft: rgba(220, 38, 38, 0.09);
+  --om-danger-border: rgba(220, 38, 38, 0.24);
+  --om-shadow-sm: 0 2px 8px rgba(17, 20, 24, 0.04);
+  --om-shadow-lg: 0 12px 32px rgba(17, 20, 24, 0.12);
+}
+
+/* Settings Viewport & Side-Drawer Background */
+#tabSettings:not(:has(#acc-terminal-cli.page-active)) {
+  background: var(--om-bg) !important;
+  background-image: none !important;
+  color: var(--om-text);
+  padding: 12px 14px calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+  min-height: 100dvh;
+  box-sizing: border-box;
+}
+[data-theme="light"] #tabSettings:not(:has(#acc-terminal-cli.page-active)) {
+  background: var(--om-bg) !important;
+}
+@media (min-width: 900px) {
+  #dashboardContainer.settings-side-open #tabSettings:not(:has(#acc-terminal-cli.page-active)) {
+    background: var(--om-bg) !important;
+    border-left: 1px solid var(--om-border) !important;
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.28) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    padding: 12px 16px calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+#tabSettings .settings-shell {
+  width: 100%;
+  max-width: 600px;
+  margin: 0 auto !important;
+}
+#tabSettings .settings-search-wrap {
+  margin-bottom: 16px;
+}
+
+/* Topbar / Search Bar / Detail Sub-Nav Capsule */
+#tabSettings .settings-search-bar,
+#tabSettings .settings-subnav-bar {
+  position: sticky;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  z-index: 850;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  min-height: 54px;
+  padding: 0 10px !important;
+  margin: 0 auto 18px !important;
+  width: 100%;
+  max-width: 600px;
+  background: var(--om-surface) !important;
+  background-image: none !important;
+  border: 1px solid var(--om-border) !important;
+  border-radius: var(--om-radius-lg) !important;
+  box-shadow: var(--om-shadow-sm) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-sizing: border-box;
+}
+#tabSettings .settings-back-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: var(--om-radius-pill) !important;
+  color: var(--om-text) !important;
+  background: transparent !important;
+  transform: none !important;
+}
+#tabSettings .settings-back-btn:hover {
+  background: var(--om-surface-hover) !important;
+  color: var(--om-text) !important;
+  transform: none !important;
+}
+#tabSettings .settings-back-btn svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.8;
+}
+#tabSettings .settings-subnav-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--om-border) !important;
+  flex-shrink: 0;
+}
+#tabSettings .settings-subnav-icon {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+}
+#tabSettings .settings-subnav-icon svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 1.8;
+}
+#tabSettings .settings-subnav-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--om-text) !important;
+  letter-spacing: -0.01em;
+}
+#tabSettings .settings-search-icon {
+  color: var(--om-text-muted);
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+#tabSettings .settings-search-input {
+  background: transparent !important;
+  border: none !important;
+  color: var(--om-text) !important;
+  font-size: 14px;
+  font-weight: 500;
+  outline: none !important;
+  box-shadow: none !important;
+}
+#tabSettings .settings-search-input::placeholder {
+  color: var(--om-text-muted);
+}
+#tabSettings .settings-search-clear {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: var(--om-surface-subtle);
+  color: var(--om-text-secondary);
+}
+
+/* Settings Home Grouped Surface List */
+#settingsHomeView .settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0 !important;
+  background: var(--om-surface) !important;
+  border: 1px solid var(--om-border) !important;
+  border-radius: var(--om-radius-lg) !important;
+  overflow: hidden !important;
+  box-shadow: var(--om-shadow-sm);
+}
+#settingsHomeView .settings-nav-card {
+  padding: 14px 16px !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--om-border) !important;
+  border-radius: 0 !important;
+  transform: none !important;
+  box-shadow: none !important;
+  animation: none !important;
+  gap: 12px;
+  transition: background 0.15s ease !important;
+}
+#settingsHomeView .settings-grid > .settings-nav-card:last-child {
+  border-bottom: none !important;
+}
+#settingsHomeView .settings-nav-card:hover {
+  background: var(--om-surface-hover) !important;
+  transform: none !important;
+}
+#settingsHomeView .settings-nav-card:active {
+  background: var(--om-surface-subtle) !important;
+  transform: none !important;
+}
+#settingsHomeView .snc-icon-box {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  background: transparent !important;
+  border: none !important;
+}
+#settingsHomeView .snc-icon-box svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.8;
+}
+#settingsHomeView .snc-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--om-text);
+  letter-spacing: -0.01em;
+}
+#settingsHomeView .snc-desc {
+  font-size: 12.5px;
+  color: var(--om-text-secondary);
+  line-height: 1.4;
+}
+#settingsHomeView .snc-arrow {
+  width: 18px;
+  height: 18px;
+  stroke: var(--om-text-muted);
+  stroke-width: 1.8;
+  opacity: 1;
+}
+#settingsHomeView .settings-nav-card:hover .snc-arrow {
+  stroke: var(--om-accent);
+  transform: none;
+}
+
+/* Standalone Log Out Danger Surface */
+#settingsLogoutWrap {
+  margin-top: 18px;
+  border-color: var(--om-danger-border) !important;
+}
+#settingsLogoutWrap .om-logout-card {
+  border-bottom: none !important;
+}
+#settingsLogoutWrap .om-logout-icon {
+  color: var(--om-danger) !important;
+}
+#settingsLogoutWrap .om-logout-title {
+  color: var(--om-danger) !important;
+}
+#settingsLogoutWrap .om-logout-arrow {
+  stroke: var(--om-danger) !important;
+}
+#settingsLogoutWrap .om-logout-card:hover .om-logout-arrow {
+  stroke: var(--om-danger) !important;
+}
+
+/* Core Operation-mode.html Reusable Primitives (.om-*) */
+.om-section-label,
+.settings-detail-panel .setting-section-header {
+  margin: 20px 6px 8px !important;
+  padding: 0 !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--om-text-muted) !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+.settings-detail-panel .om-opmode-root > .om-section-label:first-child,
+.settings-detail-panel .settings-card-body > .setting-section-header:first-child {
+  margin-top: 4px !important;
+}
+.om-surface {
+  background: var(--om-surface);
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-lg);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.om-surface:last-child {
+  margin-bottom: 0;
+}
+.om-row-item {
+  width: 100%;
+  padding: 14px 16px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--om-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  color: var(--om-text);
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease;
+  box-sizing: border-box;
+}
+.om-row-item:last-child {
+  border-bottom: none;
+}
+.om-row-item.clickable:hover {
+  background: var(--om-surface-hover);
+}
+.om-row-item.static {
+  cursor: default;
+}
+.om-row-main {
+  min-width: 0;
+  flex: 1;
+}
+.om-row-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--om-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.om-row-sub {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--om-text-secondary);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.om-chevron {
+  color: var(--om-text-muted);
+  display: inline-flex;
+  transition: transform 0.2s ease, color 0.2s ease;
+  flex-shrink: 0;
+}
+[aria-expanded="true"] .om-chevron {
+  transform: rotate(90deg);
+  color: var(--om-accent);
+}
+
+/* Role Selector Panel (.om-role-*) */
+.om-role-panel {
+  display: none;
+  border-top: 1px solid var(--om-border);
+}
+.om-role-panel.open {
+  display: block;
+}
+.om-role-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--om-border);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.om-role-option:last-of-type {
+  border-bottom: none;
+}
+.om-role-option:hover {
+  background: var(--om-surface-hover);
+}
+.om-role-option.selected {
+  background: var(--om-accent-soft);
+}
+.om-role-radio {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--om-border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease;
+}
+.om-role-option.selected .om-role-radio {
+  border-color: var(--om-accent);
+}
+.om-role-option.selected .om-role-radio::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--om-accent);
+}
+.om-role-action-footer {
+  display: none;
+  padding: 12px 16px;
+  border-top: 1px solid var(--om-border);
+  background: var(--om-surface-subtle);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.om-role-action-footer.visible {
+  display: flex;
+}
+.om-role-warning-note {
+  font-size: 12px;
+  color: var(--om-text-secondary);
+}
+
+/* Uplink Block & Status Indicators */
+.om-uplink-body {
+  padding: 16px;
+}
+.om-uplink-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.om-status-dot,
+.opmode-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--om-text-muted);
+  flex-shrink: 0;
+  display: inline-block;
+}
+.om-status-dot.online,
+.opmode-status-dot.online {
+  background: var(--om-accent);
+  box-shadow: 0 0 0 3px var(--om-accent-soft);
+}
+.om-status-dot.down,
+.om-status-dot.offline,
+.opmode-status-dot.offline {
+  background: var(--om-danger);
+  box-shadow: 0 0 0 3px var(--om-danger-soft);
+}
+.om-uplink-ssid {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--om-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.om-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--om-radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.om-pill.good {
+  background: var(--om-accent-soft);
+  color: var(--om-accent);
+}
+.om-pill.fair {
+  background: var(--om-warn-soft);
+  color: var(--om-warn);
+}
+.om-pill.poor {
+  background: var(--om-danger-soft);
+  color: var(--om-danger);
+}
+.om-pill.neutral {
+  background: var(--om-surface-subtle);
+  color: var(--om-text-secondary);
+  border: 1px solid var(--om-border);
+}
+.om-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.om-telemetry-line {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--om-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  line-height: 1.45;
+}
+.om-sep {
+  color: var(--om-border-strong);
+}
+.om-uplink-progress {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--om-radius-sm);
+  background: var(--om-surface-subtle);
+  border: 1px solid var(--om-border);
+}
+.om-uplink-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--om-text-secondary);
+  margin-bottom: 6px;
+}
+.om-action-strip {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--om-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Operation-mode.html Buttons */
+.om-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--om-radius-pill);
+  border: 1px solid var(--om-border);
+  background: var(--om-surface-subtle);
+  color: var(--om-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  white-space: nowrap;
+}
+.om-btn:hover:not(:disabled) {
+  background: var(--om-surface-hover);
+  border-color: var(--om-border-strong);
+}
+.om-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.om-btn-primary {
+  background: var(--om-accent);
+  border-color: var(--om-accent);
+  color: #ffffff;
+}
+.om-btn-primary:hover:not(:disabled) {
+  background: var(--om-accent);
+  border-color: var(--om-accent);
+  opacity: 0.92;
+}
+.om-btn-danger {
+  background: var(--om-danger-soft);
+  border-color: var(--om-danger-border);
+  color: var(--om-danger);
+}
+.om-btn-danger:hover:not(:disabled) {
+  background: var(--om-danger);
+  border-color: var(--om-danger);
+  color: #ffffff;
+}
+.om-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--om-text-secondary);
+}
+.om-btn-ghost:hover:not(:disabled) {
+  background: var(--om-surface-hover);
+  border-color: transparent;
+  color: var(--om-text);
+}
+.om-icon-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--om-radius-pill);
+  background: transparent;
+  color: var(--om-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+.om-icon-btn:hover {
+  background: var(--om-surface-hover);
+}
+
+/* Segmented Control (DHCP / Static) */
+.om-segmented {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  background: var(--om-surface-subtle);
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-pill);
+  min-width: 152px;
+  flex-shrink: 0;
+}
+.om-seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--om-radius-pill);
+  background: transparent;
+  color: var(--om-text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.om-seg-btn.active {
+  background: var(--om-surface);
+  color: var(--om-text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+/* Inline Validated Form Fields & DHCP Summary */
+.om-form-fields {
+  padding: 4px 16px 14px;
+}
+.om-form-fields.hidden,
+.om-dhcp-summary.hidden,
+.om-sheet-footer.hidden {
+  display: none !important;
+}
+.om-field {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--om-border);
+}
+.om-field:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+.om-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.om-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--om-text-secondary);
+}
+.om-field-hint {
+  font-size: 11.5px;
+  color: var(--om-text-muted);
+}
+.om-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--om-radius-sm);
+  border: 1px solid var(--om-border);
+  background: var(--om-surface-subtle);
+  color: var(--om-text);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.om-input.sans {
+  font-family: var(--font-sans);
+}
+.om-input:focus {
+  border-color: var(--om-accent);
+  background: var(--om-surface);
+}
+.om-input.invalid {
+  border-color: var(--om-danger);
+}
+.om-field-error {
+  display: none;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--om-danger);
+}
+.om-field-error.visible {
+  display: block;
+}
+.om-dhcp-summary {
+  padding: 12px 16px 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.om-kv-label {
+  font-size: 11.5px;
+  color: var(--om-text-muted);
+}
+.om-kv-val {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--om-text);
+}
+
+/* Sticky Save Bar */
+.om-save-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 140%);
+  width: min(560px, calc(100% - 28px));
+  padding: 10px 12px 10px 16px;
+  background: var(--om-surface);
+  border: 1px solid var(--om-border-strong);
+  border-radius: var(--om-radius-pill);
+  box-shadow: var(--om-shadow-lg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  z-index: 980;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+}
+.om-save-bar.visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (min-width: 900px) {
+  body:has(#dashboardContainer.settings-side-open) .om-save-bar {
+    left: auto;
+    right: 16px;
+    width: min(444px, calc(44vw - 32px));
+    transform: translateY(140%);
+  }
+  body:has(#dashboardContainer.settings-side-open) .om-save-bar.visible {
+    transform: translateY(0);
+  }
+}
+.om-save-bar-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--om-text);
+}
+.om-save-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Bottom Sheet / Centered Overlay (.om-overlay / .om-sheet) */
+.om-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.54);
+  z-index: 2500;
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+.om-overlay.open {
+  display: flex;
+}
+@media (min-width: 600px) {
+  .om-overlay {
+    align-items: center;
+  }
+}
+.om-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 84dvh;
+  background: var(--om-surface);
+  border: 1px solid var(--om-border);
+  border-radius: 22px;
+  box-shadow: var(--om-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--om-text);
+}
+.om-sheet-head {
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--om-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.om-sheet-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--om-text);
+}
+.om-sheet-body {
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+}
+.om-sheet-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--om-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--om-surface-subtle);
+}
+.om-scan-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-md);
+  overflow: hidden;
+  margin-top: 12px;
+}
+.om-scan-item {
+  width: 100%;
+  padding: 12px 14px;
+  border: none;
+  border-bottom: 1px solid var(--om-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.om-scan-item:last-child {
+  border-bottom: none;
+}
+.om-scan-item:hover {
+  background: var(--om-surface-hover);
+}
+.om-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.om-password-wrap .om-input {
+  padding-right: 42px;
+}
+.om-toggle-pass {
+  position: absolute;
+  right: 4px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  background: transparent;
+  color: var(--om-text-secondary);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.om-checkbox-row {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--om-text-secondary);
+  cursor: pointer;
+}
+.om-spin {
+  animation: omSpin 0.8s linear infinite;
+}
+@keyframes omSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* ============================================================================
+   UNIVERSAL SETTINGS PANEL UNIFICATION (ALL 25+ DETAIL PANELS + MODALS)
+   ============================================================================ */
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface {
+  background: var(--om-surface);
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-lg);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item {
+  min-height: 54px;
+  padding: 14px 16px !important;
+  margin: 0 !important;
+  border: none !important;
+  border-bottom: 1px solid var(--om-border) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  gap: 12px;
+}
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface > .setting-row-item:last-child {
+  border-bottom: none !important;
+}
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item.setting-clickable-row:hover,
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item:hover {
+  background: var(--om-surface-hover) !important;
+}
+.settings-detail-panel .setting-label-bold,
+.settings-detail-panel .setting-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--om-text);
+  letter-spacing: -0.01em;
+}
+.settings-detail-panel .setting-label-sub,
+.settings-detail-panel .setting-desc {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--om-text-secondary);
+  line-height: 1.4;
+}
+.settings-detail-panel .setting-arrow-col {
+  color: var(--om-text-muted);
+  min-width: auto;
+}
+.settings-detail-panel .setting-arrow-col svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  opacity: 1;
+}
+.settings-detail-panel .setting-clickable-row:hover .setting-arrow-col {
+  color: var(--om-accent);
+}
+.settings-detail-panel .setting-clickable-row:hover .setting-arrow-col svg {
+  transform: none;
+  stroke: var(--om-accent);
+}
+
+/* Toggle Switch Aligned to Operation-mode.html Accent Palette */
+.settings-detail-panel .toggle-switch,
+#settingEditModalOverlay .toggle-switch,
+#opModeSheetOverlay .toggle-switch {
+  width: 44px;
+  height: 24px;
+}
+.settings-detail-panel .toggle-slider,
+#settingEditModalOverlay .toggle-slider,
+#opModeSheetOverlay .toggle-slider {
+  background-color: var(--om-border-strong) !important;
+  border: 1px solid var(--om-border-strong) !important;
+  box-shadow: none !important;
+}
+.settings-detail-panel input:checked + .toggle-slider,
+#settingEditModalOverlay input:checked + .toggle-slider,
+#opModeSheetOverlay input:checked + .toggle-slider {
+  background-color: var(--om-accent) !important;
+  border-color: var(--om-accent) !important;
+  box-shadow: none !important;
+}
+
+/* Soft Pills (Never Black #09090b Capsules) */
+.settings-detail-panel .setting-pill,
+#tabSettings .setting-pill,
+#tabSettings .card-badge,
+.android-modal-card .card-badge,
+.settings-detail-panel .setting-status-badge {
+  border-radius: var(--om-radius-pill) !important;
+  padding: 4px 10px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  font-family: inherit !important;
+  letter-spacing: 0 !important;
+  background: var(--om-surface-subtle) !important;
+  color: var(--om-text-secondary) !important;
+  border: 1px solid var(--om-border) !important;
+  box-shadow: none !important;
+  text-transform: none !important;
+}
+.settings-detail-panel .setting-pill.pill-green,
+#tabSettings .card-badge.emerald,
+.settings-detail-panel .setting-status-badge.badge-active {
+  background: var(--om-accent-soft) !important;
+  color: var(--om-accent) !important;
+  border-color: var(--om-accent-border) !important;
+}
+.settings-detail-panel .setting-pill.pill-cyan,
+#tabSettings .card-badge.sky,
+.android-modal-card .card-badge.sky {
+  background: rgba(14, 165, 233, 0.12) !important;
+  color: #0284c7 !important;
+  border-color: rgba(14, 165, 233, 0.28) !important;
+}
+[data-theme="dark"] .settings-detail-panel .setting-pill.pill-cyan,
+[data-theme="dark"] #tabSettings .card-badge.sky,
+[data-theme="dark"] .android-modal-card .card-badge.sky,
+:root .settings-detail-panel .setting-pill.pill-cyan,
+:root #tabSettings .card-badge.sky,
+:root .android-modal-card .card-badge.sky {
+  color: #38bdf8 !important;
+}
+.settings-detail-panel .opmode-status-pill {
+  border-radius: var(--om-radius-pill) !important;
+  padding: 4px 10px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  border: none !important;
+  background: var(--om-accent-soft) !important;
+  color: var(--om-accent) !important;
+}
+.settings-detail-panel .opmode-status-pill.amber {
+  background: var(--om-warn-soft) !important;
+  color: var(--om-warn) !important;
+}
+
+/* Buttons & Inputs inside Settings Detail & Modals */
+.settings-detail-panel .mh-input,
+#settingEditModalOverlay .mh-input,
+#repeaterConnectModalOverlay .mh-input {
+  background: var(--om-surface-subtle) !important;
+  border: 1px solid var(--om-border) !important;
+  border-radius: var(--om-radius-sm) !important;
+  color: var(--om-text) !important;
+}
+.settings-detail-panel .mh-input:focus,
+#settingEditModalOverlay .mh-input:focus,
+#repeaterConnectModalOverlay .mh-input:focus {
+  border-color: var(--om-accent) !important;
+  background: var(--om-surface) !important;
+}
+.settings-detail-panel .mh-btn,
+#settingEditModalOverlay .mh-btn,
+#repeaterConnectModalOverlay .mh-btn,
+#customConfirmOverlay .mh-btn {
+  border-radius: var(--om-radius-pill) !important;
+  font-weight: 600 !important;
+}
+.settings-detail-panel .round-action-btn,
+#tabSettings .settings-page-action {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: var(--om-radius-pill) !important;
+  border: 1px solid var(--om-border) !important;
+  background: var(--om-surface-subtle) !important;
+  color: var(--om-text) !important;
+  box-shadow: none !important;
+}
+.settings-detail-panel .round-action-btn:hover,
+#tabSettings .settings-page-action:hover {
+  background: var(--om-surface-hover) !important;
+  border-color: var(--om-border-strong) !important;
+}
+.settings-detail-panel .round-action-btn.btn-danger-action {
+  background: var(--om-danger-soft) !important;
+  border-color: var(--om-danger-border) !important;
+  color: var(--om-danger) !important;
+}
+.settings-detail-panel .round-action-btn.btn-danger-action:hover {
+  background: var(--om-danger) !important;
+  color: #ffffff !important;
+}
+.settings-detail-panel .round-actions-row {
+  background: var(--om-surface);
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-lg);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+
+/* Modals Unified to Operation-mode.html .overlay / .sheet Style */
+#settingEditModalOverlay,
+#repeaterConnectModalOverlay,
+#customConfirmOverlay,
+#logoutConfirmOverlay {
+  background: rgba(0, 0, 0, 0.54) !important;
+}
+#settingEditModalCard,
+#repeaterConnectModalOverlay .android-modal-card,
+#customConfirmOverlay .android-modal-card,
+#logoutConfirmOverlay .logout-modal-card {
+  background: var(--om-surface) !important;
+  border: 1px solid var(--om-border) !important;
+  border-radius: 22px !important;
+  box-shadow: var(--om-shadow-lg) !important;
+  color: var(--om-text) !important;
+}
+#settingEditModalCard .android-modal-header,
+#repeaterConnectModalOverlay .android-modal-header,
+#customConfirmOverlay .android-modal-header {
+  border-bottom: 1px solid var(--om-border) !important;
+  padding: 14px 16px !important;
+}
+#settingEditModalCard .android-modal-title,
+#repeaterConnectModalOverlay .android-modal-title,
+#customConfirmOverlay .android-modal-title {
+  color: var(--om-text) !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+}
+#settingEditModalCard .android-modal-desc,
+#repeaterConnectModalOverlay .android-modal-desc,
+#customConfirmOverlay .android-modal-desc {
+  color: var(--om-text-secondary) !important;
+  font-size: 12.5px !important;
+}
+#settingEditModalCard .setting-edit-modal-save {
+  border-radius: var(--om-radius-pill) !important;
+  background: var(--om-accent) !important;
+  border-color: var(--om-accent) !important;
+  color: #ffffff !important;
+}
+#settingEditModalCard .setting-edit-modal-close {
+  border-radius: 50% !important;
+  background: var(--om-surface-subtle) !important;
+  border: 1px solid var(--om-border) !important;
+  color: var(--om-text) !important;
+}
+.opmode-radio-group {
+  border-radius: var(--om-radius-md) !important;
+  border: 1px solid var(--om-border) !important;
+  background: var(--om-surface) !important;
+}
+.opmode-radio-row {
+  border-bottom: 1px solid var(--om-border) !important;
+}
+.opmode-radio-row:last-child {
+  border-bottom: none !important;
+}
+.opmode-radio-row:hover {
+  background: var(--om-surface-hover) !important;
+}
+.opmode-radio-row.active {
+  background: var(--om-accent-soft) !important;
+}
+.opmode-radio-indicator {
+  border-color: var(--om-border-strong) !important;
+}
+.opmode-radio-row.active .opmode-radio-indicator {
+  border-color: var(--om-accent) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.opmode-radio-dot {
+  background: var(--om-accent) !important;
+}
+.wifi5-diag-popup-row {
+  border-bottom-color: var(--om-border) !important;
+}
+.wifi5-diag-popup-k {
+  color: var(--om-text-secondary) !important;
+}
+.wifi5-diag-popup-v {
+  color: var(--om-text) !important;
+}
+.he160-inline-notice {
+  margin: 0 !important;
+  padding: 12px 16px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--om-border) !important;
+  border-radius: 0 !important;
+  background: var(--om-warn-soft) !important;
+  color: var(--om-text) !important;
+  font-size: 12.5px !important;
+}
+.he160-inline-notice.is-info {
+  background: rgba(14, 165, 233, 0.08) !important;
+}
+.he160-inline-notice.is-ok {
+  background: var(--om-accent-soft) !important;
+}
+.he160-quick-btn {
+  border-radius: var(--om-radius-pill) !important;
+  padding: 5px 12px !important;
+}
+.om-surface > .he160-inline-notice:last-child {
+  border-bottom: none !important;
+}
+
+@media (max-width: 600px) {
+  .om-row-sub {
+    white-space: normal;
+  }
+  .om-lan-head-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .om-segmented {
+    width: 100%;
+  }
+}
+#settingsHomeView .settings-nav-card.om-last-visible {
+  border-bottom: none !important;
+}
+.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface > div:last-child > .setting-row-item:last-child {
+  border-bottom: none !important;
+}

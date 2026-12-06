@@ -174,6 +174,20 @@ import {
   selectRouterRole,
   toggleOpModeRoleSelector,
   setOpModeRoleSelectorExpanded,
+  confirmPendingRouterRole,
+  openOpModeSheet,
+  closeOpModeSheet,
+  onOpModeOverlayClick,
+  openOpModePasswordSheet,
+  openOpModeHiddenNetworkSheet,
+  openOpModeScannerSheet,
+  openOpModeDisconnectSheet,
+  setOpModeLanDraftMode,
+  onOpModeLanInputChange,
+  discardOpModeLanDraft,
+  saveOpModeLanDraft,
+  hideOpModeSaveBar,
+  enhanceAllSettingsSurfaces,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,
@@ -445,6 +459,20 @@ if (typeof window !== 'undefined') {
   window.selectRouterRole = selectRouterRole;
   window.toggleOpModeRoleSelector = toggleOpModeRoleSelector;
   window.setOpModeRoleSelectorExpanded = setOpModeRoleSelectorExpanded;
+  window.confirmPendingRouterRole = confirmPendingRouterRole;
+  window.openOpModeSheet = openOpModeSheet;
+  window.closeOpModeSheet = closeOpModeSheet;
+  window.onOpModeOverlayClick = onOpModeOverlayClick;
+  window.openOpModePasswordSheet = openOpModePasswordSheet;
+  window.openOpModeHiddenNetworkSheet = openOpModeHiddenNetworkSheet;
+  window.openOpModeScannerSheet = openOpModeScannerSheet;
+  window.openOpModeDisconnectSheet = openOpModeDisconnectSheet;
+  window.setOpModeLanDraftMode = setOpModeLanDraftMode;
+  window.onOpModeLanInputChange = onOpModeLanInputChange;
+  window.discardOpModeLanDraft = discardOpModeLanDraft;
+  window.saveOpModeLanDraft = saveOpModeLanDraft;
+  window.hideOpModeSaveBar = hideOpModeSaveBar;
+  window.enhanceAllSettingsSurfaces = enhanceAllSettingsSurfaces;
   window.applyRoleRestrictions = applyRoleRestrictions;
   window.renderRoleConfigPanel = renderRoleConfigPanel;
   window.toggleRoleRoaming = toggleRoleRoaming;
@@ -890,6 +918,20 @@ export {
   selectRouterRole,
   toggleOpModeRoleSelector,
   setOpModeRoleSelectorExpanded,
+  confirmPendingRouterRole,
+  openOpModeSheet,
+  closeOpModeSheet,
+  onOpModeOverlayClick,
+  openOpModePasswordSheet,
+  openOpModeHiddenNetworkSheet,
+  openOpModeScannerSheet,
+  openOpModeDisconnectSheet,
+  setOpModeLanDraftMode,
+  onOpModeLanInputChange,
+  discardOpModeLanDraft,
+  saveOpModeLanDraft,
+  hideOpModeSaveBar,
+  enhanceAllSettingsSurfaces,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,
