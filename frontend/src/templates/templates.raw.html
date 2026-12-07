@@ -3866,15 +3866,27 @@
                   <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Local WebDAV storage server &amp; browser file manager</span>
                 </div>
                 <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
-                  <a href="#dufs" id="dufsOpenBtn" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open in Web Browser">
-                    <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                  </a>
+                  <button type="button" id="dufsOpenBtn" class="round-action-btn" onclick="openDufsFileManager()" title="Open File Manager inside MAXNET">
+                    <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  </button>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
                       <input type="checkbox" id="dufsMasterToggle" onchange="toggleDufsService(this.checked)">
                       <span class="toggle-slider"></span>
                     </label>
                   </div>
+                </div>
+              </div>
+
+              <!-- OPEN EMBEDDED FILE MANAGER ROW -->
+              <div class="setting-row-item setting-clickable-row" onclick="openDufsFileManager()" id="dufsBrowseRow">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Open File Manager</span>
+                  <span class="setting-label-sub" id="disp_dufs_browse_sub">Browse, upload, download, preview and organize USB files inside MAXNET</span>
+                </div>
+                <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
+                  <span class="mn-pill mn-pill-neutral mn-pill-mono" id="dufsBrowsePill">Built-in</span>
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
               </div>
 
@@ -3930,6 +3942,95 @@
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3B. EMBEDDED FILE MANAGER (DUFS IN-APP BROWSER) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-file-manager">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-file-manager')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#c084fc;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </div>
+              <span class="acc-main-title">File Manager</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="dufsFmStatusBadge">STORAGE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <input type="file" id="dufsFmUploadInput" multiple style="display:none;" onchange="handleDufsFmFileSelect(this.files); this.value='';">
+
+              <div class="mn-surface-group" style="margin-bottom:10px;">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" id="dufsFmMountTitle">USB Storage Volume</span>
+                    <span class="setting-label-sub" id="dufsFmMountSub">Connecting to router storage...</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:6px;">
+                    <span class="mn-pill mn-pill-neutral mn-pill-mono" id="dufsFmCapacityPill">--</span>
+                    <button type="button" class="dufs-fm-action-pill" onclick="openSettingPage('acc-smb-storage')" title="Configure Storage &amp; Dufs">Settings</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="dufsFmDisabledNotice" style="display:none; margin-bottom:10px; padding:12px 14px; border-radius:12px; border:1px solid rgba(245,158,11,0.3); background:rgba(245,158,11,0.08); align-items:center; justify-content:space-between; gap:10px;">
+                <div style="font-size:12px; color:var(--text-main);">
+                  <strong>Dufs File Service is Stopped</strong><br>
+                  <span style="color:var(--text-muted); font-size:11.5px;">Start Dufs WebDAV to browse and transfer files inside MAXNET.</span>
+                </div>
+                <button type="button" class="mn-btn mn-btn-primary" style="flex-shrink:0; height:32px; padding:0 14px; font-size:12px;" onclick="startDufsFromFileManager()">Start Service</button>
+              </div>
+
+              <div class="dufs-fm-toolbar">
+                <button type="button" id="dufsFmBtnUpload" class="dufs-fm-action-pill is-primary" onclick="document.getElementById('dufsFmUploadInput')?.click()">
+                  <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span>Upload</span>
+                </button>
+                <button type="button" id="dufsFmBtnNewFolder" class="dufs-fm-action-pill" onclick="promptDufsFmNewFolder()">
+                  <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                  <span>New Folder</span>
+                </button>
+                <button type="button" id="dufsFmBtnNewFile" class="dufs-fm-action-pill" onclick="promptDufsFmNewFile()">
+                  <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                  <span>New File</span>
+                </button>
+                <button type="button" class="dufs-fm-action-pill" onclick="downloadDufsFmZip()" title="Download current folder as ZIP">
+                  <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span>Zip</span>
+                </button>
+                <button type="button" class="dufs-fm-action-pill" onclick="refreshDufsFileManager()" title="Reload folder">
+                  <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <div class="dhcp-search-bar" style="margin-bottom:8px;">
+                <svg viewBox="0 0 24 24" class="dhcp-search-icon"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="dufsFmSearchInput" class="dhcp-search-input" placeholder="Search files and folders..." oninput="onDufsFmSearchInput(this.value)">
+                <button type="button" id="dufsFmClearSearchBtn" onclick="onDufsFmSearchInput('', true)" style="display:none; background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:14px; padding:2px 6px;" title="Clear search">&times;</button>
+              </div>
+
+              <div id="dufsFmBreadcrumbs" class="dufs-fm-breadcrumbs"></div>
+
+              <div id="dufsFmUploadBar" style="display:none; margin-bottom:8px; padding:10px 14px; border-radius:12px; border:1px solid var(--border-main); background:var(--card-inner);">
+                <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:6px;">
+                  <span id="dufsFmUploadLabel" style="font-weight:600;">Uploading...</span>
+                  <span id="dufsFmUploadPct" style="font-family:var(--font-mono); font-weight:700;">0%</span>
+                </div>
+                <div style="width:100%; height:5px; border-radius:99px; background:rgba(128,128,128,0.2); overflow:hidden;">
+                  <div id="dufsFmUploadFill" style="height:100%; width:0%; background:var(--mn-accent, #10b981); transition:width 0.15s ease;"></div>
+                </div>
+              </div>
+
+              <div id="dufsFmDropZone" class="mn-surface-group dufs-fm-dropzone">
+                <div id="dufsFmListContainer">
+                  <div class="mn-empty-state">Loading storage files...</div>
                 </div>
               </div>
             </div>
@@ -4661,12 +4762,16 @@
                   </div>
                   <div class="toggle-wrap-cell"><label class="toggle-switch"><input type="checkbox" id="autoRebootToggle" onchange="toggleScheduledAutoReboot(this.checked)"><span class="toggle-slider"></span></label></div>
                 </div>
-                <div class="setting-row-item" id="autoRebootTimeRow" style="display:none;">
+                <input type="hidden" id="autoRebootTime" value="04:00">
+                <div class="setting-row-item setting-clickable-row" id="autoRebootTimeRow" style="display:none;" onclick="openSettingModal('auto_reboot_time')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Reboot Time</span>
-                    <span class="setting-label-sub">Router local time (24-hour clock)</span>
+                    <span class="setting-label-sub">Router local time (24-hour clock) &bull; Tap to choose schedule</span>
                   </div>
-                  <div class="setting-control-col"><input type="time" id="autoRebootTime" class="mh-input" onchange="saveScheduledAutoRebootTime(this.value)" style="width:118px; padding:6px 8px;"></div>
+                  <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
+                    <span class="mn-pill mn-pill-neutral mn-pill-mono" id="disp_auto_reboot_time">04:00 &middot; 4:00 AM</span>
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
                 </div>
                 <div class="setting-section-divider"></div>
                 <!-- MAINTENANCE OPERATIONS (CLEAN ROWS WITH COLOR-CODED ACTION ICONS) -->
@@ -4962,20 +5067,6 @@
             <div class="settings-card-body" style="padding:0; background:transparent !important; border:none !important; flex:1 1 auto; min-height:0; display:flex; flex-direction:column;">
               <div id="terminalContainer"></div>
             </div>
-            <!-- Bottom Mobile Command Bar -->
-            <form class="term-mobile-cmd-bar" id="termMobileCmdBar" onsubmit="submitMobileTermCmd(event)">
-              <div class="term-cmd-quick-row">
-                <button type="button" class="term-quick-pill" onclick="sendTerminalKey('UP')">&#9650;</button>
-                <button type="button" class="term-quick-pill" onclick="sendTerminalKey('DOWN')">&#9660;</button>
-                <button type="button" class="term-quick-pill" onclick="sendTerminalKey('TAB')">TAB</button>
-                <button type="button" class="term-quick-pill" onclick="sendTerminalKey('CTRL_C')">^C</button>
-                <button type="button" class="term-quick-pill" onclick="clearTerminalScreen()">CLS</button>
-              </div>
-              <div class="term-cmd-input-row">
-                <input type="text" id="termQuickInput" class="term-cmd-input" placeholder="Type shell command..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-                <button type="submit" class="term-cmd-send-btn">Run</button>
-              </div>
-            </form>
           </div>
         </div>
 

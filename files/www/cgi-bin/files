@@ -1,0 +1,364 @@
+#!/bin/sh
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+require_auth
+
+CONF_FILE="/etc/dufs.json"
+[ -f "$CONF_FILE" ] || echo '{"status":"ok","enabled":false,"port":5000,"path":"/mnt/storage","allow_upload":true,"allow_delete":true,"user":"","pass":"","has_auth":false}' > "$CONF_FILE" 2>/dev/null || true
+
+PORT=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null || echo 5000)
+case "$PORT" in ''|*[!0-9]*) PORT=5000 ;; esac
+ENABLED=$(jq -r 'if .enabled == true then true else false end' "$CONF_FILE" 2>/dev/null || echo false)
+ALLOW_UP=$(jq -r 'if .allow_upload == false then false else true end' "$CONF_FILE" 2>/dev/null || echo true)
+ALLOW_DEL=$(jq -r 'if .allow_delete == false then false else true end' "$CONF_FILE" 2>/dev/null || echo true)
+DUFS_USER=$(jq -r '.user // ""' "$CONF_FILE" 2>/dev/null || echo "")
+DUFS_PASS=$(jq -r '.pass // ""' "$CONF_FILE" 2>/dev/null || echo "")
+PATH_CFG=$(jq -r '.path // "/mnt/storage"' "$CONF_FILE" 2>/dev/null || echo "/mnt/storage")
+
+json_hdr() {
+    printf "Content-Type: application/json\r\n"
+    printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+}
+
+json_err() {
+    json_hdr
+    jq -cn --arg msg "$1" '{status:"error",message:$msg}'
+    exit 0
+}
+
+urldecode() {
+    printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%/\\x/g')"
+}
+
+qs_param() {
+    local key="$1" raw
+    raw=$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | awk -F= -v k="$key" '$1==k { sub(/^[^=]*=/, ""); print; exit }')
+    urldecode "$raw"
+}
+
+encode_rel_path() {
+    local rel="$1"
+    jq -rn --arg p "$rel" '$p | split("/") | map(select(length > 0 and . != "." and . != "..") | @uri) | join("/")'
+}
+
+sanitize_rel_path() {
+    local raw="$1"
+    raw=$(printf '%s' "$raw" | sed 's|\\|/|g; s|^/*||; s|/*$||')
+    case "$raw" in
+        *..*) return 1 ;;
+    esac
+    printf '%s' "$raw"
+}
+
+dufs_active_mount() {
+    awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts 2>/dev/null
+}
+
+ACTION=$(qs_param "action")
+[ -z "$ACTION" ] && ACTION="list"
+
+BASE_URL="http://127.0.0.1:${PORT}"
+
+# Binary upload via HTTP PUT /cgi-bin/files?action=upload&path=...
+# Uses stdin directly without buffering into shell variables.
+if [ "$ACTION" = "upload" ]; then
+    [ "$ALLOW_UP" = "true" ] || json_err "File upload is disabled in Dufs access policy"
+    RAW_PATH=$(qs_param "path")
+    REL_PATH=$(sanitize_rel_path "$RAW_PATH") || json_err "Invalid file path"
+    [ -n "$REL_PATH" ] || json_err "Missing destination file path"
+    ENC_PATH=$(encode_rel_path "$REL_PATH")
+    [ -n "$ENC_PATH" ] || json_err "Invalid destination file path"
+
+    pgrep -x dufs >/dev/null 2>&1 || json_err "Dufs service is not running"
+
+    TMP_ERR="/tmp/dufs_up_err_$$"
+    if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+        if [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH:-0}" -ge 0 ] 2>/dev/null; then
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" \
+                -X PUT -H "Content-Length: ${CONTENT_LENGTH}" --data-binary @- \
+                "${BASE_URL}/${ENC_PATH}" 2>"$TMP_ERR")
+        else
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" \
+                -X PUT -T - "${BASE_URL}/${ENC_PATH}" 2>"$TMP_ERR")
+        fi
+    else
+        if [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH:-0}" -ge 0 ] 2>/dev/null; then
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+                -X PUT -H "Content-Length: ${CONTENT_LENGTH}" --data-binary @- \
+                "${BASE_URL}/${ENC_PATH}" 2>"$TMP_ERR")
+        else
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+                -X PUT -T - "${BASE_URL}/${ENC_PATH}" 2>"$TMP_ERR")
+        fi
+    fi
+    rm -f "$TMP_ERR" 2>/dev/null || true
+
+    case "$HTTP_CODE" in
+        200|201|204)
+            json_hdr
+            jq -cn --arg path "$REL_PATH" '{status:"ok",path:$path,message:"File uploaded successfully"}'
+            ;;
+        401|403)
+            json_err "Storage write rejected by Dufs permissions"
+            ;;
+        *)
+            json_err "Upload failed (HTTP ${HTTP_CODE:-error})"
+            ;;
+    esac
+    exit 0
+fi
+
+# Raw download or inline preview (or ?zip=1 archive)
+if [ "$ACTION" = "download" ] || [ "$ACTION" = "preview" ]; then
+    RAW_PATH=$(qs_param "path")
+    REL_PATH=$(sanitize_rel_path "$RAW_PATH") || json_err "Invalid path"
+    ENC_PATH=$(encode_rel_path "$REL_PATH")
+    IS_ZIP=$(qs_param "zip")
+    INLINE=$(qs_param "inline")
+    [ "$ACTION" = "preview" ] && INLINE="1"
+
+    pgrep -x dufs >/dev/null 2>&1 || json_err "Dufs service is not running"
+
+    TARGET_URL="${BASE_URL}/${ENC_PATH}"
+    [ -n "$ENC_PATH" ] || TARGET_URL="${BASE_URL}/"
+    [ "$IS_ZIP" = "1" ] && [ -n "$ENC_PATH" ] && TARGET_URL="${BASE_URL}/${ENC_PATH}/?zip"
+    [ "$IS_ZIP" = "1" ] && [ -z "$ENC_PATH" ] && TARGET_URL="${BASE_URL}/?zip"
+
+    BASE_NAME=$(basename "/$REL_PATH" 2>/dev/null)
+    [ -z "$BASE_NAME" ] || [ "$BASE_NAME" = "/" ] && BASE_NAME="storage"
+    [ "$IS_ZIP" = "1" ] && BASE_NAME="${BASE_NAME}.zip"
+
+    # Sanitize header filename
+    SAFE_NAME=$(printf '%s' "$BASE_NAME" | tr -cd 'A-Za-z0-9._ -')
+    [ -z "$SAFE_NAME" ] && SAFE_NAME="download.bin"
+
+    CTYPE="application/octet-stream"
+    if [ "$IS_ZIP" = "1" ]; then
+        CTYPE="application/zip"
+    elif [ "$INLINE" = "1" ]; then
+        case "${BASE_NAME##*.}" in
+            png|PNG) CTYPE="image/png" ;;
+            jpg|jpeg|JPG|JPEG) CTYPE="image/jpeg" ;;
+            gif|GIF) CTYPE="image/gif" ;;
+            webp|WEBP) CTYPE="image/webp" ;;
+            svg|SVG) CTYPE="image/svg+xml" ;;
+            mp4|MP4) CTYPE="video/mp4" ;;
+            webm|WEBM) CTYPE="video/webm" ;;
+            mp3|MP3) CTYPE="audio/mpeg" ;;
+            wav|WAV) CTYPE="audio/wav" ;;
+            ogg|OGG) CTYPE="audio/ogg" ;;
+            pdf|PDF) CTYPE="application/pdf" ;;
+            txt|log|conf|sh|md|csv|ini|yaml|yml|json|js|css|html|xml) CTYPE="text/plain; charset=utf-8" ;;
+            *) CTYPE="application/octet-stream" ;;
+        esac
+    fi
+
+    DISP="attachment"
+    [ "$INLINE" = "1" ] && [ "$IS_ZIP" != "1" ] && DISP="inline"
+
+    printf "Content-Type: %s\r\n" "$CTYPE"
+    printf "Content-Disposition: %s; filename=\"%s\"\r\n" "$DISP" "$SAFE_NAME"
+    printf "Cache-Control: no-store\r\n\r\n"
+
+    if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+        exec curl -sS --anyauth -u "${DUFS_USER}:${DUFS_PASS}" "$TARGET_URL"
+    else
+        exec curl -sS "$TARGET_URL"
+    fi
+fi
+
+# JSON POST actions (mkdir, newfile, rename, delete)
+if [ "$REQUEST_METHOD" = "POST" ]; then
+    BODY=$(read_post_body 524288 2>/dev/null || true)
+    [ -n "$BODY" ] || BODY="{}"
+
+    if [ "$ACTION" = "list" ]; then
+        BODY_ACT=$(printf '%s' "$BODY" | jq -r '.action // empty' 2>/dev/null)
+        [ -n "$BODY_ACT" ] && ACTION="$BODY_ACT"
+    fi
+
+    pgrep -x dufs >/dev/null 2>&1 || json_err "Dufs service is not running"
+
+    call_dufs_req() {
+        local method="$1" url="$2" extra_hdr="${3:-}" data_file="${4:-}"
+        if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+            if [ -n "$data_file" ] && [ -n "$extra_hdr" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" -X "$method" -H "$extra_hdr" --data-binary @"$data_file" "$url" 2>/dev/null
+            elif [ -n "$data_file" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" -X "$method" --data-binary @"$data_file" "$url" 2>/dev/null
+            elif [ -n "$extra_hdr" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" -X "$method" -H "$extra_hdr" "$url" 2>/dev/null
+            else
+                curl -sS -o /dev/null -w "%{http_code}" --anyauth -u "${DUFS_USER}:${DUFS_PASS}" -X "$method" "$url" 2>/dev/null
+            fi
+        else
+            if [ -n "$data_file" ] && [ -n "$extra_hdr" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" -X "$method" -H "$extra_hdr" --data-binary @"$data_file" "$url" 2>/dev/null
+            elif [ -n "$data_file" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" -X "$method" --data-binary @"$data_file" "$url" 2>/dev/null
+            elif [ -n "$extra_hdr" ]; then
+                curl -sS -o /dev/null -w "%{http_code}" -X "$method" -H "$extra_hdr" "$url" 2>/dev/null
+            else
+                curl -sS -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null
+            fi
+        fi
+    }
+
+    case "$ACTION" in
+        mkdir)
+            [ "$ALLOW_UP" = "true" ] || json_err "Creating folders is disabled by Dufs upload policy"
+            RAW_P=$(printf '%s' "$BODY" | jq -r '.path // empty' 2>/dev/null)
+            REL_P=$(sanitize_rel_path "$RAW_P") || json_err "Invalid folder path"
+            [ -n "$REL_P" ] || json_err "Folder name is required"
+            ENC_P=$(encode_rel_path "$REL_P")
+            CODE=$(call_dufs_req "MKCOL" "${BASE_URL}/${ENC_P}")
+            case "$CODE" in
+                200|201|204) json_hdr; jq -cn --arg path "$REL_P" '{status:"ok",path:$path,message:"Folder created"}' ;;
+                *) json_err "Unable to create folder (HTTP ${CODE:-error})" ;;
+            esac
+            exit 0
+            ;;
+        newfile|savefile)
+            [ "$ALLOW_UP" = "true" ] || json_err "Saving files is disabled by Dufs upload policy"
+            RAW_P=$(printf '%s' "$BODY" | jq -r '.path // empty' 2>/dev/null)
+            REL_P=$(sanitize_rel_path "$RAW_P") || json_err "Invalid file path"
+            [ -n "$REL_P" ] || json_err "File name is required"
+            ENC_P=$(encode_rel_path "$REL_P")
+            TMP_DATA="/tmp/dufs_newfile_$$"
+            printf '%s' "$BODY" | jq -r '.content // ""' > "$TMP_DATA" 2>/dev/null
+            CODE=$(call_dufs_req "PUT" "${BASE_URL}/${ENC_P}" "" "$TMP_DATA")
+            rm -f "$TMP_DATA" 2>/dev/null || true
+            case "$CODE" in
+                200|201|204) json_hdr; jq -cn --arg path "$REL_P" '{status:"ok",path:$path,message:"File saved"}' ;;
+                *) json_err "Unable to save file (HTTP ${CODE:-error})" ;;
+            esac
+            exit 0
+            ;;
+        rename|move)
+            [ "$ALLOW_UP" = "true" ] && [ "$ALLOW_DEL" = "true" ] || json_err "Renaming requires Upload and Delete permissions"
+            RAW_SRC=$(printf '%s' "$BODY" | jq -r '.src // empty' 2>/dev/null)
+            RAW_DST=$(printf '%s' "$BODY" | jq -r '.dst // empty' 2>/dev/null)
+            REL_SRC=$(sanitize_rel_path "$RAW_SRC") || json_err "Invalid source path"
+            REL_DST=$(sanitize_rel_path "$RAW_DST") || json_err "Invalid destination path"
+            [ -n "$REL_SRC" ] && [ -n "$REL_DST" ] || json_err "Source and destination paths required"
+            ENC_SRC=$(encode_rel_path "$REL_SRC")
+            ENC_DST=$(encode_rel_path "$REL_DST")
+            CODE=$(call_dufs_req "MOVE" "${BASE_URL}/${ENC_SRC}" "Destination: /${ENC_DST}")
+            case "$CODE" in
+                200|201|204) json_hdr; jq -cn --arg src "$REL_SRC" --arg dst "$REL_DST" '{status:"ok",src:$src,dst:$dst,message:"Renamed successfully"}' ;;
+                *) json_err "Unable to rename item (HTTP ${CODE:-error})" ;;
+            esac
+            exit 0
+            ;;
+        delete)
+            [ "$ALLOW_DEL" = "true" ] || json_err "Deletion is disabled in Dufs access policy"
+            RAW_P=$(printf '%s' "$BODY" | jq -r '.path // empty' 2>/dev/null)
+            REL_P=$(sanitize_rel_path "$RAW_P") || json_err "Invalid target path"
+            [ -n "$REL_P" ] || json_err "Target path required"
+            ENC_P=$(encode_rel_path "$REL_P")
+            CODE=$(call_dufs_req "DELETE" "${BASE_URL}/${ENC_P}")
+            case "$CODE" in
+                200|204) json_hdr; jq -cn --arg path "$REL_P" '{status:"ok",path:$path,message:"Deleted successfully"}' ;;
+                *) json_err "Unable to delete item (HTTP ${CODE:-error})" ;;
+            esac
+            exit 0
+            ;;
+        *)
+            json_err "Unsupported action"
+            ;;
+    esac
+fi
+
+# Default GET action=list
+RAW_PATH=$(qs_param "path")
+REL_PATH=$(sanitize_rel_path "$RAW_PATH") || json_err "Invalid path"
+QUERY_Q=$(qs_param "q")
+ENC_PATH=$(encode_rel_path "$REL_PATH")
+
+MOUNT_DIR=$(dufs_active_mount)
+if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+    MOUNTED=true
+    EFF_PATH="$MOUNT_DIR"
+else
+    MOUNTED=false
+    EFF_PATH="$PATH_CFG"
+fi
+
+DF_INFO=$(df -h "$EFF_PATH" 2>/dev/null | awk 'NR==2{print $2 "|" $4 "|" $5}')
+TOT_SP=$(printf '%s' "$DF_INFO" | cut -d'|' -f1)
+FREE_SP=$(printf '%s' "$DF_INFO" | cut -d'|' -f2)
+USED_PCT=$(printf '%s' "$DF_INFO" | cut -d'|' -f3)
+RT_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+
+if ! pgrep -x dufs >/dev/null 2>&1 && [ "$ENABLED" = "true" ]; then
+    /etc/init.d/dufs start >/dev/null 2>&1 || true
+    sleep 1
+fi
+
+if ! pgrep -x dufs >/dev/null 2>&1; then
+    json_hdr
+    jq -cn \
+        --arg path "/$REL_PATH" \
+        --arg mount_path "$EFF_PATH" \
+        --argjson enabled "$ENABLED" \
+        --argjson mounted "$MOUNTED" \
+        --argjson allow_upload "$ALLOW_UP" \
+        --argjson allow_delete "$ALLOW_DEL" \
+        --arg total_space "${TOT_SP:---}" \
+        --arg free_space "${FREE_SP:---}" \
+        --arg used_pct "${USED_PCT:---}" \
+        --arg share_ip "$RT_IP" \
+        --argjson port "$PORT" \
+        '{status:"ok",enabled:$enabled,running:false,mounted:$mounted,mount_path:$mount_path,path:$path,allow_upload:$allow_upload,allow_delete:$allow_delete,total_space:$total_space,free_space:$free_space,used_pct:$used_pct,share_ip:$share_ip,port:$port,paths:[]}'
+    exit 0
+fi
+
+Q_PARAM="json"
+if [ -n "$QUERY_Q" ]; then
+    ENC_Q=$(jq -rn --arg q "$QUERY_Q" '$q | @uri')
+    Q_PARAM="q=${ENC_Q}&json"
+fi
+
+if [ -n "$ENC_PATH" ]; then
+    LIST_URL="${BASE_URL}/${ENC_PATH}/?${Q_PARAM}"
+else
+    LIST_URL="${BASE_URL}/?${Q_PARAM}"
+fi
+
+if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+    DUFS_JSON=$(curl -sS --anyauth -u "${DUFS_USER}:${DUFS_PASS}" "$LIST_URL" 2>/dev/null)
+else
+    DUFS_JSON=$(curl -sS "$LIST_URL" 2>/dev/null)
+fi
+
+if [ -z "$DUFS_JSON" ] || ! printf '%s' "$DUFS_JSON" | jq -e 'type=="object"' >/dev/null 2>&1; then
+    json_err "Unable to read directory listing from Dufs service"
+fi
+
+json_hdr
+printf '%s' "$DUFS_JSON" | jq -c \
+    --arg rel "$REL_PATH" \
+    --arg mount_path "$EFF_PATH" \
+    --argjson enabled "$ENABLED" \
+    --argjson mounted "$MOUNTED" \
+    --arg total_space "${TOT_SP:---}" \
+    --arg free_space "${FREE_SP:---}" \
+    --arg used_pct "${USED_PCT:---}" \
+    --arg share_ip "$RT_IP" \
+    --argjson port "$PORT" \
+    '. + {
+        status: "ok",
+        enabled: $enabled,
+        running: true,
+        mounted: $mounted,
+        mount_path: $mount_path,
+        rel_path: $rel,
+        total_space: $total_space,
+        free_space: $free_space,
+        used_pct: $used_pct,
+        share_ip: $share_ip,
+        port: $port
+    }'
+exit 0

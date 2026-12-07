@@ -429,8 +429,16 @@ init_adb_context
 
 # ==================== ACTION: DEVICES (LIST ALL CONNECTED DEVICES) ====================
 if [ "$ACTION" = "devices" ]; then
+    INCLUDE_STORAGE=0
+    case "$QUERY_STRING" in
+        *include_storage=1*) INCLUDE_STORAGE=1 ;;
+    esac
     if [ -s /tmp/usb_devices.json ]; then
-        DEVS_LIVE=$(cat /tmp/usb_devices.json 2>/dev/null)
+        if [ "$INCLUDE_STORAGE" = "1" ]; then
+            DEVS_LIVE=$(cat /tmp/usb_devices.json 2>/dev/null)
+        else
+            DEVS_LIVE=$(jq -c '[.[] | select((.device_type // "") != "storage" and (.device_type // "") != "pendrive" and (.device_type // "") != "ssd" and (.has_storage != true) and ((.mount_point // "") == "") and ((.share_path // "") == ""))]' /tmp/usb_devices.json 2>/dev/null)
+        fi
         if [ -n "$DEVS_LIVE" ]; then
             echo "{\"status\": \"ok\", \"devices\": ${DEVS_LIVE}}"
             exit 0
@@ -446,19 +454,19 @@ if [ "$ACTION" = "devices" ]; then
         cls=$(cat "$d/bDeviceClass" 2>/dev/null)
         [ "$cls" = "09" ] && continue
 
-        SLOT_FALLBACK=$((SLOT_FALLBACK + 1))
+        is_mass_storage=0
+        for icls in "$d"/*:*/bInterfaceClass; do
+            [ -f "$icls" ] || continue
+            if [ "$(cat "$icls" 2>/dev/null)" = "08" ]; then
+                is_mass_storage=1
+                break
+            fi
+        done
+
         ser=$(cat "$d/serial" 2>/dev/null || echo "")
         prod=$(cat "$d/product" 2>/dev/null || echo "USB Device")
         mfg=$(cat "$d/manufacturer" 2>/dev/null || echo "")
         spd=$(cat "$d/speed" 2>/dev/null || echo 0)
-        if echo "$bname" | grep -q '\.'; then
-            port=$(echo "$bname" | awk -F. '{print $NF}' | tr -cd '0-9')
-        elif echo "$bname" | grep -q '-'; then
-            port=$(echo "$bname" | awk -F- '{print $NF}' | tr -cd '0-9')
-        else
-            port=1
-        fi
-        [ -z "$port" ] && port=1
 
         adb_ok=false
         adb_st="none"
@@ -476,6 +484,22 @@ if [ "$ACTION" = "devices" ]; then
         nif=$(find_usb_net_for_serial "$ser")
         is_wan=false
         [ -n "$nif" ] && is_wan=true
+
+        # Exclude pure USB mass-storage drives from ADB Devices list unless caller opted in
+        if [ "$INCLUDE_STORAGE" -ne 1 ] && [ "$is_mass_storage" -eq 1 ] && [ "$adb_ok" = "false" ] && [ "$adb_st" = "none" ] && [ "$is_wan" = "false" ]; then
+            continue
+        fi
+
+        SLOT_FALLBACK=$((SLOT_FALLBACK + 1))
+        if echo "$bname" | grep -q '\.'; then
+            port=$(echo "$bname" | awk -F. '{print $NF}' | tr -cd '0-9')
+        elif echo "$bname" | grep -q '-'; then
+            port=$(echo "$bname" | awk -F- '{print $NF}' | tr -cd '0-9')
+        else
+            port=1
+        fi
+        [ -z "$port" ] && port=1
+
         virt_ip="10.200.0.${SLOT_FALLBACK}"
 
         clean_prod=$(echo "$prod" | sed 's/_Android//g; s/_/ /g')
