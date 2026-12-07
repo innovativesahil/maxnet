@@ -4746,14 +4746,18 @@ body[data-theme="dark"] {
       min-width: 34px;
       padding: 0;
       color: var(--text-main);
-      background: transparent !important;
-      border: 0 !important;
-      border-radius: 0 !important;
+      background: var(--card-inner, rgba(255, 255, 255, 0.05)) !important;
+      border: 1px solid var(--border-main, rgba(255, 255, 255, 0.12)) !important;
+      border-radius: 999px !important;
       box-shadow: none !important;
       cursor: pointer;
-      transition: color 0.16s ease, opacity 0.16s ease;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
     }
-    .settings-page-action:hover { color: var(--text-dim); }
+    .settings-page-action:hover {
+      background: var(--card-hover, rgba(255, 255, 255, 0.1)) !important;
+      border-color: var(--mn-accent, #10b981) !important;
+      color: var(--mn-accent, #10b981);
+    }
     .settings-page-action:disabled { opacity: 0.45; cursor: wait; }
     .settings-page-action svg {
       width: 19px;
@@ -5196,9 +5200,10 @@ body[data-theme="dark"] {
     }
     .global-app-toast {
       position: fixed;
-      bottom: 24px;
+      top: calc(14px + var(--safe-top, 0px));
+      bottom: auto;
       left: 50%;
-      transform: translateX(-50%) translateY(20px);
+      transform: translateX(-50%) translateY(-16px);
       background: rgba(17, 24, 39, 0.95);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
@@ -7105,18 +7110,18 @@ body[data-theme="dark"] {
       }
       #dashboardContainer.settings-side-open:has(#acc-terminal-cli.page-active) #tabSettings,
       body.terminal-active #dashboardContainer.settings-side-open #tabSettings {
-        width: 100vw !important;
-        max-width: 100vw !important;
-        left: 0 !important;
+        width: min(560px, 48vw) !important;
         right: 0 !important;
-        background: var(--bg, #080808) !important;
-        border-left: none !important;
-        padding: 0 !important;
-        z-index: 2000 !important;
+        left: auto !important;
+        display: flex !important;
+        flex-direction: column !important;
+        overflow: hidden !important;
+        z-index: 950 !important;
       }
       #dashboardContainer.settings-side-open:has(#acc-terminal-cli.page-active) .topo-top-bar,
       body.terminal-active #dashboardContainer.settings-side-open .topo-top-bar {
-        display: none !important;
+        right: min(560px, 48vw) !important;
+        width: calc(100% - min(560px, 48vw)) !important;
       }
       .term-mobile-cmd-bar {
         display: none !important;
@@ -7400,21 +7405,7 @@ body[data-theme="dark"] {
       box-shadow: 0 4px 14px rgba(239, 68, 68, 0.5);
     }
 
-    /* ==================== DIRECT ROOT TERMINAL (100% TRANSPARENT, NO IFRAME, SINGLE SCROLLBAR) ==================== */
-    body.terminal-active,
-    body:has(#acc-terminal-cli.page-active),
-    html.terminal-active,
-    html:has(#acc-terminal-cli.page-active) {
-      height: 100% !important;
-      height: 100dvh !important;
-      overflow: hidden !important;
-    }
-    #dashboardContainer.terminal-active,
-    #dashboardContainer:has(#acc-terminal-cli.page-active) {
-      height: 100% !important;
-      height: 100dvh !important;
-      overflow: hidden !important;
-    }
+    /* ==================== DIRECT ROOT TERMINAL (CONTAINED IN SETTINGS PANEL/DRAWER) ==================== */
     #dashboardContainer.settings-side-open #tabSettings:has(#acc-terminal-cli.page-active),
     body.terminal-active #tabSettings,
     #tabSettings:has(#acc-terminal-cli.page-active) {
@@ -7424,8 +7415,7 @@ body[data-theme="dark"] {
       height: 100% !important;
       height: 100dvh !important;
       max-height: 100dvh !important;
-      padding-top: 6px !important;
-      padding-bottom: 32px !important;
+      padding-bottom: calc(14px + var(--safe-bottom, 0px)) !important;
       box-sizing: border-box !important;
     }
     #settingsDetailPageView:has(#acc-terminal-cli.page-active),
@@ -7448,7 +7438,6 @@ body[data-theme="dark"] {
     #settingsDetailContainer:has(#acc-terminal-cli.page-active),
     body.terminal-active #settingsDetailContainer {
       flex: 1 1 auto !important;
-      height: 100% !important;
       min-height: 0 !important;
       overflow: hidden !important;
       display: flex !important;
@@ -7456,11 +7445,17 @@ body[data-theme="dark"] {
     }
     #acc-terminal-cli.page-active {
       flex: 1 1 auto !important;
-      height: 100% !important;
       min-height: 0 !important;
       overflow: hidden !important;
       display: flex !important;
       flex-direction: column !important;
+      background: #0b0e14 !important;
+      border: 1px solid var(--border-main, rgba(255, 255, 255, 0.12)) !important;
+      border-radius: 16px !important;
+    }
+    [data-theme="light"] #acc-terminal-cli.page-active {
+      background: var(--bg-card, #ffffff) !important;
+      border-color: var(--border-subtle, rgba(15, 23, 42, 0.1)) !important;
     }
     #acc-terminal-cli.page-active .accordion-content,
     #acc-terminal-cli.page-active .settings-card-body {
@@ -7472,6 +7467,9 @@ body[data-theme="dark"] {
       flex-direction: column !important;
       padding: 0 !important;
     }
+    #acc-terminal-cli.page-active .terminal-mobile-header {
+      display: none !important;
+    }
     #terminalContainer {
       flex: 1 1 auto !important;
       width: 100%;
@@ -7479,7 +7477,7 @@ body[data-theme="dark"] {
       min-height: 0 !important;
       max-height: 100% !important;
       background: transparent !important;
-      padding: 4px 6px 0 6px !important;
+      padding: 10px 14px !important;
       box-sizing: border-box !important;
       touch-action: pan-y pinch-zoom;
       overflow: hidden !important;
@@ -7559,33 +7557,17 @@ body[data-theme="dark"] {
         background: var(--card-hover, #1c1c20);
         color: var(--accent, #10b981);
       }
-      /* TRUE FULL-SCREEN TERMINAL ON MOBILE */
-      body.terminal-active,
-      body:has(#acc-terminal-cli.page-active) {
-        position: fixed !important;
-        width: 100vw !important;
-        height: 100% !important;
-        height: 100dvh !important;
-        overflow: hidden !important;
-      }
+      /* CONTAINED RESPONSIVE TERMINAL DRAWER ON MOBILE */
       body.terminal-active #acc-terminal-cli.page-active,
       body:has(#acc-terminal-cli.page-active) #acc-terminal-cli.page-active {
-        position: fixed !important;
-        top: 0 !important;
-        left: 0 !important;
-        right: 0 !important;
-        width: 100vw !important;
-        height: var(--term-vh, 100dvh) !important;
-        max-height: var(--term-vh, 100dvh) !important;
-        z-index: 99999 !important;
-        background: var(--bg, #080808) !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        border: none !important;
-        border-radius: 0 !important;
+        flex: 1 1 0% !important;
+        min-height: 0 !important;
         display: flex !important;
         flex-direction: column !important;
         overflow: hidden !important;
+        background: #0b0e14 !important;
+        border: 1px solid var(--border-main, rgba(255, 255, 255, 0.12)) !important;
+        border-radius: 14px !important;
       }
       body.terminal-active #acc-terminal-cli.page-active .accordion-header,
       body:has(#acc-terminal-cli.page-active) #acc-terminal-cli.page-active .accordion-header {
@@ -7593,29 +7575,17 @@ body[data-theme="dark"] {
       }
       body.terminal-active #acc-terminal-cli.page-active .accordion-content {
         flex: 1 1 0% !important;
-        height: 100% !important;
         min-height: 0 !important;
-        max-height: 100% !important;
         overflow: hidden !important;
         display: flex !important;
         flex-direction: column !important;
         padding: 0 !important;
       }
-      body.terminal-active #settingsDetailPageView .settings-subnav-bar,
-      body:has(#acc-terminal-cli.page-active) #settingsDetailPageView .settings-subnav-bar {
-        display: none !important;
-      }
-      body.terminal-active #persistentTopBar,
-      body:has(#acc-terminal-cli.page-active) #persistentTopBar {
-        display: none !important;
-      }
       #terminalContainer {
         flex: 1 1 0% !important;
         width: 100% !important;
-        height: 100% !important;
-        min-height: 0 !important;
-        max-height: 100% !important;
-        padding: 4px 6px 0 6px !important;
+        min-height: 240px !important;
+        padding: 10px 12px !important;
         box-sizing: border-box !important;
         overflow: hidden !important;
         display: flex !important;
@@ -8068,7 +8038,7 @@ body[data-theme="dark"] {
       box-shadow: 0 2px 8px rgba(56, 189, 248, 0.15);
     }
     .setting-save-pill {
-      margin-left: auto;
+      margin-left: 8px;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -8080,6 +8050,8 @@ body[data-theme="dark"] {
       background: rgba(56, 189, 248, 0.12);
       border: 1px solid rgba(56, 189, 248, 0.3);
       color: #38bdf8;
+      white-space: nowrap;
+      flex-shrink: 0;
       transition: all 0.2s ease;
     }
     .setting-save-pill.saved {
@@ -8153,8 +8125,8 @@ body[data-theme="dark"] {
     .dhcp-search-bar {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 9px 14px;
+      gap: 12px;
+      padding: 10px 16px !important;
       background: rgba(15, 23, 42, 0.55) !important;
       backdrop-filter: blur(14px) !important;
       -webkit-backdrop-filter: blur(14px) !important;
@@ -10761,544 +10733,578 @@ body:has(#loginScreen:not([style*="display: none"]):not([style*="display:none"])
   color: #0f172a;
 }
 
-/* ============================================================================
-   UNIFIED SETTINGS UI DESIGN SYSTEM (BASED ON Operation-mode.html SPEC)
-   Maps seamlessly onto existing MAXNET [data-theme="light"] / [data-theme="dark"]
-   ============================================================================ */
+
+/* ==============================================================================
+   MAXNET UNIFIED SURFACE & CAPSULE DESIGN SYSTEM (v3 - FULL A-TO-Z UI)
+   Unified AMOLED Dark (#000000) + Crisp Light (#f4f5f7) across Login, Topology,
+   Settings Hub, all 33 Settings Pages, Dynamic Lists, and all 17 Modals.
+   ============================================================================== */
 :root,
-[data-theme="dark"] {
-  --om-bg: #000000;
-  --om-surface: #0e1014;
-  --om-surface-subtle: #15181e;
-  --om-surface-hover: #1b1f27;
-  --om-border: #1f242d;
-  --om-border-strong: #2d3440;
-  --om-text: #f3f5f8;
-  --om-text-secondary: #9aa3b2;
-  --om-text-muted: #687282;
-  --om-accent: #10b981;
-  --om-accent-soft: rgba(16, 185, 129, 0.14);
-  --om-accent-border: rgba(16, 185, 129, 0.35);
-  --om-warn: #f59e0b;
-  --om-warn-soft: rgba(245, 158, 11, 0.14);
-  --om-danger: #ef4444;
-  --om-danger-soft: rgba(239, 68, 68, 0.14);
-  --om-danger-border: rgba(239, 68, 68, 0.32);
-  --om-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.4);
-  --om-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.7);
-  --om-radius-pill: 999px;
-  --om-radius-lg: 20px;
-  --om-radius-md: 14px;
-  --om-radius-sm: 10px;
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  --bg: #000000;
+  --body-bg-solid: #000000;
+  --body-bg-gradient: none;
+  --panel: #0e1014;
+  --panel-inner: #15181e;
+  --card: #0e1014;
+  --card-bg: #0e1014;
+  --card-inner: #15181e;
+  --card-hover: #1b1f27;
+  --border-main: #1f242d;
+  --border-sub: #171b22;
+  --border-glow: #2d3440;
+  --text-main: #f3f5f8;
+  --text-muted: #9aa3b2;
+  --text-dim: #687282;
+  --logo-cutout: #000000;
+  --mn-accent: #10b981;
+  --mn-accent-soft: rgba(16, 185, 129, 0.14);
+  --mn-accent-border: rgba(16, 185, 129, 0.35);
+  --mn-warn: #f59e0b;
+  --mn-warn-soft: rgba(245, 158, 11, 0.14);
+  --mn-danger: #ef4444;
+  --mn-danger-soft: rgba(239, 68, 68, 0.14);
+  --mn-danger-border: rgba(239, 68, 68, 0.32);
+  --radius-xl: 20px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.45);
+  --shadow-dock: 0 14px 36px rgba(0, 0, 0, 0.72);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-[data-theme="light"] {
-  --om-bg: #f4f5f7;
-  --om-surface: #ffffff;
-  --om-surface-subtle: #f8f9fb;
-  --om-surface-hover: #f1f3f6;
-  --om-border: #e6e8ec;
-  --om-border-strong: #d4d8df;
-  --om-text: #111418;
-  --om-text-secondary: #5c6573;
-  --om-text-muted: #848d9b;
-  --om-accent: #0f9d68;
-  --om-accent-soft: rgba(15, 157, 104, 0.1);
-  --om-accent-border: rgba(15, 157, 104, 0.28);
-  --om-warn: #d97706;
-  --om-warn-soft: rgba(217, 119, 6, 0.12);
-  --om-danger: #dc2626;
-  --om-danger-soft: rgba(220, 38, 38, 0.09);
-  --om-danger-border: rgba(220, 38, 38, 0.24);
-  --om-shadow-sm: 0 2px 8px rgba(17, 20, 24, 0.04);
-  --om-shadow-lg: 0 12px 32px rgba(17, 20, 24, 0.12);
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  --bg: #f4f5f7;
+  --body-bg-solid: #f4f5f7;
+  --body-bg-gradient: none;
+  --panel: #ffffff;
+  --panel-inner: #f8f9fb;
+  --card: #ffffff;
+  --card-bg: #ffffff;
+  --card-inner: #f8f9fb;
+  --card-hover: #f1f3f6;
+  --border-main: #e6e8ec;
+  --border-sub: #eef0f4;
+  --border-glow: #d4d8df;
+  --text-main: #111418;
+  --text-muted: #5c6573;
+  --text-dim: #848d9b;
+  --logo-cutout: #f4f5f7;
+  --mn-accent: #0f9d68;
+  --mn-accent-soft: rgba(15, 157, 104, 0.1);
+  --mn-accent-border: rgba(15, 157, 104, 0.28);
+  --mn-warn: #d97706;
+  --mn-warn-soft: rgba(217, 119, 6, 0.12);
+  --mn-danger: #dc2626;
+  --mn-danger-soft: rgba(220, 38, 38, 0.09);
+  --mn-danger-border: rgba(220, 38, 38, 0.24);
+  --shadow-card: 0 2px 8px rgba(17, 20, 24, 0.04);
+  --shadow-dock: 0 12px 32px rgba(17, 20, 24, 0.12);
 }
 
-/* Settings Viewport & Side-Drawer Background */
-#tabSettings:not(:has(#acc-terminal-cli.page-active)) {
-  background: var(--om-bg) !important;
-  background-image: none !important;
-  color: var(--om-text);
-  padding: 12px 14px calc(88px + env(safe-area-inset-bottom, 0px)) !important;
-  min-height: 100dvh;
-  box-sizing: border-box;
-}
-[data-theme="light"] #tabSettings:not(:has(#acc-terminal-cli.page-active)) {
-  background: var(--om-bg) !important;
-}
-@media (min-width: 900px) {
-  #dashboardContainer.settings-side-open #tabSettings:not(:has(#acc-terminal-cli.page-active)) {
-    background: var(--om-bg) !important;
-    border-left: 1px solid var(--om-border) !important;
-    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.28) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    padding: 12px 16px calc(88px + env(safe-area-inset-bottom, 0px)) !important;
-  }
+/* Global Canvas & Scroll Grounding */
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  background-color: #000000 !important;
+  background: #000000 !important;
 }
 
-#tabSettings .settings-shell {
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  background-color: #f4f5f7 !important;
+  background: #f4f5f7 !important;
+  color: #111418 !important;
+}
+
+/* ==================== LOGIN SCREEN SURFACE CARD ==================== */
+.mn-login-card {
   width: 100%;
-  max-width: 600px;
-  margin: 0 auto !important;
-}
-#tabSettings .settings-search-wrap {
-  margin-bottom: 16px;
-}
-
-/* Topbar / Search Bar / Detail Sub-Nav Capsule */
-#tabSettings .settings-search-bar,
-#tabSettings .settings-subnav-bar {
-  position: sticky;
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  z-index: 850;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 54px;
-  min-height: 54px;
-  padding: 0 10px !important;
-  margin: 0 auto 18px !important;
-  width: 100%;
-  max-width: 600px;
-  background: var(--om-surface) !important;
-  background-image: none !important;
-  border: 1px solid var(--om-border) !important;
-  border-radius: var(--om-radius-lg) !important;
-  box-shadow: var(--om-shadow-sm) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  box-sizing: border-box;
-}
-#tabSettings .settings-back-btn {
-  width: 38px;
-  height: 38px;
-  min-width: 38px;
-  border-radius: var(--om-radius-pill) !important;
-  color: var(--om-text) !important;
-  background: transparent !important;
-  transform: none !important;
-}
-#tabSettings .settings-back-btn:hover {
-  background: var(--om-surface-hover) !important;
-  color: var(--om-text) !important;
-  transform: none !important;
-}
-#tabSettings .settings-back-btn svg {
-  width: 20px;
-  height: 20px;
-  stroke-width: 1.8;
-}
-#tabSettings .settings-subnav-divider {
-  width: 1px;
-  height: 22px;
-  background: var(--om-border) !important;
-  flex-shrink: 0;
-}
-#tabSettings .settings-subnav-icon {
-  width: 20px;
-  height: 20px;
-  min-width: 20px;
-}
-#tabSettings .settings-subnav-icon svg {
-  width: 19px;
-  height: 19px;
-  stroke-width: 1.8;
-}
-#tabSettings .settings-subnav-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--om-text) !important;
-  letter-spacing: -0.01em;
-}
-#tabSettings .settings-search-icon {
-  color: var(--om-text-muted);
-  margin-left: 2px;
-  flex-shrink: 0;
-}
-#tabSettings .settings-search-input {
-  background: transparent !important;
-  border: none !important;
-  color: var(--om-text) !important;
-  font-size: 14px;
-  font-weight: 500;
-  outline: none !important;
-  box-shadow: none !important;
-}
-#tabSettings .settings-search-input::placeholder {
-  color: var(--om-text-muted);
-}
-#tabSettings .settings-search-clear {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: none;
-  background: var(--om-surface-subtle);
-  color: var(--om-text-secondary);
-}
-
-/* Settings Home Grouped Surface List */
-#settingsHomeView .settings-grid {
+  max-width: 380px;
+  margin: auto;
+  padding: 28px 24px 24px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 24px;
+  box-shadow: var(--shadow-dock);
   display: flex;
   flex-direction: column;
-  gap: 0 !important;
-  background: var(--om-surface) !important;
-  border: 1px solid var(--om-border) !important;
-  border-radius: var(--om-radius-lg) !important;
-  overflow: hidden !important;
-  box-shadow: var(--om-shadow-sm);
+  gap: 16px;
 }
-#settingsHomeView .settings-nav-card {
-  padding: 14px 16px !important;
-  margin: 0 !important;
+
+.login-submit-btn {
+  height: 44px;
+  padding: 0 20px !important;
+  border-radius: 999px !important;
+  background: var(--mn-accent) !important;
+  border: 1px solid var(--mn-accent) !important;
+  color: #ffffff !important;
+  font-family: var(--font-family) !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em !important;
+  text-transform: none !important;
+  transition: opacity 0.15s ease, transform 0.12s ease !important;
+}
+
+.login-submit-btn:hover {
+  opacity: 0.92;
+}
+
+.login-submit-btn:active {
+  transform: scale(0.99);
+}
+
+#loginScreen .btn-header-action {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 999px !important;
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-main) !important;
+}
+
+/* ==================== SETTINGS SHELL & FLOATING CAPSULE BARS ==================== */
+#tabSettings {
+  padding: calc(12px + var(--safe-top)) 14px calc(92px + var(--safe-bottom)) 14px !important;
+}
+
+.settings-shell {
+  max-width: 680px;
+}
+
+.settings-search-wrap {
+  top: calc(10px + var(--safe-top)) !important;
+  margin-bottom: 14px !important;
+}
+
+.settings-search-bar,
+[data-theme="dark"] .settings-search-bar,
+[data-theme="light"] .settings-search-bar,
+.settings-subnav-bar,
+[data-theme="dark"] .settings-subnav-bar,
+[data-theme="light"] .settings-subnav-bar {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 20px !important;
+  box-shadow: var(--shadow-card) !important;
+  min-height: 54px;
+  padding: 6px 12px !important;
+}
+
+.settings-subnav-bar {
+  top: calc(10px + var(--safe-top)) !important;
+  max-width: 680px !important;
+  margin-bottom: 16px !important;
+}
+
+.settings-back-btn {
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px !important;
+  border-radius: 999px !important;
+  color: var(--text-main) !important;
+}
+
+.settings-back-btn:hover {
+  background: var(--card-hover) !important;
+  color: var(--text-main) !important;
+  transform: none !important;
+}
+
+.settings-subnav-divider {
+  height: 22px !important;
+  background: var(--border-main) !important;
+}
+
+.settings-subnav-title {
+  font-size: 16px !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.01em !important;
+}
+
+/* ==================== CATEGORIZED SETTINGS HUB ==================== */
+#settingsGrid.mn-hub-grid {
   background: transparent !important;
   border: none !important;
-  border-bottom: 1px solid var(--om-border) !important;
   border-radius: 0 !important;
-  transform: none !important;
   box-shadow: none !important;
-  animation: none !important;
-  gap: 12px;
-  transition: background 0.15s ease !important;
-}
-#settingsHomeView .settings-grid > .settings-nav-card:last-child {
-  border-bottom: none !important;
-}
-#settingsHomeView .settings-nav-card:hover {
-  background: var(--om-surface-hover) !important;
-  transform: none !important;
-}
-#settingsHomeView .settings-nav-card:active {
-  background: var(--om-surface-subtle) !important;
-  transform: none !important;
-}
-#settingsHomeView .snc-icon-box {
-  width: 24px !important;
-  height: 24px !important;
-  min-width: 24px !important;
-  background: transparent !important;
-  border: none !important;
-}
-#settingsHomeView .snc-icon-box svg {
-  width: 20px;
-  height: 20px;
-  stroke-width: 1.8;
-}
-#settingsHomeView .snc-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--om-text);
-  letter-spacing: -0.01em;
-}
-#settingsHomeView .snc-desc {
-  font-size: 12.5px;
-  color: var(--om-text-secondary);
-  line-height: 1.4;
-}
-#settingsHomeView .snc-arrow {
-  width: 18px;
-  height: 18px;
-  stroke: var(--om-text-muted);
-  stroke-width: 1.8;
-  opacity: 1;
-}
-#settingsHomeView .settings-nav-card:hover .snc-arrow {
-  stroke: var(--om-accent);
-  transform: none;
-}
-
-/* Standalone Log Out Danger Surface */
-#settingsLogoutWrap {
-  margin-top: 18px;
-  border-color: var(--om-danger-border) !important;
-}
-#settingsLogoutWrap .om-logout-card {
-  border-bottom: none !important;
-}
-#settingsLogoutWrap .om-logout-icon {
-  color: var(--om-danger) !important;
-}
-#settingsLogoutWrap .om-logout-title {
-  color: var(--om-danger) !important;
-}
-#settingsLogoutWrap .om-logout-arrow {
-  stroke: var(--om-danger) !important;
-}
-#settingsLogoutWrap .om-logout-card:hover .om-logout-arrow {
-  stroke: var(--om-danger) !important;
-}
-
-/* Core Operation-mode.html Reusable Primitives (.om-*) */
-.om-section-label,
-.settings-detail-panel .setting-section-header {
-  margin: 20px 6px 8px !important;
-  padding: 0 !important;
-  font-family: inherit !important;
-  font-size: 11px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.08em !important;
-  text-transform: uppercase !important;
-  color: var(--om-text-muted) !important;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  user-select: none;
+  flex-direction: column;
+  gap: 2px !important;
+  overflow: visible !important;
 }
-.settings-detail-panel .om-opmode-root > .om-section-label:first-child,
-.settings-detail-panel .settings-card-body > .setting-section-header:first-child {
+
+.mn-hub-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.mn-hub-section:first-child > .setting-section-header {
   margin-top: 4px !important;
 }
-.om-surface {
-  background: var(--om-surface);
-  border: 1px solid var(--om-border);
-  border-radius: var(--om-radius-lg);
+
+#settingsGrid .settings-nav-card {
+  padding: 13px 16px !important;
+  border-radius: 0 !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+  animation: none !important;
+  transition: background 0.15s ease !important;
+}
+
+#settingsGrid .mn-surface-group > .settings-nav-card:last-child {
+  border-bottom: none !important;
+}
+
+#settingsGrid .settings-nav-card:hover {
+  background: var(--card-hover) !important;
+  transform: none !important;
+}
+
+#settingsGrid .settings-nav-card:active {
+  transform: none !important;
+}
+
+#settingsGrid .snc-icon-box {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  border-radius: 11px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-sub) !important;
+}
+
+#settingsGrid .snc-icon-box svg {
+  width: 18px !important;
+  height: 18px !important;
+  stroke-width: 1.8 !important;
+}
+
+#settingsGrid .snc-title {
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-main) !important;
+  letter-spacing: -0.01em;
+}
+
+#settingsGrid .snc-desc {
+  font-size: 12px !important;
+  color: var(--text-muted) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout {
+  background: var(--mn-danger-soft) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout:hover {
+  background: rgba(239, 68, 68, 0.18) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout .snc-icon-box {
+  background: var(--mn-danger-soft) !important;
+  border-color: var(--mn-danger-border) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout .snc-title {
+  color: var(--mn-danger) !important;
+}
+
+/* ==================== UNIFORM CHEVRONS & SECTION HEADERS ==================== */
+.snc-arrow,
+.setting-arrow-col svg,
+.opmode-fold-chevron {
+  width: 17px !important;
+  height: 17px !important;
+  stroke: var(--text-dim) !important;
+  stroke-width: 1.85 !important;
+  fill: none !important;
+  opacity: 1 !important;
+  transition: transform 0.2s ease, stroke 0.15s ease !important;
+}
+
+.settings-nav-card:hover .snc-arrow,
+.setting-clickable-row:hover .setting-arrow-col svg {
+  stroke: var(--text-main) !important;
+  transform: translateX(2px) !important;
+}
+
+#opModeRoleToggleRow[aria-expanded="true"] .opmode-fold-chevron {
+  transform: rotate(90deg) !important;
+  stroke: var(--mn-accent) !important;
+}
+
+.setting-section-divider {
+  display: none !important;
+}
+
+.setting-section-header {
+  margin: 20px 6px 8px !important;
+  padding: 0 !important;
+  font-size: 11px !important;
+  font-weight: 650 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--text-dim) !important;
+  font-family: var(--font-family) !important;
+}
+
+.settings-detail-panel.page-active .settings-card-body > .setting-section-header:first-child,
+#opModeRolePanel > .setting-section-header:first-child,
+#apListView > .setting-section-header:first-child,
+#apDetailView > .setting-section-header:first-child {
+  margin-top: 6px !important;
+}
+
+/* ==================== UNIFIED SURFACE GROUPS & ROWS (ALL 33 PAGES) ==================== */
+.mn-surface-group {
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
   overflow: hidden;
-  margin-bottom: 12px;
+  box-shadow: var(--shadow-card);
+  margin-bottom: 10px;
 }
-.om-surface:last-child {
-  margin-bottom: 0;
+
+.mn-surface-group:empty {
+  display: none;
 }
-.om-row-item {
-  width: 100%;
+
+.mn-surface-group .setting-row-item {
+  border-radius: 0 !important;
+  border-left: none !important;
+  border-right: none !important;
+  border-top: none !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  padding: 13px 16px !important;
+  min-height: 54px;
+  gap: 12px;
+}
+
+.mn-surface-group > .setting-row-item:last-child,
+.mn-surface-group > div:last-child > .setting-row-item:last-child {
+  border-bottom: none !important;
+}
+
+.setting-row-item {
+  padding: 13px 16px !important;
+  min-height: 54px;
+  gap: 12px;
+}
+
+.setting-clickable-row:hover {
+  background: var(--card-hover) !important;
+}
+
+.setting-label-bold {
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-main) !important;
+  letter-spacing: -0.01em !important;
+  line-height: 1.35 !important;
+}
+
+.setting-label-sub {
+  font-size: 12.5px !important;
+  color: var(--text-muted) !important;
+  line-height: 1.4 !important;
+  margin-top: 2px !important;
+}
+
+.mn-empty-state {
+  padding: 22px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.mn-alert-danger {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--mn-danger-soft);
+  border: 1px solid var(--mn-danger-border);
+  color: var(--mn-danger);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.mn-banner-info {
   padding: 14px 16px;
-  background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--om-border);
+  margin: 10px 0;
+  background: var(--mn-accent-soft);
+  border: 1px solid var(--mn-accent-border);
+  border-radius: 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  text-align: left;
-  color: var(--om-text);
-  font: inherit;
-  cursor: pointer;
-  transition: background 0.15s ease;
-  box-sizing: border-box;
 }
-.om-row-item:last-child {
-  border-bottom: none;
+
+.ap-mode-lock-banner {
+  background: var(--mn-accent-soft) !important;
+  border: 1px solid var(--mn-accent-border) !important;
+  border-radius: 16px !important;
+  color: var(--text-main) !important;
+  padding: 12px 16px !important;
 }
-.om-row-item.clickable:hover {
-  background: var(--om-surface-hover);
+
+/* ==================== OPERATION MODE SPECIFIC COMPONENTS ==================== */
+.opmode-role-wrap {
+  margin: 0 !important;
 }
-.om-row-item.static {
-  cursor: default;
+
+.opmode-role-wrap.is-open {
+  max-height: 760px !important;
+  margin: 0 !important;
+  border-top: 1px solid var(--border-main);
 }
-.om-row-main {
-  min-width: 0;
-  flex: 1;
+
+.opmode-radio-group {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
-.om-row-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--om-text);
-  display: flex;
+
+.opmode-radio-row {
+  padding: 13px 16px !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+}
+
+.opmode-radio-row:last-child {
+  border-bottom: none !important;
+}
+
+.opmode-radio-row:hover {
+  background: var(--card-hover) !important;
+}
+
+.opmode-radio-row.active {
+  background: var(--mn-accent-soft) !important;
+}
+
+.opmode-radio-row .setting-label-bold {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-}
-.om-row-sub {
-  margin-top: 2px;
-  font-size: 12.5px;
-  color: var(--om-text-secondary);
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.om-chevron {
-  color: var(--om-text-muted);
-  display: inline-flex;
-  transition: transform 0.2s ease, color 0.2s ease;
-  flex-shrink: 0;
-}
-[aria-expanded="true"] .om-chevron {
-  transform: rotate(90deg);
-  color: var(--om-accent);
 }
 
-/* Role Selector Panel (.om-role-*) */
-.om-role-panel {
+.opmode-radio-indicator {
+  border-color: var(--border-glow) !important;
+}
+
+.opmode-radio-row.active .opmode-radio-indicator {
+  border-color: var(--mn-accent) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.opmode-radio-dot {
+  background: var(--mn-accent) !important;
+}
+
+.opmode-role-footer {
   display: none;
-  border-top: 1px solid var(--om-border);
-}
-.om-role-panel.open {
-  display: block;
-}
-.om-role-option {
-  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--om-border);
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.om-role-option:last-of-type {
-  border-bottom: none;
-}
-.om-role-option:hover {
-  background: var(--om-surface-hover);
-}
-.om-role-option.selected {
-  background: var(--om-accent-soft);
-}
-.om-role-radio {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid var(--om-border-strong);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: border-color 0.15s ease;
-}
-.om-role-option.selected .om-role-radio {
-  border-color: var(--om-accent);
-}
-.om-role-option.selected .om-role-radio::after {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--om-accent);
-}
-.om-role-action-footer {
-  display: none;
+  gap: 10px;
   padding: 12px 16px;
-  border-top: 1px solid var(--om-border);
-  background: var(--om-surface-subtle);
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.om-role-action-footer.visible {
-  display: flex;
-}
-.om-role-warning-note {
-  font-size: 12px;
-  color: var(--om-text-secondary);
+  background: var(--card-inner);
+  border-top: 1px solid var(--border-main);
 }
 
-/* Uplink Block & Status Indicators */
-.om-uplink-body {
-  padding: 16px;
+.opmode-role-footer.is-visible {
+  display: flex;
 }
-.om-uplink-head {
+
+.mn-uplink-card {
+  padding: 16px;
+  background: var(--card-bg);
+}
+
+.mn-uplink-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
-.om-status-dot,
-.opmode-status-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--om-text-muted);
-  flex-shrink: 0;
-  display: inline-block;
+
+.mn-telemetry-line {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  word-break: break-word;
 }
-.om-status-dot.online,
-.opmode-status-dot.online {
-  background: var(--om-accent);
-  box-shadow: 0 0 0 3px var(--om-accent-soft);
+
+.mn-action-strip {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-main);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.om-status-dot.down,
-.om-status-dot.offline,
-.opmode-status-dot.offline {
-  background: var(--om-danger);
-  box-shadow: 0 0 0 3px var(--om-danger-soft);
-}
-.om-uplink-ssid {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--om-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.om-pill {
+
+/* ==================== UNIFIED PILLS, BUTTONS, INPUTS & SEGMENTS ==================== */
+.mn-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: var(--om-radius-pill);
+  border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-}
-.om-pill.good {
-  background: var(--om-accent-soft);
-  color: var(--om-accent);
-}
-.om-pill.fair {
-  background: var(--om-warn-soft);
-  color: var(--om-warn);
-}
-.om-pill.poor {
-  background: var(--om-danger-soft);
-  color: var(--om-danger);
-}
-.om-pill.neutral {
-  background: var(--om-surface-subtle);
-  color: var(--om-text-secondary);
-  border: 1px solid var(--om-border);
-}
-.om-mono {
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.om-telemetry-line {
-  margin-top: 8px;
-  font-size: 12.5px;
-  color: var(--om-text-secondary);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  line-height: 1.45;
-}
-.om-sep {
-  color: var(--om-border-strong);
-}
-.om-uplink-progress {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: var(--om-radius-sm);
-  background: var(--om-surface-subtle);
-  border: 1px solid var(--om-border);
-}
-.om-uplink-progress-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--om-text-secondary);
-  margin-bottom: 6px;
-}
-.om-action-strip {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--om-border);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  line-height: 1.2;
 }
 
-/* Operation-mode.html Buttons */
-.om-btn {
+.mn-pill-mono {
+  font-family: var(--font-mono);
+}
+
+.mn-pill-good {
+  background: var(--mn-accent-soft);
+  color: var(--mn-accent);
+}
+
+.mn-pill-fair {
+  background: var(--mn-warn-soft);
+  color: var(--mn-warn);
+}
+
+.mn-pill-poor {
+  background: var(--mn-danger-soft);
+  color: var(--mn-danger);
+}
+
+.mn-pill-neutral {
+  background: var(--card-inner);
+  color: var(--text-muted);
+  border: 1px solid var(--border-main);
+}
+
+.mn-btn {
   height: 36px;
   padding: 0 14px;
-  border-radius: var(--om-radius-pill);
-  border: 1px solid var(--om-border);
-  background: var(--om-surface-subtle);
-  color: var(--om-text);
+  border-radius: 999px;
+  border: 1px solid var(--border-main);
+  background: var(--card-inner);
+  color: var(--text-main);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -11310,668 +11316,1715 @@ body:has(#loginScreen:not([style*="display: none"]):not([style*="display:none"])
   transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   white-space: nowrap;
 }
-.om-btn:hover:not(:disabled) {
-  background: var(--om-surface-hover);
-  border-color: var(--om-border-strong);
-}
-.om-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.om-btn-primary {
-  background: var(--om-accent);
-  border-color: var(--om-accent);
-  color: #ffffff;
-}
-.om-btn-primary:hover:not(:disabled) {
-  background: var(--om-accent);
-  border-color: var(--om-accent);
-  opacity: 0.92;
-}
-.om-btn-danger {
-  background: var(--om-danger-soft);
-  border-color: var(--om-danger-border);
-  color: var(--om-danger);
-}
-.om-btn-danger:hover:not(:disabled) {
-  background: var(--om-danger);
-  border-color: var(--om-danger);
-  color: #ffffff;
-}
-.om-btn-ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--om-text-secondary);
-}
-.om-btn-ghost:hover:not(:disabled) {
-  background: var(--om-surface-hover);
-  border-color: transparent;
-  color: var(--om-text);
-}
-.om-icon-btn {
-  width: 36px;
-  height: 36px;
-  border: none;
-  border-radius: var(--om-radius-pill);
-  background: transparent;
-  color: var(--om-text);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 0.15s ease;
-}
-.om-icon-btn:hover {
-  background: var(--om-surface-hover);
+
+.mn-btn:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: var(--border-glow);
 }
 
-/* Segmented Control (DHCP / Static) */
-.om-segmented {
+.mn-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.mn-btn-primary {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  color: #ffffff;
+}
+
+.mn-btn-primary:hover:not(:disabled) {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  opacity: 0.92;
+}
+
+.mn-btn-danger {
+  background: var(--mn-danger-soft);
+  border-color: var(--mn-danger-border);
+  color: var(--mn-danger);
+}
+
+.mn-btn-danger:hover:not(:disabled) {
+  background: var(--mn-danger);
+  border-color: var(--mn-danger);
+  color: #ffffff;
+}
+
+.mn-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.mn-btn-ghost:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: transparent;
+  color: var(--text-main);
+}
+
+.mh-btn {
+  border-radius: 999px !important;
+  border: 1px solid var(--border-main) !important;
+  background: var(--card-inner) !important;
+  color: var(--text-main) !important;
+  font-family: var(--font-family) !important;
+  font-weight: 600 !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  box-shadow: none !important;
+}
+
+.mh-btn:hover {
+  background: var(--card-hover) !important;
+  border-color: var(--border-glow) !important;
+  box-shadow: none !important;
+}
+
+.mh-btn.btn-primary {
+  background: var(--mn-accent) !important;
+  border-color: var(--mn-accent) !important;
+  color: #ffffff !important;
+}
+
+.mh-btn.btn-danger {
+  background: var(--mn-danger-soft) !important;
+  border-color: var(--mn-danger-border) !important;
+  color: var(--mn-danger) !important;
+}
+
+.round-action-btn {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
+}
+
+.round-action-btn:hover {
+  background: var(--card-hover) !important;
+  border-color: var(--border-glow) !important;
+  color: var(--mn-accent) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.round-action-btn.btn-danger-action {
+  background: var(--mn-danger-soft) !important;
+  border-color: var(--mn-danger-border) !important;
+  color: var(--mn-danger) !important;
+}
+
+.round-action-btn.btn-danger-action:hover {
+  background: var(--mn-danger) !important;
+  border-color: var(--mn-danger) !important;
+  color: #ffffff !important;
+}
+
+/* Segmented Controls (DHCP/Static, Theme, Diagnostics, Logs, Packages) */
+.mn-segmented {
   display: inline-grid;
   grid-template-columns: 1fr 1fr;
   padding: 3px;
-  background: var(--om-surface-subtle);
-  border: 1px solid var(--om-border);
-  border-radius: var(--om-radius-pill);
-  min-width: 152px;
+  background: var(--card-inner);
+  border: 1px solid var(--border-main);
+  border-radius: 999px;
+  min-width: 148px;
   flex-shrink: 0;
 }
-.om-seg-btn {
+
+.mn-seg-btn {
   height: 30px;
-  padding: 0 12px;
   border: none;
-  border-radius: var(--om-radius-pill);
+  border-radius: 999px;
   background: transparent;
-  color: var(--om-text-secondary);
+  color: var(--text-muted);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
-.om-seg-btn.active {
-  background: var(--om-surface);
-  color: var(--om-text);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+
+.mn-seg-btn.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
-/* Inline Validated Form Fields & DHCP Summary */
-.om-form-fields {
+.theme-tri-toggle,
+.mn-diag-tabs,
+.log-tabs-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 999px !important;
+  padding: 3px !important;
+}
+
+.mn-diag-tabs {
+  margin-bottom: 14px;
+}
+
+.mn-diag-tabs .diag-nav-tab {
+  flex: 1;
+  height: 32px;
+  border: none !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-family: var(--font-family) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  box-shadow: none !important;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mn-diag-tabs .diag-nav-tab.active,
+.tri-btn.active,
+.log-tab-btn.active {
+  background: var(--card-bg) !important;
+  border: none !important;
+  color: var(--text-main) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14) !important;
+}
+
+.tri-btn,
+.log-tab-btn {
+  border-radius: 999px !important;
+  font-family: var(--font-family) !important;
+  font-weight: 600 !important;
+}
+
+.dns-type-pill,
+.dns-preset-pill,
+.wifi-ap-filter-btn {
+  border-radius: 999px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-muted) !important;
+  font-weight: 600 !important;
+}
+
+.dns-type-pill.active,
+.dns-preset-pill.active,
+.wifi-ap-filter-btn.active {
+  background: var(--mn-accent-soft) !important;
+  border-color: var(--mn-accent-border) !important;
+  color: var(--mn-accent) !important;
+}
+
+input[type="range"] {
+  accent-color: var(--mn-accent) !important;
+}
+
+/* Inline Static IP Form & Validation */
+.mn-inline-form {
   padding: 4px 16px 14px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border-main);
 }
-.om-form-fields.hidden,
-.om-dhcp-summary.hidden,
-.om-sheet-footer.hidden {
-  display: none !important;
-}
-.om-field {
+
+.mn-field {
   padding: 10px 0;
-  border-bottom: 1px solid var(--om-border);
+  border-bottom: 1px solid var(--border-sub);
 }
-.om-field:last-child {
+
+.mn-field:last-child {
   border-bottom: none;
   padding-bottom: 2px;
 }
-.om-field-header {
+
+.mn-field-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
 }
-.om-field-label {
+
+.mn-field-label {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--om-text-secondary);
+  color: var(--text-muted);
 }
-.om-field-hint {
+
+.mn-field-hint {
   font-size: 11.5px;
-  color: var(--om-text-muted);
+  color: var(--text-dim);
 }
-.om-input {
+
+.mn-input,
+.mh-input {
   width: 100%;
   height: 40px;
-  padding: 0 12px;
-  border-radius: var(--om-radius-sm);
-  border: 1px solid var(--om-border);
-  background: var(--om-surface-subtle);
-  color: var(--om-text);
+  padding: 0 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--border-main) !important;
+  background: var(--card-inner) !important;
+  color: var(--text-main) !important;
   font-family: var(--font-mono);
   font-size: 13.5px;
   outline: none;
-  box-sizing: border-box;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
-.om-input.sans {
-  font-family: var(--font-sans);
+
+textarea.mh-input {
+  height: auto !important;
+  padding: 10px 12px !important;
 }
-.om-input:focus {
-  border-color: var(--om-accent);
-  background: var(--om-surface);
+
+.mn-input:focus,
+.mh-input:focus {
+  border-color: var(--mn-accent) !important;
+  background: var(--card-bg) !important;
+  box-shadow: none !important;
 }
-.om-input.invalid {
-  border-color: var(--om-danger);
+
+.mn-input.is-invalid {
+  border-color: var(--mn-danger) !important;
 }
-.om-field-error {
+
+.mn-field-err {
   display: none;
   margin-top: 5px;
   font-size: 11.5px;
-  color: var(--om-danger);
+  color: var(--mn-danger);
 }
-.om-field-error.visible {
+
+.mn-field-err.is-visible {
   display: block;
 }
-.om-dhcp-summary {
-  padding: 12px 16px 16px;
+
+/* DHCP Lease Summary Grid */
+.mn-dhcp-grid {
+  padding: 14px 16px 16px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border-main);
 }
-.om-kv-label {
+
+.mn-kv-label {
   font-size: 11.5px;
-  color: var(--om-text-muted);
+  color: var(--text-dim);
 }
-.om-kv-val {
+
+.mn-kv-val {
   margin-top: 2px;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 600;
-  color: var(--om-text);
+  color: var(--text-main);
 }
 
-/* Sticky Save Bar */
-.om-save-bar {
+/* ==================== LOGS, TOPOLOGY TREE & SYSTEM TIME POLISH ==================== */
+.mn-log-console {
+  height: calc(100vh - 210px);
+  min-height: 480px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  margin-top: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  box-shadow: var(--shadow-card);
+}
+
+.system-ntp-section {
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
+  padding: 14px 16px !important;
+  margin-top: 10px;
+  box-shadow: var(--shadow-card);
+}
+
+.topo-tree-card {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 20px !important;
+  box-shadow: var(--shadow-card);
+}
+
+.topo-port-row,
+.topo-nested-branch {
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 14px !important;
+}
+
+/* ==================== STICKY ATOMIC SAVE BAR ==================== */
+.mn-save-bar {
   position: fixed;
   left: 50%;
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-  transform: translate(-50%, 140%);
-  width: min(560px, calc(100% - 28px));
+  bottom: calc(14px + var(--safe-bottom));
+  transform: translate(-50%, 150%);
+  width: min(532px, calc(100% - 28px));
   padding: 10px 12px 10px 16px;
-  background: var(--om-surface);
-  border: 1px solid var(--om-border-strong);
-  border-radius: var(--om-radius-pill);
-  box-shadow: var(--om-shadow-lg);
+  background: var(--card-bg);
+  border: 1px solid var(--border-glow);
+  border-radius: 999px;
+  box-shadow: var(--shadow-dock);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  z-index: 980;
-  opacity: 0;
-  pointer-events: none;
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+  z-index: 960;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.om-save-bar.visible {
+
+.mn-save-bar.is-visible {
   transform: translate(-50%, 0);
-  opacity: 1;
-  pointer-events: auto;
 }
+
+.mn-save-bar-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
 @media (min-width: 900px) {
-  body:has(#dashboardContainer.settings-side-open) .om-save-bar {
+  #dashboardContainer.settings-side-open .mn-save-bar {
     left: auto;
-    right: 16px;
-    width: min(444px, calc(44vw - 32px));
-    transform: translateY(140%);
+    right: 18px;
+    width: min(444px, calc(44vw - 36px));
+    transform: translateY(150%);
   }
-  body:has(#dashboardContainer.settings-side-open) .om-save-bar.visible {
+  #dashboardContainer.settings-side-open .mn-save-bar.is-visible {
     transform: translateY(0);
   }
 }
-.om-save-bar-text {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--om-text);
-}
-.om-save-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+
+/* ==================== TOGGLE SWITCHES ==================== */
+.toggle-slider {
+  background-color: var(--border-glow) !important;
+  border: none !important;
 }
 
-/* Bottom Sheet / Centered Overlay (.om-overlay / .om-sheet) */
-.om-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.54);
-  z-index: 2500;
-  display: none;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 12px;
-  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+input:checked + .toggle-slider {
+  background-color: var(--mn-accent) !important;
+  box-shadow: none !important;
 }
-.om-overlay.open {
-  display: flex;
+
+/* ==================== ALL 17 MODALS, BANNERS & TOASTS ==================== */
+.android-modal-card,
+.logout-modal-card,
+#topoNodeDetailCard {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 22px !important;
+  box-shadow: var(--shadow-dock) !important;
 }
-@media (min-width: 600px) {
-  .om-overlay {
-    align-items: center;
+
+.logout-modal-btn {
+  border-radius: 999px !important;
+  height: 40px;
+  font-weight: 600 !important;
+}
+
+.logout-modal-btn.cancel {
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-main) !important;
+}
+
+.settings-reboot-banner,
+.settings-staged-docked-bar {
+  border-radius: 20px !important;
+}
+
+.settings-staged-docked-bar {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-glow) !important;
+  box-shadow: var(--shadow-dock) !important;
+}
+
+.settings-staged-apply-btn {
+  background: var(--mn-accent) !important;
+  border-color: var(--mn-accent) !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+
+.settings-staged-discard-btn,
+.settings-reboot-now-btn {
+  border-radius: 999px !important;
+}
+
+.global-app-toast {
+  background: var(--text-main) !important;
+  color: var(--card-bg) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  font-family: var(--font-family) !important;
+  font-weight: 600 !important;
+  box-shadow: var(--shadow-dock) !important;
+}
+
+/* ==================== TOPOLOGY HUD & SEARCH CAPSULES ==================== */
+.topo-toolbar,
+.topo-telemetry-dock,
+.dhcp-search-bar {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 999px !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+.topo-tool-btn {
+  border-radius: 999px !important;
+}
+
+/* Desktop Split-Screen Settings Panel */
+@media (min-width: 900px) {
+  #dashboardContainer.settings-side-open #tabSettings {
+    background: var(--bg) !important;
+    border-left: 1px solid var(--border-main) !important;
   }
 }
-.om-sheet {
-  width: 100%;
-  max-width: 520px;
-  max-height: 84dvh;
-  background: var(--om-surface);
-  border: 1px solid var(--om-border);
-  border-radius: 22px;
-  box-shadow: var(--om-shadow-lg);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  color: var(--om-text);
+
+
+/* ==============================================================================
+   MAXNET v4 PREMIUM TOPOLOGY, POPUPS, TOGGLE SWITCH & GPU ANIMATIONS
+   ============================================================================== */
+
+/* 1. PREMIUM APPLE / MATERIAL-3 TOGGLE SWITCH */
+.toggle-switch,
+.switch-toggle {
+  position: relative !important;
+  display: inline-block !important;
+  width: 50px !important;
+  height: 28px !important;
+  flex-shrink: 0 !important;
+  vertical-align: middle;
 }
-.om-sheet-head {
-  padding: 16px 16px 12px;
-  border-bottom: 1px solid var(--om-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+
+.toggle-switch input,
+.switch-toggle input {
+  opacity: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  position: absolute !important;
 }
-.om-sheet-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--om-text);
+
+.toggle-slider {
+  position: absolute !important;
+  inset: 0 !important;
+  cursor: pointer !important;
+  border-radius: 999px !important;
+  background: #272c36 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55) !important;
+  transition: background 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+              border-color 0.24s ease,
+              box-shadow 0.24s ease !important;
 }
-.om-sheet-body {
-  padding: 14px 16px 16px;
-  overflow-y: auto;
+
+[data-theme="light"] .toggle-slider {
+  background: #d5d9e2 !important;
+  border: 1px solid rgba(17, 20, 24, 0.08) !important;
+  box-shadow: inset 0 1px 3px rgba(17, 20, 24, 0.18) !important;
 }
-.om-sheet-footer {
-  padding: 12px 16px;
-  border-top: 1px solid var(--om-border);
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-  background: var(--om-surface-subtle);
+
+.toggle-slider:before {
+  content: "" !important;
+  position: absolute !important;
+  top: 2px !important;
+  left: 2px !important;
+  bottom: auto !important;
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 999px !important;
+  background: linear-gradient(180deg, #ffffff 0%, #f4f6f9 100%) !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 0.5px 1.5px rgba(0, 0, 0, 0.18) !important;
+  transform: translateX(0) !important;
+  transition: transform 0.28s cubic-bezier(0.34, 1.45, 0.64, 1),
+              width 0.16s ease,
+              box-shadow 0.2s ease !important;
+  will-change: transform, width;
 }
-.om-scan-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--om-border);
-  border-radius: var(--om-radius-md);
-  overflow: hidden;
-  margin-top: 12px;
+
+.toggle-switch input:checked + .toggle-slider,
+.switch-toggle input:checked + .toggle-slider {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+  border-color: rgba(16, 185, 129, 0.45) !important;
+  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
 }
-.om-scan-item {
-  width: 100%;
-  padding: 12px 14px;
-  border: none;
-  border-bottom: 1px solid var(--om-border);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
-  transition: background 0.15s ease;
+
+.toggle-switch input:checked + .toggle-slider:before,
+.switch-toggle input:checked + .toggle-slider:before {
+  transform: translateX(22px) !important;
 }
-.om-scan-item:last-child {
-  border-bottom: none;
+
+/* Tactile press stretch */
+.toggle-switch:active input:not(:disabled) + .toggle-slider:before,
+.switch-toggle:active input:not(:disabled) + .toggle-slider:before {
+  width: 26px !important;
 }
-.om-scan-item:hover {
-  background: var(--om-surface-hover);
+
+.toggle-switch:active input:checked:not(:disabled) + .toggle-slider:before,
+.switch-toggle:active input:checked:not(:disabled) + .toggle-slider:before {
+  transform: translateX(18px) !important;
 }
-.om-password-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
+
+.toggle-switch input:focus-visible + .toggle-slider,
+.switch-toggle input:focus-visible + .toggle-slider {
+  box-shadow: 0 0 0 3px var(--mn-accent-soft) !important;
 }
-.om-password-wrap .om-input {
-  padding-right: 42px;
+
+.toggle-switch input:disabled + .toggle-slider,
+.switch-toggle input:disabled + .toggle-slider {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
 }
-.om-toggle-pass {
+
+/* 2. TOPOLOGY TOOLBAR, NOTIFICATION BADGE, ZOOM PILL & TELEMETRY DOCK */
+.topo-toolbar {
+  padding: 5px 7px !important;
+  gap: 4px !important;
+  background: rgba(14, 16, 20, 0.84) !important;
+  backdrop-filter: blur(18px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(160%) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 999px !important;
+  box-shadow: var(--shadow-card) !important;
+}
+
+[data-theme="light"] .topo-toolbar,
+[data-theme="light"] .topo-telemetry-dock,
+[data-theme="light"] .topo-zoom-pill {
+  background: rgba(255, 255, 255, 0.88) !important;
+}
+
+.topo-tool-btn {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 999px !important;
+  color: var(--text-muted) !important;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.12s ease !important;
+}
+
+.topo-tool-btn:hover {
+  background: var(--card-hover) !important;
+  color: var(--text-main) !important;
+}
+
+.topo-tool-btn:active {
+  transform: scale(0.92);
+}
+
+.topo-badge-count {
   position: absolute;
-  right: 4px;
-  width: 34px;
-  height: 34px;
+  top: 1px;
+  right: 1px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--mn-danger);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  border: 1.5px solid var(--card-bg);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.topo-zoom-pill {
+  position: fixed;
+  right: 14px;
+  bottom: calc(62px + var(--safe-bottom));
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(14, 16, 20, 0.84);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid var(--border-main);
+  box-shadow: var(--shadow-card);
+  transition: right 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (min-width: 900px) {
+  #dashboardContainer.settings-side-open .topo-zoom-pill {
+    right: calc(min(480px, 44vw) + 14px);
+  }
+}
+
+.topo-zoom-btn {
+  width: 30px;
+  height: 30px;
   border: none;
+  border-radius: 999px;
   background: transparent;
-  color: var(--om-text-secondary);
-  border-radius: 50%;
+  color: var(--text-main);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background 0.14s ease, transform 0.1s ease;
 }
-.om-checkbox-row {
-  margin-top: 12px;
+
+.topo-zoom-btn:hover {
+  background: var(--card-hover);
+}
+
+.topo-zoom-btn:active {
+  transform: scale(0.9);
+}
+
+.topo-zoom-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+  stroke-linecap: round;
+}
+
+.topo-zoom-val {
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.topo-zoom-val:hover {
+  background: var(--card-hover);
+  color: var(--text-main);
+}
+
+.topo-telemetry-dock {
+  background: rgba(14, 16, 20, 0.86) !important;
+  backdrop-filter: blur(18px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(160%) !important;
+  padding: 7px 16px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--border-main) !important;
+  box-shadow: var(--shadow-dock) !important;
+}
+
+/* Topology SVG Node Hover & Selection */
+#usbBwSvg .topo-root-chassis,
+#usbBwSvg .topo-ap-node,
+#usbBwSvg .topo-client-node,
+#usbBwSvg .topo-lan-device-node,
+#usbBwSvg .topo-wan-chip {
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+
+#usbBwSvg .topo-selected-box > rect:first-of-type {
+  stroke: var(--mn-accent) !important;
+  stroke-width: 2 !important;
+}
+
+/* 3. PREMIUM POPUPS & BOTTOM SHEETS (ALL MODALS) */
+.android-modal-overlay,
+.logout-modal-backdrop {
+  background: rgba(0, 0, 0, 0.58) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+[data-theme="light"] .android-modal-overlay,
+[data-theme="light"] .logout-modal-backdrop {
+  background: rgba(15, 23, 42, 0.36) !important;
+}
+
+.android-modal-card,
+.logout-modal-card {
+  border-radius: 24px !important;
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  box-shadow: var(--shadow-dock) !important;
+  transform: translateY(12px) scale(0.96);
+  opacity: 0;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.2s ease !important;
+}
+
+.android-modal-overlay.active .android-modal-card,
+.logout-modal-backdrop .logout-modal-card {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+/* Settings Edit Modal - Clear Title, Visible Description, Capsule Footer */
+#settingEditModalCard {
+  width: min(440px, calc(100vw - 28px)) !important;
+  border-radius: 24px !important;
+}
+
+#settingEditModalCard .setting-edit-modal-header {
+  padding: 18px 20px 14px !important;
+  border-bottom: 1px solid var(--border-main) !important;
+}
+
+#settingEditModalCard .setting-edit-modal-topline {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+}
+
+#settingEditModalCard #settingModalTitle {
+  display: block;
+  font-size: 16.5px !important;
+  font-weight: 700 !important;
+  color: var(--text-main) !important;
+  letter-spacing: -0.015em;
+}
+
+#settingEditModalCard #settingModalDesc {
+  display: block !important;
+  margin-top: 3px;
+  font-size: 12.5px !important;
+  color: var(--text-muted) !important;
+  line-height: 1.4;
+}
+
+#settingEditModalCard #settingModalDesc:empty {
+  display: none !important;
+}
+
+#settingEditModalCard .android-modal-body {
+  padding: 16px 20px 18px !important;
+  gap: 12px !important;
+}
+
+#settingEditModalCard .mn-setting-modal-footer {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+  padding: 12px 18px !important;
+  background: var(--card-inner) !important;
+  border-top: 1px solid var(--border-main) !important;
+}
+
+#settingEditModalCard #btnModalSave {
+  width: auto !important;
+  height: 38px !important;
+  padding: 0 18px !important;
+  border-radius: 999px !important;
+  background: var(--mn-accent) !important;
+  border: 1px solid var(--mn-accent) !important;
+  color: #ffffff !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+#settingEditModalCard #btnModalSave span {
+  display: inline !important;
+}
+
+#settingEditModalCard .setting-edit-modal-close {
+  width: 34px !important;
+  height: 34px !important;
+  min-width: 34px !important;
+  flex: 0 0 34px !important;
+  border-radius: 999px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-muted) !important;
+}
+
+#settingEditModalCard .setting-edit-modal-close:hover {
+  background: var(--card-hover) !important;
+  color: var(--text-main) !important;
+}
+
+@media (max-width: 640px) {
+  #settingEditModalCard .setting-edit-modal-header {
+    padding: 16px 16px 12px !important;
+  }
+  #settingEditModalCard .android-modal-body {
+    padding: 14px 16px 16px !important;
+  }
+}
+
+/* Topology Node Detail Sheet (Desktop Elevated Card + Mobile Bottom Sheet) */
+#topoNodeDetailCard.mn-topo-detail-sheet {
+  width: min(420px, calc(100vw - 24px)) !important;
+  max-width: 420px !important;
+  border-radius: 24px !important;
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  box-shadow: var(--shadow-dock) !important;
+  transform: translateY(16px) scale(0.97);
+  opacity: 0;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease !important;
+}
+
+#topoNodeDetailOverlay.active #topoNodeDetailCard.mn-topo-detail-sheet {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+.mn-sheet-handle {
+  display: none;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-glow);
+  margin: 10px auto 2px;
+}
+
+@media (max-width: 640px) {
+  #topoNodeDetailOverlay.android-modal-overlay {
+    align-items: flex-end !important;
+    padding: 0 !important;
+  }
+  #topoNodeDetailCard.mn-topo-detail-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-radius: 24px 24px 0 0 !important;
+    border-bottom: none !important;
+    padding-bottom: var(--safe-bottom) !important;
+    transform: translateY(100%);
+  }
+  #topoNodeDetailOverlay.active #topoNodeDetailCard.mn-topo-detail-sheet {
+    transform: translateY(0);
+  }
+  .mn-sheet-handle {
+    display: block;
+  }
+}
+
+#topoNodeDetailCard .mn-topo-detail-header {
+  padding: 14px 18px !important;
+  border-bottom: 1px solid var(--border-main) !important;
+}
+
+.mn-topo-detail-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.mn-topo-detail-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+#topoNodeDetailIconBox {
+  width: 40px !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  border-radius: 12px !important;
+  background: var(--mn-accent-soft) !important;
+  border: 1px solid var(--mn-accent-border) !important;
+  color: var(--mn-accent) !important;
+}
+
+#topoNodeDetailIconBox svg {
+  width: 19px !important;
+  height: 19px !important;
+}
+
+#topoNodeDetailTitle {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  color: var(--text-main) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#topoNodeDetailSub {
+  font-size: 12px !important;
+  font-family: var(--font-mono) !important;
+  color: var(--text-muted) !important;
+  margin-top: 1px;
+}
+
+.mn-topo-detail-head-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
-  color: var(--om-text-secondary);
-  cursor: pointer;
-}
-.om-spin {
-  animation: omSpin 0.8s linear infinite;
-}
-@keyframes omSpin {
-  to { transform: rotate(360deg); }
+  flex-shrink: 0;
 }
 
-/* ============================================================================
-   UNIVERSAL SETTINGS PANEL UNIFICATION (ALL 25+ DETAIL PANELS + MODALS)
-   ============================================================================ */
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface {
-  background: var(--om-surface);
-  border: 1px solid var(--om-border);
-  border-radius: var(--om-radius-lg);
-  overflow: hidden;
-  margin-bottom: 12px;
-}
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item {
-  min-height: 54px;
-  padding: 14px 16px !important;
-  margin: 0 !important;
-  border: none !important;
-  border-bottom: 1px solid var(--om-border) !important;
-  border-radius: 0 !important;
-  background: transparent !important;
+#topoNodeDetailCard .android-modal-close-round {
+  width: 34px !important;
+  height: 34px !important;
+  min-width: 34px !important;
+  max-width: 34px !important;
+  min-height: 34px !important;
+  max-height: 34px !important;
+  flex: 0 0 34px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-muted) !important;
   box-shadow: none !important;
-  gap: 12px;
 }
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface > .setting-row-item:last-child {
+
+#topoNodeDetailCard .android-modal-body {
+  padding: 14px 16px !important;
+  max-height: 62dvh !important;
+}
+
+#topoNodeDetailCard .topo-info-list {
+  margin-bottom: 0 !important;
+  box-shadow: none !important;
+}
+
+#topoNodeDetailCard .topo-info-row {
+  padding: 11px 14px !important;
+  border-bottom: 1px solid var(--border-main) !important;
+}
+
+#topoNodeDetailCard .topo-info-row:last-child {
   border-bottom: none !important;
 }
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item.setting-clickable-row:hover,
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .setting-row-item:hover {
-  background: var(--om-surface-hover) !important;
-}
-.settings-detail-panel .setting-label-bold,
-.settings-detail-panel .setting-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--om-text);
-  letter-spacing: -0.01em;
-}
-.settings-detail-panel .setting-label-sub,
-.settings-detail-panel .setting-desc {
-  margin-top: 2px;
-  font-size: 12.5px;
-  color: var(--om-text-secondary);
-  line-height: 1.4;
-}
-.settings-detail-panel .setting-arrow-col {
-  color: var(--om-text-muted);
-  min-width: auto;
-}
-.settings-detail-panel .setting-arrow-col svg {
-  width: 18px;
-  height: 18px;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  opacity: 1;
-}
-.settings-detail-panel .setting-clickable-row:hover .setting-arrow-col {
-  color: var(--om-accent);
-}
-.settings-detail-panel .setting-clickable-row:hover .setting-arrow-col svg {
-  transform: none;
-  stroke: var(--om-accent);
+
+#topoNodeDetailCard .topo-info-label {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-muted) !important;
+  gap: 8px !important;
 }
 
-/* Toggle Switch Aligned to Operation-mode.html Accent Palette */
-.settings-detail-panel .toggle-switch,
-#settingEditModalOverlay .toggle-switch,
-#opModeSheetOverlay .toggle-switch {
-  width: 44px;
+.topo-info-icon-wrap {
+  width: 24px;
   height: 24px;
-}
-.settings-detail-panel .toggle-slider,
-#settingEditModalOverlay .toggle-slider,
-#opModeSheetOverlay .toggle-slider {
-  background-color: var(--om-border-strong) !important;
-  border: 1px solid var(--om-border-strong) !important;
-  box-shadow: none !important;
-}
-.settings-detail-panel input:checked + .toggle-slider,
-#settingEditModalOverlay input:checked + .toggle-slider,
-#opModeSheetOverlay input:checked + .toggle-slider {
-  background-color: var(--om-accent) !important;
-  border-color: var(--om-accent) !important;
-  box-shadow: none !important;
+  border-radius: 7px;
+  background: var(--card-inner);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
-/* Soft Pills (Never Black #09090b Capsules) */
-.settings-detail-panel .setting-pill,
-#tabSettings .setting-pill,
-#tabSettings .card-badge,
-.android-modal-card .card-badge,
-.settings-detail-panel .setting-status-badge {
-  border-radius: var(--om-radius-pill) !important;
-  padding: 4px 10px !important;
-  font-size: 11.5px !important;
-  font-weight: 600 !important;
-  font-family: inherit !important;
-  letter-spacing: 0 !important;
-  background: var(--om-surface-subtle) !important;
-  color: var(--om-text-secondary) !important;
-  border: 1px solid var(--om-border) !important;
-  box-shadow: none !important;
-  text-transform: none !important;
-}
-.settings-detail-panel .setting-pill.pill-green,
-#tabSettings .card-badge.emerald,
-.settings-detail-panel .setting-status-badge.badge-active {
-  background: var(--om-accent-soft) !important;
-  color: var(--om-accent) !important;
-  border-color: var(--om-accent-border) !important;
-}
-.settings-detail-panel .setting-pill.pill-cyan,
-#tabSettings .card-badge.sky,
-.android-modal-card .card-badge.sky {
-  background: rgba(14, 165, 233, 0.12) !important;
-  color: #0284c7 !important;
-  border-color: rgba(14, 165, 233, 0.28) !important;
-}
-[data-theme="dark"] .settings-detail-panel .setting-pill.pill-cyan,
-[data-theme="dark"] #tabSettings .card-badge.sky,
-[data-theme="dark"] .android-modal-card .card-badge.sky,
-:root .settings-detail-panel .setting-pill.pill-cyan,
-:root #tabSettings .card-badge.sky,
-:root .android-modal-card .card-badge.sky {
-  color: #38bdf8 !important;
-}
-.settings-detail-panel .opmode-status-pill {
-  border-radius: var(--om-radius-pill) !important;
-  padding: 4px 10px !important;
-  font-size: 11.5px !important;
-  font-weight: 600 !important;
-  border: none !important;
-  background: var(--om-accent-soft) !important;
-  color: var(--om-accent) !important;
-}
-.settings-detail-panel .opmode-status-pill.amber {
-  background: var(--om-warn-soft) !important;
-  color: var(--om-warn) !important;
+.topo-info-icon-wrap svg {
+  width: 13px !important;
+  height: 13px !important;
+  stroke: currentColor !important;
 }
 
-/* Buttons & Inputs inside Settings Detail & Modals */
-.settings-detail-panel .mh-input,
-#settingEditModalOverlay .mh-input,
-#repeaterConnectModalOverlay .mh-input {
-  background: var(--om-surface-subtle) !important;
-  border: 1px solid var(--om-border) !important;
-  border-radius: var(--om-radius-sm) !important;
-  color: var(--om-text) !important;
-}
-.settings-detail-panel .mh-input:focus,
-#settingEditModalOverlay .mh-input:focus,
-#repeaterConnectModalOverlay .mh-input:focus {
-  border-color: var(--om-accent) !important;
-  background: var(--om-surface) !important;
-}
-.settings-detail-panel .mh-btn,
-#settingEditModalOverlay .mh-btn,
-#repeaterConnectModalOverlay .mh-btn,
-#customConfirmOverlay .mh-btn {
-  border-radius: var(--om-radius-pill) !important;
+#topoNodeDetailCard .topo-info-val {
+  font-size: 12.5px !important;
   font-weight: 600 !important;
+  color: var(--text-main) !important;
+  gap: 6px !important;
 }
-.settings-detail-panel .round-action-btn,
-#tabSettings .settings-page-action {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  border-radius: var(--om-radius-pill) !important;
-  border: 1px solid var(--om-border) !important;
-  background: var(--om-surface-subtle) !important;
-  color: var(--om-text) !important;
-  box-shadow: none !important;
+
+.topo-copy-btn {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  border-radius: 8px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-muted) !important;
 }
-.settings-detail-panel .round-action-btn:hover,
-#tabSettings .settings-page-action:hover {
-  background: var(--om-surface-hover) !important;
-  border-color: var(--om-border-strong) !important;
+
+.topo-copy-btn.is-copied {
+  background: var(--mn-accent-soft) !important;
+  border-color: var(--mn-accent-border) !important;
+  color: var(--mn-accent) !important;
 }
-.settings-detail-panel .round-action-btn.btn-danger-action {
-  background: var(--om-danger-soft) !important;
-  border-color: var(--om-danger-border) !important;
-  color: var(--om-danger) !important;
-}
-.settings-detail-panel .round-action-btn.btn-danger-action:hover {
-  background: var(--om-danger) !important;
-  color: #ffffff !important;
-}
-.settings-detail-panel .round-actions-row {
-  background: var(--om-surface);
-  border: 1px solid var(--om-border);
-  border-radius: var(--om-radius-lg);
-  padding: 10px 14px;
-  margin-bottom: 12px;
+
+.mn-topo-detail-footer {
+  padding: 12px 16px !important;
+  background: var(--card-inner) !important;
+  border-top: 1px solid var(--border-main) !important;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-/* Modals Unified to Operation-mode.html .overlay / .sheet Style */
-#settingEditModalOverlay,
-#repeaterConnectModalOverlay,
-#customConfirmOverlay,
-#logoutConfirmOverlay {
-  background: rgba(0, 0, 0, 0.54) !important;
-}
-#settingEditModalCard,
-#repeaterConnectModalOverlay .android-modal-card,
-#customConfirmOverlay .android-modal-card,
-#logoutConfirmOverlay .logout-modal-card {
-  background: var(--om-surface) !important;
-  border: 1px solid var(--om-border) !important;
-  border-radius: 22px !important;
-  box-shadow: var(--om-shadow-lg) !important;
-  color: var(--om-text) !important;
-}
-#settingEditModalCard .android-modal-header,
-#repeaterConnectModalOverlay .android-modal-header,
-#customConfirmOverlay .android-modal-header {
-  border-bottom: 1px solid var(--om-border) !important;
-  padding: 14px 16px !important;
-}
-#settingEditModalCard .android-modal-title,
-#repeaterConnectModalOverlay .android-modal-title,
-#customConfirmOverlay .android-modal-title {
-  color: var(--om-text) !important;
-  font-size: 16px !important;
-  font-weight: 700 !important;
-}
-#settingEditModalCard .android-modal-desc,
-#repeaterConnectModalOverlay .android-modal-desc,
-#customConfirmOverlay .android-modal-desc {
-  color: var(--om-text-secondary) !important;
-  font-size: 12.5px !important;
-}
-#settingEditModalCard .setting-edit-modal-save {
-  border-radius: var(--om-radius-pill) !important;
-  background: var(--om-accent) !important;
-  border-color: var(--om-accent) !important;
-  color: #ffffff !important;
-}
-#settingEditModalCard .setting-edit-modal-close {
-  border-radius: 50% !important;
-  background: var(--om-surface-subtle) !important;
-  border: 1px solid var(--om-border) !important;
-  color: var(--om-text) !important;
-}
-.opmode-radio-group {
-  border-radius: var(--om-radius-md) !important;
-  border: 1px solid var(--om-border) !important;
-  background: var(--om-surface) !important;
-}
-.opmode-radio-row {
-  border-bottom: 1px solid var(--om-border) !important;
-}
-.opmode-radio-row:last-child {
-  border-bottom: none !important;
-}
-.opmode-radio-row:hover {
-  background: var(--om-surface-hover) !important;
-}
-.opmode-radio-row.active {
-  background: var(--om-accent-soft) !important;
-}
-.opmode-radio-indicator {
-  border-color: var(--om-border-strong) !important;
-}
-.opmode-radio-row.active .opmode-radio-indicator {
-  border-color: var(--om-accent) !important;
-  background: transparent !important;
-  box-shadow: none !important;
-}
-.opmode-radio-dot {
-  background: var(--om-accent) !important;
-}
-.wifi5-diag-popup-row {
-  border-bottom-color: var(--om-border) !important;
-}
-.wifi5-diag-popup-k {
-  color: var(--om-text-secondary) !important;
-}
-.wifi5-diag-popup-v {
-  color: var(--om-text) !important;
-}
-.he160-inline-notice {
-  margin: 0 !important;
-  padding: 12px 16px !important;
-  border: none !important;
-  border-bottom: 1px solid var(--om-border) !important;
-  border-radius: 0 !important;
-  background: var(--om-warn-soft) !important;
-  color: var(--om-text) !important;
-  font-size: 12.5px !important;
-}
-.he160-inline-notice.is-info {
-  background: rgba(14, 165, 233, 0.08) !important;
-}
-.he160-inline-notice.is-ok {
-  background: var(--om-accent-soft) !important;
-}
-.he160-quick-btn {
-  border-radius: var(--om-radius-pill) !important;
-  padding: 5px 12px !important;
-}
-.om-surface > .he160-inline-notice:last-child {
-  border-bottom: none !important;
+/* 4. GPU-ACCELERATED TACTILE MICRO-ANIMATIONS */
+.mn-btn:active:not(:disabled),
+.mh-btn:active:not(:disabled),
+.mn-seg-btn:active,
+.setting-clickable-row:active,
+#settingsGrid .settings-nav-card:active {
+  transform: scale(0.985) !important;
 }
 
-@media (max-width: 600px) {
-  .om-row-sub {
-    white-space: normal;
-  }
-  .om-lan-head-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .om-segmented {
-    width: 100%;
+@media (prefers-reduced-motion: reduce) {
+  .toggle-slider,
+  .toggle-slider:before,
+  .android-modal-overlay,
+  .android-modal-card,
+  #topoNodeDetailCard.mn-topo-detail-sheet,
+  .mn-save-bar {
+    transition: none !important;
+    animation: none !important;
   }
 }
-#settingsHomeView .settings-nav-card.om-last-visible {
-  border-bottom: none !important;
+
+
+/* ==============================================================================
+   MAXNET v5 DEEP AUDIT FIXES (CONTRAST, STICKY MASK, SELECTS, TOGGLES, SEGMENTS)
+   ============================================================================== */
+
+/* 1. Native Control Theme Sync (Fixes Dark <select> Dropdowns in Light Mode) */
+:root,
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  color-scheme: dark;
 }
-.settings-detail-panel:not(#acc-terminal-cli):not(#acc-logs):not(#acc-diagnostics):not(#acc-diag-output) .om-surface > div:last-child > .setting-row-item:last-child {
-  border-bottom: none !important;
+
+html[data-theme="light"],
+body[data-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eceff3;
+  --body-bg-solid: #eceff3;
+  --card: #ffffff;
+  --card-bg: #ffffff;
+  --card-inner: #f4f6f9;
+  --card-hover: #f0f3f7;
+  --border-main: #dce1e9;
+  --border-sub: #e8ecf2;
+  --border-glow: #c5cdd9;
+  --logo-cutout: #eceff3;
+  --shadow-card: 0 2px 10px rgba(17, 20, 24, 0.055);
+}
+
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  background-color: #eceff3 !important;
+  background: #eceff3 !important;
+}
+
+/* 2. Sticky Header Top-Gap Content Mask (Zero Text Peeking Above Capsule Bar) */
+.settings-search-wrap {
+  top: 0 !important;
+  padding-top: calc(10px + var(--safe-top)) !important;
+  margin-top: calc(-10px - var(--safe-top)) !important;
+  background: var(--bg) !important;
+  padding-bottom: 10px !important;
+  margin-bottom: 6px !important;
+}
+
+.settings-subnav-bar {
+  top: 0 !important;
+  position: sticky !important;
+  margin-top: 0 !important;
+  margin-bottom: 16px !important;
+}
+
+.settings-subnav-bar::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  right: -16px;
+  top: calc(-20px - var(--safe-top));
+  height: calc(34px + var(--safe-top));
+  background: var(--bg);
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* Extra bottom breathing room so Log Out card never touches mobile gesture bar */
+#tabSettings {
+  padding-bottom: calc(116px + var(--safe-bottom)) !important;
+}
+
+/* 3. Atomic Save Bar: Strictly Hidden Unless .is-visible (Fixes Main Router Phantom Bar) */
+.mn-save-bar {
+  display: none !important;
+  pointer-events: none;
+}
+
+.mn-save-bar.is-visible {
+  display: flex !important;
+  pointer-events: auto;
+  transform: translate(-50%, 0) !important;
+  animation: mnSaveBarIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (min-width: 900px) {
+  #dashboardContainer.settings-side-open .mn-save-bar.is-visible {
+    transform: translateY(0) !important;
+  }
+}
+
+@keyframes mnSaveBarIn {
+  from { opacity: 0; transform: translate(-50%, 24px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* 4. Dark Mode OFF Toggle Switch Fix (Eliminates Harsh White Outline) */
+html[data-theme="dark"] .toggle-switch .toggle-slider,
+html[data-theme="dark"] .switch-toggle .toggle-slider,
+html:not([data-theme="light"]) .toggle-switch .toggle-slider,
+html:not([data-theme="light"]) .switch-toggle .toggle-slider {
+  background: #272d38 !important;
+  border: 1px solid #363e4d !important;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5) !important;
+}
+
+html[data-theme="dark"] .toggle-switch input:not(:checked) + .toggle-slider:before,
+html[data-theme="dark"] .switch-toggle input:not(:checked) + .toggle-slider:before,
+html:not([data-theme="light"]) .toggle-switch input:not(:checked) + .toggle-slider:before,
+html:not([data-theme="light"]) .switch-toggle input:not(:checked) + .toggle-slider:before {
+  background: linear-gradient(180deg, #dde3ec 0%, #c6cedb 100%) !important;
+}
+
+html[data-theme="dark"] .toggle-switch input:checked + .toggle-slider,
+html[data-theme="dark"] .switch-toggle input:checked + .toggle-slider,
+html:not([data-theme="light"]) .toggle-switch input:checked + .toggle-slider,
+html:not([data-theme="light"]) .switch-toggle input:checked + .toggle-slider {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+  border-color: rgba(16, 185, 129, 0.55) !important;
+  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.35) !important;
+}
+
+/* 5. Native <select> Opaque Styling & Text-Ellipsis Truncation Fix */
+select,
+select.mh-input,
+.settings-card select,
+.android-modal-body select {
+  padding-right: 36px !important;
+  text-overflow: ellipsis !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  background-color: var(--card-inner) !important;
+  color: var(--text-main) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 12px !important;
+}
+
+select option {
+  background-color: var(--card-bg) !important;
+  color: var(--text-main) !important;
+}
+
+[data-theme="light"] select,
+[data-theme="light"] select.mh-input,
+[data-theme="light"] select option {
+  background-color: #ffffff !important;
+  color: #111418 !important;
+}
+
+/* Custom Radio List inside Modals (LED Profile, etc.) */
+.mn-radio-list {
+  background: var(--card-inner);
+  border: 1px solid var(--border-main);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 6. Segmented Controls High-Specificity Fix (Diagnostics, Packages, Web UI) */
+#acc-diagnostics .mn-diag-tabs,
+#acc-diagnostics .mn-segmented,
+#acc-packages .log-tabs-group,
+#acc-webui .theme-tri-toggle {
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 999px !important;
+  padding: 3px !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+}
+
+[data-theme="light"] #acc-diagnostics .mn-diag-tabs,
+[data-theme="light"] #acc-diagnostics .mn-segmented,
+[data-theme="light"] #acc-packages .log-tabs-group,
+[data-theme="light"] #acc-webui .theme-tri-toggle {
+  background: #e4e8ef !important;
+  border-color: #d3d9e3 !important;
+}
+
+#acc-diagnostics .mn-diag-tabs .diag-nav-tab.active,
+#acc-diagnostics .mn-segmented .mn-seg-btn.active,
+#acc-packages .log-tabs-group .log-tab-btn.active,
+#acc-webui .theme-tri-toggle .tri-btn.active {
+  background: var(--card-bg) !important;
+  color: var(--text-main) !important;
+  border: 1px solid var(--border-main) !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14) !important;
+  font-weight: 700 !important;
+}
+
+[data-theme="light"] #acc-diagnostics .mn-diag-tabs .diag-nav-tab.active,
+[data-theme="light"] #acc-diagnostics .mn-segmented .mn-seg-btn.active,
+[data-theme="light"] #acc-packages .log-tabs-group .log-tab-btn.active,
+[data-theme="light"] #acc-webui .theme-tri-toggle .tri-btn.active {
+  background: #ffffff !important;
+  color: #111418 !important;
+  border-color: rgba(17, 20, 24, 0.08) !important;
+  box-shadow: 0 2px 6px rgba(17, 20, 24, 0.1) !important;
+}
+
+#acc-webui .theme-tri-toggle .tri-btn:not(.active),
+#acc-packages .log-tabs-group .log-tab-btn:not(.active),
+#acc-diagnostics .mn-diag-tabs .diag-nav-tab:not(.active),
+#acc-diagnostics .mn-segmented .mn-seg-btn:not(.active) {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--text-muted) !important;
+  box-shadow: none !important;
+}
+
+/* Pill Search Input for Packages */
+.mn-pill-input {
+  border-radius: 999px !important;
+  padding: 0 16px !important;
+  background: var(--card-bg) !important;
+}
+
+/* 7. Modal Opaque Isolation + Bottom Sheet Contrast + Secondary Button Polish */
+.android-modal-card,
+.logout-modal-card,
+#settingEditModalCard,
+#topoNodeDetailCard.mn-topo-detail-sheet {
+  isolation: isolate;
+  background-color: var(--card-bg) !important;
+  opacity: 1;
+}
+
+#settingEditModalOverlay:not(.active) #settingEditModalCard {
+  opacity: 0;
+}
+
+#settingEditModalOverlay.active #settingEditModalCard {
+  opacity: 1 !important;
+  background: var(--card-bg) !important;
+}
+
+/* Better depth in Topology Bottom Sheet: outer sheet uses --bg, inner info list uses --card-bg */
+[data-theme="light"] #topoNodeDetailCard.mn-topo-detail-sheet {
+  background: #eceff3 !important;
+}
+
+[data-theme="light"] #topoNodeDetailCard .mn-topo-detail-header,
+[data-theme="light"] #topoNodeDetailCard .mn-topo-detail-footer {
+  background: #ffffff !important;
+}
+
+#topoNodeDetailCard .mn-topo-detail-footer .mn-btn:not(.mn-btn-primary) {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-glow) !important;
+  color: var(--text-main) !important;
+}
+
+/* Diagnostics Ports Modal Textarea Breathing Room */
+#settingModalBody textarea.mh-input {
+  min-height: 150px !important;
+  padding: 12px 14px !important;
+  line-height: 1.55 !important;
+}
+
+/* 8. LED Status Pills & Dot Indicator */
+.mn-pill-info {
+  background: rgba(56, 189, 248, 0.14);
+  color: #0284c7;
+}
+
+[data-theme="dark"] .mn-pill-info,
+html:not([data-theme="light"]) .mn-pill-info {
+  color: #38bdf8;
+}
+
+.mn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* 9. PPPoE Password Reveal Icon Cleanup (Removes White Box Artifact) */
+.pppoe-password-reveal {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 2px !important;
+  margin-left: 4px;
+  color: var(--text-muted) !important;
+}
+
+.pppoe-password-reveal:hover {
+  color: var(--text-main) !important;
+  background: var(--card-hover) !important;
+}
+
+/* 10. Notifications Grouped Feed Polish */
+.mn-notif-day-header {
+  padding: 12px 16px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  background: var(--card-inner);
+  border-bottom: 1px solid var(--border-main);
+}
+
+.mn-notif-item {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 5px !important;
+}
+
+.mn-notif-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.mn-notif-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mn-notif-title {
+  font-size: 13.5px !important;
+  line-height: 1.35 !important;
+  word-break: break-word;
+}
+
+.mn-notif-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.mn-notif-time {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.mn-notif-del {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+}
+
+.mn-notif-msg {
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+  padding-left: 14px;
+}
+
+/* 11. Topology Settings Buttons Capsule Polish */
+.topo-remove-btn {
+  border-radius: 999px !important;
+  padding: 5px 12px !important;
+}
+
+
+/* ==============================================================================
+   MAXNET v6 FINAL POLISH (STICKY HEADERS, CONTRAST PILLS, SEGMENTS, TOAST, LOGIN, TOPO)
+   ============================================================================== */
+
+/* 1. Seamless Sticky Wrappers (Zero Top-Gap Peek, Zero Half-Clipped Headers, Zero Nav Flash) */
+#tabSettings {
+  padding: 0 14px calc(120px + var(--safe-bottom)) 14px !important;
+}
+
+.settings-search-wrap,
+.settings-subnav-wrap {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 860 !important;
+  background: var(--bg) !important;
+  padding: calc(10px + var(--safe-top)) 0 10px !important;
+  margin: 0 auto 6px !important;
+  width: 100%;
+  max-width: 680px;
+  animation: none !important;
+}
+
+.settings-subnav-bar {
+  position: static !important;
+  top: auto !important;
+  margin: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  animation: none !important;
+}
+
+.settings-subnav-bar::before {
+  display: none !important;
+  content: none !important;
+}
+
+.settings-search-bar {
+  margin: 0 !important;
+}
+
+/* 2. Global Segmented Controls (DHCP|Static, Ping|Route|..., Auto|Day|Night, Installed|Search) */
+.mn-segmented,
+.mn-diag-tabs,
+.theme-tri-toggle,
+.log-tabs-group,
+#acc-diagnostics .mn-diag-tabs,
+#acc-diagnostics .mn-segmented,
+#acc-packages .log-tabs-group,
+#acc-webui .theme-tri-toggle {
+  background: #161b24 !important;
+  border: 1px solid #262e3d !important;
+  border-radius: 999px !important;
+  padding: 3px !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25) !important;
+}
+
+html[data-theme="light"] .mn-segmented,
+html[data-theme="light"] .mn-diag-tabs,
+html[data-theme="light"] .theme-tri-toggle,
+html[data-theme="light"] .log-tabs-group,
+html[data-theme="light"] #acc-diagnostics .mn-diag-tabs,
+html[data-theme="light"] #acc-diagnostics .mn-segmented,
+html[data-theme="light"] #acc-packages .log-tabs-group,
+html[data-theme="light"] #acc-webui .theme-tri-toggle {
+  background: #dde3ec !important;
+  border: 1px solid #c9d2df !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+
+.mn-seg-btn.active,
+.mn-diag-tabs .diag-nav-tab.active,
+.theme-tri-toggle .tri-btn.active,
+.log-tabs-group .log-tab-btn.active,
+#acc-diagnostics .mn-diag-tabs .diag-nav-tab.active,
+#acc-diagnostics .mn-segmented .mn-seg-btn.active,
+#acc-packages .log-tabs-group .log-tab-btn.active,
+#acc-webui .theme-tri-toggle .tri-btn.active {
+  background: #283244 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35) !important;
+  font-weight: 700 !important;
+}
+
+html[data-theme="light"] .mn-seg-btn.active,
+html[data-theme="light"] .mn-diag-tabs .diag-nav-tab.active,
+html[data-theme="light"] .theme-tri-toggle .tri-btn.active,
+html[data-theme="light"] .log-tabs-group .log-tab-btn.active,
+html[data-theme="light"] #acc-diagnostics .mn-diag-tabs .diag-nav-tab.active,
+html[data-theme="light"] #acc-diagnostics .mn-segmented .mn-seg-btn.active,
+html[data-theme="light"] #acc-packages .log-tabs-group .log-tab-btn.active,
+html[data-theme="light"] #acc-webui .theme-tri-toggle .tri-btn.active {
+  background: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid rgba(15, 23, 42, 0.1) !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12) !important;
+  font-weight: 700 !important;
+}
+
+.mn-seg-btn:not(.active),
+.mn-diag-tabs .diag-nav-tab:not(.active),
+.theme-tri-toggle .tri-btn:not(.active),
+.log-tabs-group .log-tab-btn:not(.active) {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  color: var(--text-muted) !important;
+  box-shadow: none !important;
+}
+
+/* 3. High-Contrast Status Pills (Light & AMOLED Dark) */
+html[data-theme="light"] {
+  --mn-warn: #b45309;
+  --mn-warn-soft: rgba(217, 119, 6, 0.15);
+  --mn-accent: #059669;
+  --mn-accent-soft: rgba(5, 150, 105, 0.13);
+}
+
+.mn-pill-good {
+  background: var(--mn-accent-soft) !important;
+  color: var(--mn-accent) !important;
+  border: 1px solid rgba(16, 185, 129, 0.28) !important;
+}
+
+.mn-pill-fair {
+  background: var(--mn-warn-soft) !important;
+  color: var(--mn-warn) !important;
+  border: 1px solid rgba(217, 119, 6, 0.28) !important;
+}
+
+.mn-pill-poor {
+  background: var(--mn-danger-soft) !important;
+  color: var(--mn-danger) !important;
+  border: 1px solid var(--mn-danger-border) !important;
+}
+
+.mn-pill-info {
+  background: rgba(56, 189, 248, 0.15) !important;
+  border: 1px solid rgba(56, 189, 248, 0.3) !important;
+}
+
+.mn-pill-neutral {
+  background: var(--card-inner) !important;
+  color: var(--text-muted) !important;
+  border: 1px solid var(--border-main) !important;
+}
+
+html[data-theme="light"] .mn-pill-neutral {
+  background: #edf1f6 !important;
+  color: #475569 !important;
+  border-color: #d4dce7 !important;
+}
+
+/* 4. Crisp Round Action Buttons (Maintenance, ADB, Storage, Tailscale) */
+html[data-theme="light"] .round-action-btn:not(.btn-danger-action):not(.btn-warning-action) {
+  background: #eff2f6 !important;
+  border-color: #d2dae5 !important;
+  color: #1e293b !important;
+}
+
+html[data-theme="light"] .round-action-btn.btn-warning-action {
+  background: rgba(245, 158, 11, 0.12) !important;
+  border-color: rgba(217, 119, 6, 0.35) !important;
+  color: #b45309 !important;
+}
+
+/* 5. Diagnostics Hero Card */
+.mn-diag-hero {
+  padding: 16px !important;
+  margin-bottom: 12px !important;
+}
+
+/* 6. Clean Centered Global Toast (Top-Center Above Bottom Docks) */
+.global-app-toast {
+  top: calc(14px + var(--safe-top, 0px)) !important;
+  bottom: auto !important;
+  max-width: min(360px, calc(100vw - 32px)) !important;
+  text-align: center !important;
+  white-space: normal !important;
+  word-break: break-word !important;
+  line-height: 1.4 !important;
+  padding: 10px 18px !important;
+}
+
+.global-app-toast.show {
+  transform: translateX(-50%) translateY(0) !important;
+}
+
+/* Login Password Right Icon Clearance + Autofill Theme Override */
+#loginPass {
+  padding-right: 44px !important;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text-main) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--card-inner) inset !important;
+  box-shadow: 0 0 0 1000px var(--card-inner) inset !important;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+/* Subnav Title Truncation & Clean Controls Alignment */
+.settings-subnav-title {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  min-width: 0 !important;
+}
+
+#topoPreferencesSection {
+  margin: 4px 0 !important;
+  gap: 4px !important;
+}
+
+/* 7. Notifications Compact Inline Title + Count Pill (No Awkward Wrapping) */
+.mn-notif-title-wrap {
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+}
+
+.mn-notif-title {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  min-width: 0 !important;
+}
+
+/* 8. Compact Topology Top Bar Backdrop (Prevents Half-Clipped Card Fade Overlaps) */
+.topo-top-bar {
+  background: linear-gradient(180deg, var(--bg) 0%, var(--bg) 78%, transparent 100%) !important;
+  padding-bottom: 6px !important;
+}
+
+/* 9. Login Screen Keyboard-Safe Scrollability */
+#loginScreen,
+.login-screen-shell {
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 10. Clean Time Input & Terminal Mobile Capsule Polish */
+input[type="time"].mh-input {
+  min-width: 118px;
+  height: 36px !important;
+  padding: 0 10px !important;
+  border-radius: 10px !important;
+}
+
+.term-cmd-send-btn {
+  border-radius: 999px !important;
+  background: var(--mn-accent) !important;
+  font-family: var(--font-family) !important;
+  font-weight: 700 !important;
+  padding: 0 18px !important;
+}
+
+.term-cmd-input {
+  border-radius: 999px !important;
+  padding: 0 14px !important;
+}
+
+/* Compact Dense Mode Support (Web UI Toggle) */
+body.dense-mode .setting-row-item {
+  min-height: 44px !important;
+  padding: 9px 14px !important;
+}
+
+body.dense-mode #settingsGrid .settings-nav-card {
+  padding: 10px 14px !important;
 }

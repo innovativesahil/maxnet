@@ -263,6 +263,7 @@ var (
 	prevTx           uint64
 	prevTime         time.Time
 	prevTrafficIface string
+	trafficMu        sync.Mutex
 )
 
 func readCPU() float64 {
@@ -438,6 +439,27 @@ func detectActiveUplinkIface() string {
 	return "usb0"
 }
 
+const maxSaneThroughputMbps = 5000.0
+
+func computeTrafficRateMbps(prevIface, activeIface string, prevT, now time.Time, prevR, curR, prevTBytes, curTBytes uint64) (float64, float64) {
+	if prevIface == "" || prevIface != activeIface || prevT.IsZero() {
+		return 0, 0
+	}
+	if curR < prevR || curTBytes < prevTBytes {
+		return 0, 0
+	}
+	dt := now.Sub(prevT).Seconds()
+	if dt <= 0.3 || dt > 10.0 {
+		return 0, 0
+	}
+	rx := math.Round((float64(curR-prevR)*8/(dt*1000000))*100) / 100
+	tx := math.Round((float64(curTBytes-prevTBytes)*8/(dt*1000000))*100) / 100
+	if rx > maxSaneThroughputMbps || tx > maxSaneThroughputMbps || rx < 0 || tx < 0 {
+		return 0, 0
+	}
+	return rx, tx
+}
+
 func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
 	activeIface = detectActiveUplinkIface()
 
@@ -457,19 +479,13 @@ func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface
 				totalRx, _ = strconv.ParseUint(parts[0], 10, 64)
 				totalTx, _ = strconv.ParseUint(parts[8], 10, 64)
 
-				if prevTrafficIface == activeIface && !prevTime.IsZero() && totalRx >= prevRx && totalTx >= prevTx {
-					dt := now.Sub(prevTime).Seconds()
-					if dt > 0.3 {
-						dRx := float64(totalRx - prevRx)
-						dTx := float64(totalTx - prevTx)
-						rxMbps = math.Round((dRx*8/(dt*1000000))*100) / 100
-						txMbps = math.Round((dTx*8/(dt*1000000))*100) / 100
-					}
-				}
+				trafficMu.Lock()
+				rxMbps, txMbps = computeTrafficRateMbps(prevTrafficIface, activeIface, prevTime, now, prevRx, totalRx, prevTx, totalTx)
 				prevTrafficIface = activeIface
 				prevRx = totalRx
 				prevTx = totalTx
 				prevTime = now
+				trafficMu.Unlock()
 				break
 			}
 		}
@@ -615,6 +631,7 @@ func main() {
 
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
+	http.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()
@@ -673,12 +690,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	var tlsCfg *tls.Config
-	if cert, certErr := tls.LoadX509KeyPair("/etc/uhttpd.crt", "/etc/uhttpd.key"); certErr == nil {
-		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}}
+	tlsCfg := newDynamicTLSConfig()
+	go startTerminalServer(tlsCfg)
+	if _, certErr := getDynamicCertificate(nil); certErr == nil {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
 	} else {
-		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS)\n", wsPort)
+		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
 	}
 
 	srv := &http.Server{}

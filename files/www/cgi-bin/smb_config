@@ -4,33 +4,47 @@
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
 
-printf "Content-Type: application/json\r\n\r\n"
+printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
 
 SMB_USER=$(uci -q get samba4.pendrive.users || echo "root")
-LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
-[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}')
+LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
+[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
 [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
 SMB_IP="$LAN_IP"
 SYS_HOST=$(uci -q get system.@system[0].hostname || echo "Maxnet-Gateway")
 [ -z "$SYS_HOST" ] && SYS_HOST="Maxnet-Gateway"
 SMB_HOST="$SYS_HOST"
 
-# Check if pendrive is mounted or fallback storage available
+# Check if USB storage is mounted consistently with topology/storage daemon
 MOUNTED=false
 FREE_SPACE="--"
 TOTAL_SPACE="--"
 DEV_NAME="--"
-if grep -qs "/mnt/pendrive" /proc/mounts || grep -qs "/mnt/storage" /proc/mounts; then
+SHARE_NAME="Pendrive"
+MOUNT_POINT="/mnt/pendrive"
+
+STORAGE_MOUNT_LINE=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || index($2, "/mnt/storage/") == 1 || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/) { print $1 " " $2; exit }' /proc/mounts 2>/dev/null)
+if [ -n "$STORAGE_MOUNT_LINE" ]; then
     MOUNTED=true
-    DF_OUT=$(df -h /mnt/pendrive 2>/dev/null | tail -n1)
-    [ -z "$DF_OUT" ] && DF_OUT=$(df -h /mnt/storage 2>/dev/null | tail -n1)
+    MOUNT_POINT=$(printf '%s' "$STORAGE_MOUNT_LINE" | awk '{print $2}')
+    DF_OUT=$(df -h "$MOUNT_POINT" 2>/dev/null | tail -n1)
     DEV_NAME=$(echo "$DF_OUT" | awk '{print $1}')
     TOTAL_SPACE=$(echo "$DF_OUT" | awk '{print $2}')
     FREE_SPACE=$(echo "$DF_OUT" | awk '{print $4}')
+    [ -n "$MOUNT_POINT" ] && SHARE_NAME=$(basename "$MOUNT_POINT")
+    [ "$SHARE_NAME" = "storage" ] || [ "$SHARE_NAME" = "pendrive" ] && SHARE_NAME="Pendrive"
+elif [ -s /tmp/storage_status.json ] && [ "$(jq -r '.total_drives // 0' /tmp/storage_status.json 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null; then
+    MOUNTED=true
+    DEV_NAME=$(jq -r '.drives[0].partition // "sda"' /tmp/storage_status.json 2>/dev/null)
+    case "$DEV_NAME" in /*) ;; *) DEV_NAME="/dev/$DEV_NAME" ;; esac
+    TOTAL_SPACE=$(jq -r '.drives[0].total_space // "--"' /tmp/storage_status.json 2>/dev/null)
+    FREE_SPACE=$(jq -r '.drives[0].free_space // "--"' /tmp/storage_status.json 2>/dev/null)
+    MOUNT_POINT=$(jq -r '.drives[0].mount // "/mnt/pendrive"' /tmp/storage_status.json 2>/dev/null)
+    SHARE_NAME=$(jq -r '.drives[0].share_name // "Pendrive"' /tmp/storage_status.json 2>/dev/null)
 else
     DF_OUT=$(df -h /mnt/pendrive 2>/dev/null | tail -n1)
     [ -z "$DF_OUT" ] && DF_OUT=$(df -h / 2>/dev/null | tail -n1)
-    DEV_NAME="Fallback Storage"
+    DEV_NAME="No USB Drive"
     TOTAL_SPACE=$(echo "$DF_OUT" | awk '{print $2}')
     FREE_SPACE=$(echo "$DF_OUT" | awk '{print $4}')
 fi
@@ -146,5 +160,17 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
 fi
 
 # Default response
-printf "{\"status\":\"ok\",\"running\":%s,\"smb_running\":%s,\"username\":\"%s\",\"share_name\":\"Pendrive\",\"share_path\":\"/mnt/pendrive\",\"share_ip\":\"%s\",\"hostname\":\"%s\",\"mounted\":%s,\"device\":\"%s\",\"total_space\":\"%s\",\"free_space\":\"%s\"}\n" \
-  "$RUNNING" "$RUNNING" "$SMB_USER" "$SMB_IP" "$SMB_HOST" "$MOUNTED" "$DEV_NAME" "$TOTAL_SPACE" "$FREE_SPACE"
+jq -cn \
+  --argjson running "$RUNNING" \
+  --argjson smb_running "$RUNNING" \
+  --arg username "$SMB_USER" \
+  --arg share_name "$SHARE_NAME" \
+  --arg share_path "$MOUNT_POINT" \
+  --arg share_ip "$SMB_IP" \
+  --arg share_url "smb://${SMB_IP}/${SHARE_NAME}" \
+  --arg hostname "$SMB_HOST" \
+  --argjson mounted "$MOUNTED" \
+  --arg device "$DEV_NAME" \
+  --arg total_space "${TOTAL_SPACE:---}" \
+  --arg free_space "${FREE_SPACE:---}" \
+  '{status:"ok",running:$running,smb_running:$smb_running,username:$username,share_name:$share_name,share_path:$share_path,share_ip:$share_ip,share_url:$share_url,hostname:$hostname,mounted:$mounted,device:$device,total_space:$total_space,free_space:$free_space}'

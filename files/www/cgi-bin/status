@@ -138,6 +138,8 @@ ROUTER_IP6=$(ip -6 addr show dev br-lan scope global 2>/dev/null | awk '/inet6 /
 BR_PORT_MAP=$(get_bridge_port_map br-lan 2>/dev/null || echo "")
 ROUTER_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]')
 [ -z "$ROUTER_MAC" ] && ROUTER_MAC="00:00:00:00:00:00"
+LAN_PFX=$(ip -4 -o addr show 2>/dev/null | awk -v ip="$LAN_IP" '$4 ~ ("^" ip "/") {split($4,a,"/"); print a[2]; exit}')
+[ -n "$LAN_PFX" ] && type prefix_to_mask >/dev/null 2>&1 && LAN_NETMASK=$(prefix_to_mask "$LAN_PFX")
 ROUTER_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || cat /proc/device-tree/model 2>/dev/null | tr -d '\0')
 [ -z "$ROUTER_MODEL" ] && ROUTER_MODEL="MAXNET AX6000 Gateway"
 
@@ -239,6 +241,7 @@ for hapd in $(ubus -t 1 list 2>/dev/null | grep '^hostapd\.'); do
   ubus -t 1 call "$hapd" get_clients 2>/dev/null | jq -r '.clients | to_entries[] | "\(.key) hostapd \(.value.signal // -55) dBm \(((.value.tx.bitrate // 144000) / 1000) | floor).0 MBit/s"' 2>/dev/null >> "$WIFI_STATIONS_TMP"
 done
 for wdev in $(ls /sys/class/net 2>/dev/null | grep -E '^phy[0-9]-ap|^wlan|^ath'); do
+  case "$wdev" in *-sta*|sta*) continue ;; esac
   iw dev "$wdev" station dump 2>/dev/null | awk -v iface="$wdev" '
     /^Station/ {
       if (cur_mac != "") {

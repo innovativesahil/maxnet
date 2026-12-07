@@ -122,6 +122,252 @@ if [ "$ACTION" = "preview_caps" ]; then
     exit 0
 fi
 
+collect_wifi_clients_and_sources() {
+    local op_mode="$1" local_host="$2" local_ip="$3" local_role="$4"
+    local sta_tmp tmp_stas wdev wmode band frequency hapd ifname freq mesh_disc ap_stas merged_stas blocked_macs blocked_mac lease_file leases arp_map enriched_stas
+
+    STATIONS="[]"
+    sta_tmp=$(mktemp /tmp/maxnet-wifi-stations.XXXXXX)
+    : > "$sta_tmp"
+    if command -v iw >/dev/null 2>&1; then
+        tmp_stas=$(timeout 2 iw dev 2>/dev/null | awk '/^[ \t]*Interface[ \t]+/ {print $2}')
+        for wdev in $tmp_stas; do
+            case "$wdev" in *-sta*|sta*) continue ;; esac
+            wmode=$(timeout 2 iw dev "$wdev" info 2>/dev/null | awk '/type / {print $2; exit}')
+            [ "$wmode" = "AP" ] || [ "$wmode" = "AP/VLAN" ] || continue
+            band="2.4 GHz"
+            frequency=$(timeout 2 iw dev "$wdev" info 2>/dev/null | awk '/channel/ {for (i=1;i<=NF;i++) if ($i=="MHz") {value=$(i-1); gsub(/[^0-9]/, "", value); print value; exit}}')
+            case "$frequency" in ''|*[!0-9]*) frequency=0 ;; esac
+            [ "$frequency" -ge 5000 ] 2>/dev/null && band="5 GHz"
+            timeout 2 iw dev "$wdev" station dump 2>/dev/null | awk -v band="$band" '
+                /^Station/ {
+                    if (mac != "") {
+                        printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":%.1f,\"tx_mbps\":%.1f,\"connected\":true,\"blocked\":false}\n", mac, b, sig, rx, tx
+                    }
+                    mac = tolower($2); b = band; sig = -65; rx = 0; tx = 0;
+                }
+                /^[ \t]*signal:[ \t]/ {
+                    s = $2;
+                    gsub(/[^0-9-]/, "", s);
+                    if (s ~ /^-?[0-9]+$/) sig = s + 0;
+                }
+                /^[ \t]*rx bitrate:/ { rx = $3 + 0; }
+                /^[ \t]*tx bitrate:/ { tx = $3 + 0; }
+                END {
+                    if (mac != "") {
+                        printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":%.1f,\"tx_mbps\":%.1f,\"connected\":true,\"blocked\":false}\n", mac, b, sig, rx, tx
+                    }
+                }
+            ' >> "$sta_tmp" 2>/dev/null || :
+        done
+    fi
+    if [ ! -s "$sta_tmp" ] && command -v ubus >/dev/null 2>&1; then
+        for hapd in $(ubus -t 2 list 'hostapd.*' 2>/dev/null); do
+            ifname="${hapd#hostapd.}"
+            case "$ifname" in *-sta*|sta*) continue ;; esac
+            band="2.4 GHz"
+            freq=$(timeout 2 iw dev "$ifname" info 2>/dev/null | awk '/channel/ {for (i=1;i<=NF;i++) if ($i=="MHz") {v=$(i-1); gsub(/[^0-9]/, "", v); print v; exit}}')
+            case "$freq" in ''|*[!0-9]*) freq=0 ;; esac
+            [ "$freq" -ge 5000 ] 2>/dev/null && band="5 GHz"
+            ubus -t 2 call "$hapd" get_clients 2>/dev/null | jq -c --arg band "$band" '
+                (.clients // {}) | to_entries[] | {
+                    mac: (.key | ascii_downcase),
+                    band: $band,
+                    signal: (.value.signal // -65),
+                    rx_mbps: (((.value.rx.bitrate // 0) / 1000) | floor),
+                    tx_mbps: (((.value.tx.bitrate // 0) / 1000) | floor),
+                    connected: true,
+                    blocked: false
+                }
+            ' >> "$sta_tmp" 2>/dev/null || :
+        done
+    fi
+    if [ ! -s "$sta_tmp" ] && command -v iwinfo >/dev/null 2>&1; then
+        for wdev in $(timeout 2 iwinfo 2>/dev/null | awk '/ESSID:/ {print $1}'); do
+            case "$wdev" in *-sta*|sta*|wwan*) continue ;; esac
+            timeout 2 iwinfo "$wdev" info 2>/dev/null | grep -qi "Mode: Client" && continue
+            band="2.4 GHz"
+            timeout 2 iwinfo "$wdev" info 2>/dev/null | grep -qiE '5\.[0-9]+ GHz' && band="5 GHz"
+            timeout 2 iwinfo "$wdev" assoclist 2>/dev/null | awk -v b="$band" '/^[0-9a-fA-F:]{17}/ {
+                s=$2; gsub(/[^0-9-]/,"",s); if(s=="") s=-65;
+                printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":0,\"tx_mbps\":0,\"connected\":true,\"blocked\":false}\n", tolower($1), b, s+0
+            }' >> "$sta_tmp" 2>/dev/null || :
+        done
+    fi
+    if [ -s "$sta_tmp" ]; then
+        STATIONS=$(jq -s \
+            --arg ap_id "root" \
+            --arg ap_name "$local_host" \
+            --arg ap_ip "$local_ip" \
+            --arg ap_role "$local_role" \
+            '[.[] | select((.mac // "") != "")] | unique_by(.mac) | map(. + {ap_id:$ap_id, ap_name:$ap_name, ap_ip:$ap_ip, ap_role:$ap_role})' "$sta_tmp" 2>/dev/null || printf '[]')
+    fi
+    rm -f "$sta_tmp"
+    printf '%s' "$STATIONS" | jq -e 'type == "array"' >/dev/null 2>&1 || STATIONS="[]"
+    local local_stations="$STATIONS"
+
+    AP_SOURCES=$(jq -cn --arg id "root" --arg name "$local_host" --arg ip "$local_ip" --arg role "$local_role" \
+        '[{ap_id:$id, ap_name:$name, ap_ip:$ip, ap_role:$role, online:true}]')
+
+    if [ "$op_mode" = "router" ]; then
+        mesh_disc=$(curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" 2>/dev/null || echo '{"devices":[]}')
+        if printf '%s' "$mesh_disc" | jq -e '.devices | type == "array"' >/dev/null 2>&1; then
+            AP_SOURCES=$(jq -cn --argjson base "$AP_SOURCES" --argjson disc "$mesh_disc" '
+                $base + [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .paired_to_self == true) | {
+                    ap_id: ((.device_id // "") | ascii_downcase),
+                    ap_name: (.telemetry.hostname // .hostname // "Mesh Node"),
+                    ap_ip: (.telemetry.lan_ip // .ip // ""),
+                    ap_role: "Mesh Node",
+                    online: (.online // false),
+                    model: (.model // "")
+                } | select(.ap_id != "")]
+            ' 2>/dev/null || printf '%s' "$AP_SOURCES")
+
+            ap_stas=$(jq -cn --argjson disc "$mesh_disc" '
+                [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .online == true and (.telemetry.wifi_stations? | type == "array")) |
+                 . as $ap | ($ap.telemetry.wifi_stations // [])[] | select((.mac // "") != "") | {
+                    mac: (.mac | ascii_downcase),
+                    band: (.band // "5 GHz"),
+                    ssid: (.ssid // ""),
+                    signal: ((.signal_dbm // -65) | tonumber? // -65),
+                    rx_mbps: (((.rx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
+                    tx_mbps: (((.tx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
+                    connected: true,
+                    blocked: false,
+                    ap_id: (($ap.device_id // "") | ascii_downcase),
+                    ap_name: ($ap.telemetry.hostname // $ap.hostname // "Mesh Node"),
+                    ap_ip: ($ap.telemetry.lan_ip // $ap.ip // ""),
+                    ap_role: "Mesh Node"
+                 } | select(.ap_id != "")]
+            ' 2>/dev/null || printf '[]')
+
+            merged_stas=$(jq -cn --argjson local "$local_stations" --argjson remote "$ap_stas" '
+                ($remote | map(.mac)) as $rmacs |
+                ($local | map(select(($rmacs | index(.mac)) == null))) + $remote
+            ' 2>/dev/null || printf '')
+            if printf '%s' "$merged_stas" | jq -e 'type == "array"' >/dev/null 2>&1; then
+                STATIONS="$merged_stas"
+            else
+                STATIONS="$local_stations"
+            fi
+        fi
+    fi
+
+    blocked_macs=$(if [ -f /etc/maxnet_wifi_blocked_macs ]; then
+        awk 'tolower($0) ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/ {print tolower($0)}' /etc/maxnet_wifi_blocked_macs | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null || printf '[]'
+    else
+        printf '[]'
+    fi)
+    printf '%s' "$blocked_macs" | jq -e 'type == "array"' >/dev/null 2>&1 || blocked_macs='[]'
+    while IFS= read -r blocked_mac; do
+        [ -n "$blocked_mac" ] || continue
+        set_station_ban "$blocked_mac" 4294967295 >/dev/null 2>&1 || :
+    done <<EOF_BLOCKED_MACS
+$(printf '%s' "$blocked_macs" | jq -r '.[]' 2>/dev/null)
+EOF_BLOCKED_MACS
+
+    lease_file=$(uci -q get dhcp.@dnsmasq[0].leasefile || echo "/tmp/dhcp.leases")
+    [ -n "$lease_file" ] || lease_file="/tmp/dhcp.leases"
+    leases='[]'
+    if [ -r "$lease_file" ]; then
+        leases=$(jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | select(length >= 3) | {
+            mac: (.[1] | ascii_downcase),
+            ip: .[2],
+            name: (if (.[3] // "") == "" or .[3] == "*" then "Wi-Fi station" else .[3] end)
+        })' "$lease_file" 2>/dev/null || printf '[]')
+        printf '%s' "$leases" | jq -e 'type == "array"' >/dev/null 2>&1 || leases='[]'
+    fi
+    arp_map=$(ip -4 neigh show 2>/dev/null | jq -Rsc 'split("\n") | map(select(contains("lladdr")) | split(" ") | {
+        ip: (.[0] // ""),
+        mac: ((if .[1] == "lladdr" then .[2] elif .[3] == "lladdr" then .[4] else "" end) | ascii_downcase)
+    } | select((.ip | split(".") | length) == 4 and .mac != ""))' 2>/dev/null || printf '[]')
+    printf '%s' "$arp_map" | jq -e 'type == "array"' >/dev/null 2>&1 || arp_map='[]'
+    lan_names_json='[]'
+    if [ -r /tmp/lan_names.tsv ]; then
+        lan_names_json=$(jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | select(length >= 3) | {
+            mac: (.[0] | ascii_downcase),
+            ip: .[1],
+            name: (.[2] // "")
+        } | select(.mac != ""))' /tmp/lan_names.tsv 2>/dev/null || printf '[]')
+        printf '%s' "$lan_names_json" | jq -e 'type == "array"' >/dev/null 2>&1 || lan_names_json='[]'
+    fi
+
+    enriched_stas=$(jq -cn \
+        --argjson stations "$STATIONS" \
+        --argjson blocked_macs "${blocked_macs:-[]}" \
+        --argjson leases "${leases:-[]}" \
+        --argjson arps "${arp_map:-[]}" \
+        --argjson lannames "${lan_names_json:-[]}" \
+        --arg root_host "$local_host" \
+        --arg root_ip "$local_ip" \
+        --arg root_role "$local_role" '
+        ($blocked_macs | map(ascii_downcase)) as $blocked
+        | ($stations | map(
+            . as $station
+            | ($leases | map(select(.mac == ($station.mac | ascii_downcase))) | first // {}) as $lease
+            | ($lannames | map(select(.mac == ($station.mac | ascii_downcase))) | first // {}) as $ln
+            | ($arps | map(select(.mac == ($station.mac | ascii_downcase))) | first // {}) as $arp
+            | (if ($lease.name // "") != "" and $lease.name != "Wi-Fi station" then $lease.name elif ($ln.name // "") != "" then $ln.name else "Wi-Fi station" end) as $best_name
+            | . + {
+                ip: (if ($lease.ip // "") != "" then $lease.ip elif ($arp.ip // "") != "" then $arp.ip else ($ln.ip // "") end),
+                name: $best_name,
+                hostname: $best_name,
+                blocked: ((.mac | ascii_downcase) as $mac | ($blocked | index($mac)) != null)
+              }
+          )) as $connected
+        | $connected + [
+            $blocked[] as $mac
+            | select(([$connected[].mac | ascii_downcase] | index($mac)) == null)
+            | ($leases | map(select(.mac == $mac)) | first // {}) as $lease
+            | ($lannames | map(select(.mac == $mac)) | first // {}) as $ln
+            | ($arps | map(select(.mac == $mac)) | first // {}) as $arp
+            | (if ($lease.name // "") != "" and $lease.name != "Wi-Fi station" then $lease.name elif ($ln.name // "") != "" then $ln.name else "Blocked Wi-Fi station" end) as $bname
+            | {
+                mac: $mac,
+                ip: (if ($lease.ip // "") != "" then $lease.ip elif ($arp.ip // "") != "" then $arp.ip else ($ln.ip // "") end),
+                name: $bname,
+                hostname: $bname,
+                ap_id: "root",
+                ap_name: $root_host,
+                ap_ip: $root_ip,
+                ap_role: $root_role,
+                connected: false,
+                blocked: true
+              }
+          ]
+    ' 2>/dev/null || printf '')
+    if printf '%s' "$enriched_stas" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        STATIONS="$enriched_stas"
+    fi
+    printf '%s' "$AP_SOURCES" | jq -e 'type == "array"' >/dev/null 2>&1 || AP_SOURCES='[]'
+    printf '%s' "$STATIONS" | jq -e 'type == "array"' >/dev/null 2>&1 || STATIONS='[]'
+}
+
+if [ "$ACTION" = "clients" ]; then
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+    case "$OP_MODE" in
+        router|mesh_node|ap|repeater|bridge|wisp) ;;
+        mesh) OP_MODE="mesh_node" ;;
+        *) OP_MODE="router" ;;
+    esac
+    LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    LOCAL_LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
+    [ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "10.0.0.1")
+    case "$OP_MODE" in
+        mesh_node) LOCAL_ROLE="Mesh Node" ;;
+        ap) LOCAL_ROLE="Access Point" ;;
+        repeater) LOCAL_ROLE="Wi-Fi Repeater" ;;
+        bridge) LOCAL_ROLE="Bridge" ;;
+        wisp) LOCAL_ROLE="WISP" ;;
+        *) LOCAL_ROLE="Main Router" ;;
+    esac
+    collect_wifi_clients_and_sources "$OP_MODE" "$LOCAL_HOST" "$LOCAL_LAN_IP" "$LOCAL_ROLE"
+    jq -cn --arg op_mode "$OP_MODE" --argjson ap_sources "$AP_SOURCES" --argjson clients "$STATIONS" \
+        '{status:"ok",operation_mode:$op_mode,ap_sources:$ap_sources,clients:$clients}'
+    exit 0
+fi
+
 if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
     MAC=$(printf '%s' "$BODY" | jq -r '.mac // empty' | tr '[:upper:]' '[:lower:]')
     TARGET_AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' | tr '[:upper:]' '[:lower:]')
@@ -715,8 +961,9 @@ case "$OP_MODE" in
     mesh) OP_MODE="mesh_node" ;;
     *) OP_MODE="router" ;;
 esac
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-LOCAL_LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
+LOCAL_LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
 [ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "10.0.0.1")
 case "$OP_MODE" in
     mesh_node) LOCAL_ROLE="Mesh Node" ;;
@@ -727,202 +974,7 @@ case "$OP_MODE" in
     *) LOCAL_ROLE="Main Router" ;;
 esac
 
-STATIONS="[]"
-STA_TMP=$(mktemp /tmp/maxnet-wifi-stations.XXXXXX)
-: > "$STA_TMP"
-if command -v iw >/dev/null 2>&1; then
-    TMP_STAS=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface[ \t]+/ {print $2}')
-    for wdev in $TMP_STAS; do
-        # Skip non-AP/STA monitor interfaces and track active frequency per netdev
-        wmode=$(iw dev "$wdev" info 2>/dev/null | awk '/type / {print $2; exit}')
-        [ "$wmode" = "AP" ] || [ "$wmode" = "AP/VLAN" ] || continue
-        band="2.4 GHz"
-        frequency=$(iw dev "$wdev" info 2>/dev/null | awk '/channel/ {for (i=1;i<=NF;i++) if ($i=="MHz") {value=$(i-1); gsub(/[^0-9]/, "", value); print value; exit}}')
-        case "$frequency" in ''|*[!0-9]*) frequency=0 ;; esac
-        [ "$frequency" -ge 5000 ] 2>/dev/null && band="5 GHz"
-        iw dev "$wdev" station dump 2>/dev/null | awk -v band="$band" -v dev="$wdev" '
-            /^Station/ {
-                if (mac != "") {
-                    printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":%.1f,\"tx_mbps\":%.1f,\"connected\":true,\"blocked\":false}\n", mac, b, sig, rx, tx
-                }
-                mac = tolower($2); b = band; sig = -65; rx = 0; tx = 0;
-            }
-            /^[ \t]*signal:[ \t]/ {
-                s = $2;
-                gsub(/[^0-9-]/, "", s);
-                if (s ~ /^-?[0-9]+$/) sig = s + 0;
-            }
-            /^[ \t]*rx bitrate:/ { rx = $3 + 0; }
-            /^[ \t]*tx bitrate:/ { tx = $3 + 0; }
-            END {
-                if (mac != "") {
-                    printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":%.1f,\"tx_mbps\":%.1f,\"connected\":true,\"blocked\":false}\n", mac, b, sig, rx, tx
-                }
-            }
-        ' >> "$STA_TMP" 2>/dev/null
-    done
-fi
-if [ ! -s "$STA_TMP" ] && command -v ubus >/dev/null 2>&1; then
-    for hapd in $(ubus -t 1 list 'hostapd.*' 2>/dev/null); do
-        ifname="${hapd#hostapd.}"
-        band="2.4 GHz"
-        freq=$(iw dev "$ifname" info 2>/dev/null | awk '/channel/ {for (i=1;i<=NF;i++) if ($i=="MHz") {v=$(i-1); gsub(/[^0-9]/, "", v); print v; exit}}')
-        case "$freq" in ''|*[!0-9]*) freq=0 ;; esac
-        [ "$freq" -ge 5000 ] 2>/dev/null && band="5 GHz"
-        ubus -t 1 call "$hapd" get_clients 2>/dev/null | jq -c --arg band "$band" '
-            (.clients // {}) | to_entries[] | {
-                mac: (.key | ascii_downcase),
-                band: $band,
-                signal: (.value.signal // -65),
-                rx_mbps: (((.value.rx.bitrate // 0) / 1000) | floor),
-                tx_mbps: (((.value.tx.bitrate // 0) / 1000) | floor),
-                connected: true,
-                blocked: false
-            }
-        ' >> "$STA_TMP" 2>/dev/null || :
-    done
-fi
-if [ ! -s "$STA_TMP" ] && command -v iwinfo >/dev/null 2>&1; then
-    for wdev in $(iwinfo 2>/dev/null | awk '/ESSID:/ {print $1}'); do
-        band="2.4 GHz"
-        iwinfo "$wdev" info 2>/dev/null | grep -qiE '5\.[0-9]+ GHz' && band="5 GHz"
-        iwinfo "$wdev" assoclist 2>/dev/null | awk -v b="$band" '/^[0-9a-fA-F:]{17}/ {
-            s=$2; gsub(/[^0-9-]/,"",s); if(s=="") s=-65;
-            printf "{\"mac\":\"%s\",\"band\":\"%s\",\"signal\":%d,\"rx_mbps\":0,\"tx_mbps\":0,\"connected\":true,\"blocked\":false}\n", tolower($1), b, s+0
-        }' >> "$STA_TMP" 2>/dev/null || :
-    done
-fi
-if [ -s "$STA_TMP" ]; then
-    STATIONS=$(jq -s \
-        --arg ap_id "root" \
-        --arg ap_name "$LOCAL_HOST" \
-        --arg ap_ip "$LOCAL_LAN_IP" \
-        --arg ap_role "$LOCAL_ROLE" \
-        '[.[] | select((.mac // "") != "")] | unique_by(.mac) | map(. + {ap_id:$ap_id, ap_name:$ap_name, ap_ip:$ap_ip, ap_role:$ap_role})' "$STA_TMP" 2>/dev/null || printf '[]')
-fi
-rm -f "$STA_TMP"
-printf '%s' "$STATIONS" | jq -e 'type == "array"' >/dev/null 2>&1 || STATIONS="[]"
-LOCAL_STATIONS="$STATIONS"
-
-AP_SOURCES=$(jq -cn --arg id "root" --arg name "$LOCAL_HOST" --arg ip "$LOCAL_LAN_IP" --arg role "$LOCAL_ROLE" \
-    '[{ap_id:$id, ap_name:$name, ap_ip:$ip, ap_role:$role, online:true}]')
-
-if [ "$OP_MODE" = "router" ]; then
-    MESH_DISC=$(curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" 2>/dev/null || echo '{"devices":[]}')
-    if printf '%s' "$MESH_DISC" | jq -e '.devices | type == "array"' >/dev/null 2>&1; then
-        AP_SOURCES=$(jq -cn --argjson base "$AP_SOURCES" --argjson disc "$MESH_DISC" '
-            $base + [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .paired_to_self == true) | {
-                ap_id: ((.device_id // "") | ascii_downcase),
-                ap_name: (.telemetry.hostname // .hostname // "Mesh Node"),
-                ap_ip: (.telemetry.lan_ip // .ip // ""),
-                ap_role: "Mesh Node",
-                online: (.online // false),
-                model: (.model // "")
-            } | select(.ap_id != "")]
-        ' 2>/dev/null || printf '%s' "$AP_SOURCES")
-
-        AP_STAS=$(jq -cn --argjson disc "$MESH_DISC" '
-            [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .online == true and (.telemetry.wifi_stations? | type == "array")) |
-             . as $ap | ($ap.telemetry.wifi_stations // [])[] | select((.mac // "") != "") | {
-                mac: (.mac | ascii_downcase),
-                band: (.band // "5 GHz"),
-                ssid: (.ssid // ""),
-                signal: ((.signal_dbm // -65) | tonumber? // -65),
-                rx_mbps: (((.rx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
-                tx_mbps: (((.tx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
-                connected: true,
-                blocked: false,
-                ap_id: (($ap.device_id // "") | ascii_downcase),
-                ap_name: ($ap.telemetry.hostname // $ap.hostname // "Mesh Node"),
-                ap_ip: ($ap.telemetry.lan_ip // $ap.ip // ""),
-                ap_role: "Mesh Node"
-             } | select(.ap_id != "")]
-        ' 2>/dev/null || printf '[]')
-
-        MERGED_STAS=$(jq -cn --argjson local "$LOCAL_STATIONS" --argjson remote "$AP_STAS" '
-            ($remote | map(.mac)) as $rmacs |
-            ($local | map(select(($rmacs | index(.mac)) == null))) + $remote
-        ' 2>/dev/null || printf '')
-        if printf '%s' "$MERGED_STAS" | jq -e 'type == "array"' >/dev/null 2>&1; then
-            STATIONS="$MERGED_STAS"
-        else
-            STATIONS="$LOCAL_STATIONS"
-        fi
-    fi
-fi
-
-BLOCKED_MACS=$(if [ -f /etc/maxnet_wifi_blocked_macs ]; then
-    awk 'tolower($0) ~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/ {print tolower($0)}' /etc/maxnet_wifi_blocked_macs | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null || printf '[]'
-else
-    printf '[]'
-fi)
-printf '%s' "$BLOCKED_MACS" | jq -e 'type == "array"' >/dev/null 2>&1 || BLOCKED_MACS='[]'
-while IFS= read -r blocked_mac; do
-    [ -n "$blocked_mac" ] || continue
-    set_station_ban "$blocked_mac" 4294967295 >/dev/null 2>&1 || :
-done <<EOF_BLOCKED_MACS
-$(printf '%s' "$BLOCKED_MACS" | jq -r '.[]' 2>/dev/null)
-EOF_BLOCKED_MACS
-
-LEASE_FILE=$(uci -q get dhcp.@dnsmasq[0].leasefile || echo "/tmp/dhcp.leases")
-[ -n "$LEASE_FILE" ] || LEASE_FILE="/tmp/dhcp.leases"
-LEASES='[]'
-if [ -r "$LEASE_FILE" ]; then
-    LEASES=$(jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | select(length >= 3) | {
-        mac: (.[1] | ascii_downcase),
-        ip: .[2],
-        name: (if (.[3] // "") == "" or .[3] == "*" then "Wi-Fi station" else .[3] end)
-    })' "$LEASE_FILE" 2>/dev/null || printf '[]')
-    printf '%s' "$LEASES" | jq -e 'type == "array"' >/dev/null 2>&1 || LEASES='[]'
-fi
-ARP_MAP=$(ip -4 neigh show dev br-lan 2>/dev/null | jq -Rsc 'split("\n") | map(select(contains("lladdr")) | split(" ") | {
-    ip: (.[0] // ""),
-    mac: ((if .[1] == "lladdr" then .[2] elif .[3] == "lladdr" then .[4] else "" end) | ascii_downcase)
-} | select((.ip | split(".") | length) == 4 and .mac != ""))' 2>/dev/null || printf '[]')
-printf '%s' "$ARP_MAP" | jq -e 'type == "array"' >/dev/null 2>&1 || ARP_MAP='[]'
-
-ENRICHED_STAS=$(jq -cn \
-    --argjson stations "$STATIONS" \
-    --argjson blocked_macs "${BLOCKED_MACS:-[]}" \
-    --argjson leases "${LEASES:-[]}" \
-    --argjson arps "${ARP_MAP:-[]}" \
-    --arg root_host "$LOCAL_HOST" \
-    --arg root_ip "$LOCAL_LAN_IP" \
-    --arg root_role "$LOCAL_ROLE" '
-    ($blocked_macs | map(ascii_downcase)) as $blocked
-    | ($stations | map(
-        . as $station
-        | ($leases | map(select(.mac == ($station.mac | ascii_downcase))) | first // {}) as $lease
-        | ($arps | map(select(.mac == ($station.mac | ascii_downcase))) | first // {}) as $arp
-        | . + {
-            ip: (if ($lease.ip // "") != "" then $lease.ip else ($arp.ip // "") end),
-            name: (if ($lease.name // "") != "" then $lease.name else "Wi-Fi station" end),
-            hostname: (if ($lease.name // "") != "" then $lease.name else "Wi-Fi station" end),
-            blocked: ((.mac | ascii_downcase) as $mac | ($blocked | index($mac)) != null)
-          }
-      )) as $connected
-    | $connected + [
-        $blocked[] as $mac
-        | select(([$connected[].mac | ascii_downcase] | index($mac)) == null)
-        | ($leases | map(select(.mac == $mac)) | first // {}) as $lease
-        | ($arps | map(select(.mac == $mac)) | first // {}) as $arp
-        | {
-            mac: $mac,
-            ip: (if ($lease.ip // "") != "" then $lease.ip else ($arp.ip // "") end),
-            name: (if ($lease.name // "") != "" then $lease.name else "Blocked Wi-Fi station" end),
-            hostname: (if ($lease.name // "") != "" then $lease.name else "Blocked Wi-Fi station" end),
-            ap_id: "root",
-            ap_name: $root_host,
-            ap_ip: $root_ip,
-            ap_role: $root_role,
-            connected: false,
-            blocked: true
-          }
-      ]
-' 2>/dev/null || printf '')
-if printf '%s' "$ENRICHED_STAS" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    STATIONS="$ENRICHED_STAS"
-fi
+collect_wifi_clients_and_sources "$OP_MODE" "$LOCAL_HOST" "$LOCAL_LAN_IP" "$LOCAL_ROLE"
 
 WWAN_DEV=$(uci -q get wireless.wwan.device || echo "")
 WWAN_DIS=$(uci -q get wireless.wwan.disabled || echo "0")

@@ -2,13 +2,14 @@
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+[ "$REQUEST_METHOD" = "POST" ] && [ -z "${POST_DATA:-}" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
@@ -20,13 +21,9 @@ CMD_ARG=$(echo "$QUERY_STRING" | sed -n 's/^.*cmd=\([^&]*\).*$/\1/p')
 
 export HOME=/root
 export ADB_VENDOR_KEYS=/root/.android
-ADB_RAW=$(timeout 2 adb devices 2>/dev/null)
-ADB_ATTACHED=$(printf '%s\n' "$ADB_RAW" | awk '$2=="device"{print $1}')
-ADB_UNAUTH=$(printf '%s\n' "$ADB_RAW" | awk '$2=="unauthorized"{print $1}')
-ADB_OFFLINE=$(printf '%s\n' "$ADB_RAW" | awk '$2=="offline"{print $1}')
 
 find_usb_net_for_serial() {
-    local ser="$1" u bpath
+    local ser="$1" u
     [ -z "$ser" ] && return
     for u in /sys/class/net/usb* /sys/class/net/ncm* /sys/class/net/rndis* /sys/class/net/wwan*; do
         [ -d "$u" ] || continue
@@ -44,10 +41,106 @@ lookup_daemon_field() {
     jq -r --arg s "$ser" --arg f "$fld" '.[] | select(.serial == $s) | .[$f] // empty' /tmp/usb_devices.json 2>/dev/null | head -n 1
 }
 
-TETHER_IF=$(find_usb_net_for_serial "$(cat /sys/class/net/usb0/device/../serial 2>/dev/null)")
-[ -z "$TETHER_IF" ] && [ -d /sys/class/net/usb0 ] && TETHER_IF="usb0"
-TETHER_SERIAL=$(cat "/sys/class/net/${TETHER_IF:-usb0}/device/../serial" 2>/dev/null)
-TETHER_IP=$(ip -4 addr show dev "${TETHER_IF:-usb0}" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
+init_adb_context() {
+    [ -n "${_ADB_PROBED:-}" ] && return 0
+    _ADB_PROBED=1
+    ADB_RAW=$(timeout 2 adb devices 2>/dev/null || true)
+    ADB_ATTACHED=$(printf '%s\n' "$ADB_RAW" | awk '$2=="device"{print $1}')
+    ADB_UNAUTH=$(printf '%s\n' "$ADB_RAW" | awk '$2=="unauthorized"{print $1}')
+    ADB_OFFLINE=$(printf '%s\n' "$ADB_RAW" | awk '$2=="offline"{print $1}')
+
+    TETHER_IF=$(find_usb_net_for_serial "$(cat /sys/class/net/usb0/device/../serial 2>/dev/null)")
+    [ -z "$TETHER_IF" ] && [ -d /sys/class/net/usb0 ] && TETHER_IF="usb0"
+    TETHER_SERIAL=$(cat "/sys/class/net/${TETHER_IF:-usb0}/device/../serial" 2>/dev/null)
+    TETHER_IP=$(ip -4 addr show dev "${TETHER_IF:-usb0}" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
+}
+
+ensure_uhttpd_tls_cert() {
+    local crt="/etc/uhttpd.crt" key="/etc/uhttpd.key" lan_ip
+    if [ -s "$crt" ] && [ -s "$key" ]; then
+        if command -v openssl >/dev/null 2>&1; then
+            if openssl x509 -in "$crt" -noout >/dev/null 2>&1 && openssl rsa -in "$key" -check -noout >/dev/null 2>&1; then
+                return 0
+            fi
+        else
+            return 0
+        fi
+    fi
+
+    lan_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    rm -f "${crt}.tmp" "${key}.tmp"
+    if command -v openssl >/dev/null 2>&1; then
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
+            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" \
+            -addext "subjectAltName=DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip}" >/dev/null 2>&1 || \
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
+            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" >/dev/null 2>&1
+    elif command -v px5g >/dev/null 2>&1; then
+        px5g selfsigned -der -days 3650 -newkey rsa:2048 -keyout "${key}.tmp" -out "${crt}.tmp" \
+            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" >/dev/null 2>&1 || true
+    fi
+
+    if [ -s "${crt}.tmp" ] && [ -s "${key}.tmp" ]; then
+        chmod 644 "${crt}.tmp"
+        chmod 600 "${key}.tmp"
+        mv -f "${crt}.tmp" "$crt"
+        mv -f "${key}.tmp" "$key"
+        return 0
+    fi
+    rm -f "${crt}.tmp" "${key}.tmp"
+    return 1
+}
+
+port_is_listening() {
+    local p="$1"
+    netstat -ltn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" || ss -ltn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"
+}
+
+dufs_active_mount() {
+    awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts 2>/dev/null
+}
+
+emit_dufs_state_json() {
+    local conf="/etc/dufs.json" msg="${1:-}" rt_ip port path_cfg allow_up allow_del user_val pass_val has_auth enabled_val running_val mount_dir mounted_val eff_path url
+    if [ ! -f "$conf" ]; then
+        echo '{"status":"ok","enabled":false,"port":5000,"path":"/mnt/storage","allow_upload":true,"allow_delete":true,"user":"","pass":"","has_auth":false}' > "$conf" 2>/dev/null || true
+    fi
+    rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
+    path_cfg=$(jq -r '.path // "/mnt/storage"' "$conf" 2>/dev/null || echo "/mnt/storage")
+    allow_up=$(jq -r 'if .allow_upload == false then false else true end' "$conf" 2>/dev/null || echo true)
+    allow_del=$(jq -r 'if .allow_delete == false then false else true end' "$conf" 2>/dev/null || echo true)
+    user_val=$(jq -r '.user // ""' "$conf" 2>/dev/null || echo "")
+    pass_val=$(jq -r '.pass // ""' "$conf" 2>/dev/null || echo "")
+    has_auth=false
+    [ -n "$user_val" ] && [ -n "$pass_val" ] && has_auth=true
+    enabled_val=$(jq -r 'if .enabled == true then true else false end' "$conf" 2>/dev/null || echo false)
+    pgrep -x dufs >/dev/null 2>&1 && running_val=true || running_val=false
+    mount_dir=$(dufs_active_mount)
+    if [ -n "$mount_dir" ] && [ -d "$mount_dir" ]; then
+        mounted_val=true
+        eff_path="$mount_dir"
+    else
+        mounted_val=false
+        eff_path="$path_cfg"
+    fi
+    url="http://${rt_ip}:${port}/"
+    jq -cn \
+        --argjson enabled "$enabled_val" \
+        --argjson running "$running_val" \
+        --argjson port "$port" \
+        --arg path "$path_cfg" \
+        --arg eff_path "$eff_path" \
+        --argjson mounted "$mounted_val" \
+        --arg share_ip "$rt_ip" \
+        --arg url "$url" \
+        --argjson allow_upload "$allow_up" \
+        --argjson allow_delete "$allow_del" \
+        --arg user "$user_val" \
+        --argjson has_auth "$has_auth" \
+        --arg message "$msg" \
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,mounted:$mounted,share_ip:$share_ip,url:$url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,has_auth:$has_auth} + (if $message != "" then {message:$message} else {} end)'
+}
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
 if [ "$ACTION" = "export_keys" ]; then
@@ -133,7 +226,7 @@ fi
 # ==================== ACTION: SECURITY (GET / SET) ====================
 if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
     SEC_FILE="/etc/maxnet_security.json"
-    if [ ! -f "$SEC_FILE" ]; then
+    if [ ! -f "$SEC_FILE" ] || ! jq -e 'type=="object"' "$SEC_FILE" >/dev/null 2>&1; then
         DROPBEAR_EN=$(uci get dropbear.main.enable 2>/dev/null || echo 1)
         [ "$DROPBEAR_EN" = "1" ] && SSH_DEFAULT=true || SSH_DEFAULT=false
         SYN_EN=$(uci get firewall.@defaults[0].syn_flood 2>/dev/null || echo 1)
@@ -151,18 +244,23 @@ if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
 }
 EOF
     fi
-    cat "$SEC_FILE"
+    LIVE_HTTPS=false
+    if [ -n "$(uci -q get uhttpd.main.listen_https)" ] && port_is_listening 443; then
+        LIVE_HTTPS=true
+    fi
+    jq --argjson fh "$LIVE_HTTPS" '. + {"status":"ok","force_https":$fh,"https_listening":$fh}' "$SEC_FILE" 2>/dev/null || cat "$SEC_FILE"
     exit 0
 fi
 
 if [ "$ACTION" = "security_set" ]; then
     SEC_FILE="/etc/maxnet_security.json"
+    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":false}' > "$SEC_FILE"
     SSH_EN=$(echo "$POST_DATA" | jq -r '.ssh_enable // empty' 2>/dev/null)
     SESS_TO=$(echo "$POST_DATA" | jq -r '.session_timeout // empty' 2>/dev/null)
     SYN_FL=$(echo "$POST_DATA" | jq -r '.syn_flood // empty' 2>/dev/null)
     WAN_PING=$(echo "$POST_DATA" | jq -r '.wan_ping_drop // empty' 2>/dev/null)
     BRUTE_F=$(echo "$POST_DATA" | jq -r '.brute_force // empty' 2>/dev/null)
-    HTTPS_EN=$(echo "$POST_DATA" | jq -r '.force_https // empty' 2>/dev/null)
+    HTTPS_EN=$(echo "$POST_DATA" | jq -r 'if has("force_https") then (.force_https | tostring) else empty end' 2>/dev/null)
 
     if [ -n "$SSH_EN" ]; then
         if [ "$SSH_EN" = "true" ]; then
@@ -215,35 +313,65 @@ if [ "$ACTION" = "security_set" ]; then
         fi
     fi
 
+    HTTPS_ROLLBACK=""
+    NEED_UHTTPD_RESTART=0
     if [ -n "$HTTPS_EN" ]; then
+        # Always preserve HTTP :80 listener so WebUI cannot be locked out by TLS issues
+        if [ -z "$(uci -q get uhttpd.main.listen_http)" ]; then
+            uci add_list uhttpd.main.listen_http='0.0.0.0:80'
+            uci add_list uhttpd.main.listen_http='[::]:80'
+        fi
+
         if [ "$HTTPS_EN" = "true" ]; then
-            uci -q delete uhttpd.main.listen_https
-            uci add_list uhttpd.main.listen_https='0.0.0.0:443'
-            uci add_list uhttpd.main.listen_https='[::]:443'
-            uci set uhttpd.main.redirect_https=0
-            uci commit uhttpd
-            /etc/init.d/uhttpd restart >/dev/null 2>&1
+            if ensure_uhttpd_tls_cert; then
+                uci -q set uhttpd.main.cert='/etc/uhttpd.crt'
+                uci -q set uhttpd.main.key='/etc/uhttpd.key'
+                uci -q delete uhttpd.main.listen_https
+                uci add_list uhttpd.main.listen_https='0.0.0.0:443'
+                uci add_list uhttpd.main.listen_https='[::]:443'
+                uci set uhttpd.main.redirect_https=0
+                uci commit uhttpd
+                NEED_UHTTPD_RESTART=1
+            else
+                uci -q delete uhttpd.main.listen_https
+                uci set uhttpd.main.redirect_https=0
+                uci commit uhttpd
+                HTTPS_ROLLBACK="Unable to prepare valid SSL certificate and key; HTTPS rolled back safely to HTTP."
+            fi
         else
             uci -q delete uhttpd.main.listen_https
             uci set uhttpd.main.redirect_https=0
             uci commit uhttpd
-            /etc/init.d/uhttpd restart >/dev/null 2>&1
+            NEED_UHTTPD_RESTART=1
         fi
     fi
 
-    echo "$POST_DATA" | jq '. + {"status": "ok"}' > "$SEC_FILE" 2>/dev/null || echo "$POST_DATA" > "$SEC_FILE"
+    MERGED_SEC=$(echo "$POST_DATA" | jq -s '.[0] * .[1] + {"status": "ok"}' "$SEC_FILE" - 2>/dev/null)
+    [ -n "$MERGED_SEC" ] && echo "$MERGED_SEC" > "$SEC_FILE"
+
+    if [ -n "$HTTPS_ROLLBACK" ]; then
+        jq '. + {"force_https": false}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE"
+        jq -cn --arg msg "$HTTPS_ROLLBACK" '{status:"error",force_https:false,message:$msg}'
+        exit 0
+    fi
+
+    if [ "$NEED_UHTTPD_RESTART" -eq 1 ]; then
+        printf '{"status":"ok","force_https":%s,"restarting_uhttpd":true,"message":"Security policy saved; reloading web server safely."}\n' "$([ "$HTTPS_EN" = "true" ] && echo true || echo false)"
+        if [ -x /usr/lib/maxnet/apply_uhttpd_security.sh ]; then
+            start-stop-daemon -S -b -x /usr/lib/maxnet/apply_uhttpd_security.sh -- "$HTTPS_EN" </dev/null >/dev/null 2>&1 || true
+        else
+            start-stop-daemon -S -b -x /bin/sh -- -c "sleep 1; /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true" </dev/null >/dev/null 2>&1 || true
+        fi
+        exit 0
+    fi
+
     echo '{"status": "ok", "message": "Security policy saved and applied."}'
     exit 0
 fi
 
 # ==================== ACTION: DUFS (GET / SET) ====================
 if [ "$ACTION" = "dufs_get" ]; then
-    CONF_FILE="/etc/dufs.json"
-    if [ ! -f "$CONF_FILE" ]; then
-        echo '{"status":"ok","enabled":false,"port":5000,"path":"/mnt/storage","allow_upload":true,"allow_delete":true,"user":"","pass":"","has_auth":false}'
-    else
-        cat "$CONF_FILE"
-    fi
+    emit_dufs_state_json
     exit 0
 fi
 
@@ -270,15 +398,34 @@ if [ "$ACTION" = "dufs_set" ]; then
 
     ENABLED=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null)
     if [ "$ENABLED" = "true" ]; then
+        MOUNT_FOUND=$(dufs_active_mount)
+        if [ -z "$MOUNT_FOUND" ]; then
+            jq '. + {"force_local": true}' "$CONF_FILE" > "$CONF_FILE.tmp" && mv "$CONF_FILE.tmp" "$CONF_FILE"
+        fi
         /etc/init.d/dufs enable >/dev/null 2>&1
-        /etc/init.d/dufs restart >/dev/null 2>&1
+        /etc/init.d/dufs restart >/dev/null 2>&1 || /etc/init.d/dufs start >/dev/null 2>&1
+        DUFS_UP=0
+        for _d in 1 2 3 4; do
+            if pgrep -x dufs >/dev/null 2>&1; then
+                DUFS_UP=1
+                break
+            fi
+            sleep 0.5 2>/dev/null || sleep 1
+        done
+        if [ "$DUFS_UP" -ne 1 ]; then
+            emit_dufs_state_json "Dufs process failed to start; verify storage directory permissions and port availability." | jq '. + {status:"error"}'
+            exit 0
+        fi
+        emit_dufs_state_json "Dufs configuration updated and service running."
     else
         /etc/init.d/dufs stop >/dev/null 2>&1
         /etc/init.d/dufs disable >/dev/null 2>&1
+        emit_dufs_state_json "Dufs WebDAV service stopped."
     fi
-    echo '{"status":"ok","message":"Dufs configuration updated successfully."}'
     exit 0
 fi
+
+init_adb_context
 
 # ==================== ACTION: DEVICES (LIST ALL CONNECTED DEVICES) ====================
 if [ "$ACTION" = "devices" ]; then

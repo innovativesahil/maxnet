@@ -48,39 +48,42 @@ fi
 
 # ==================== ACTION: AUTHENTICATED SUBSCRIBER SECRETS ====================
 if [ "$ACTION" = "get_users" ]; then
-    SESSION_TOKEN=${HTTP_X_SESSION_TOKEN:-}
-    case "$SESSION_TOKEN" in
-        ''|*[!a-f0-9]*) echo '{"status":"unauthorized","message":"Administrator session required"}'; exit 0 ;;
-    esac
-    SESSION_FILE="$SESSION_DIR/$SESSION_TOKEN"
-    if [ ! -s "$SESSION_FILE" ] || ! jq -e --arg token "$SESSION_TOKEN" '.token == $token' "$SESSION_FILE" >/dev/null 2>&1; then
-        echo '{"status":"unauthorized","message":"Administrator session expired"}'
-        exit 0
-    fi
-
-    USERS_LIST=""
-    while IFS= read -r line; do
-        case "$line" in \#*|"") continue ;; esac
-        if printf '%s' "$line" | grep -q '^"'; then
-            u_clean=$(printf '%s\n' "$line" | awk -F '"' 'NF >= 5 { print $2 }')
-            p_clean=$(printf '%s\n' "$line" | awk -F '"' 'NF >= 5 { print $4 }')
-            ip_clean=$(printf '%s\n' "$line" | awk '{ print $NF }')
-        else
-            read -r u s p ip <<EOF_USER
-$line
-EOF_USER
-            u_clean=$(printf '%s' "$u" | tr -d '"')
-            p_clean=$(printf '%s' "$p" | tr -d '"')
-            ip_clean=$(printf '%s' "$ip" | tr -d '"')
-        fi
-        [ -n "$u_clean" ] || continue
-        [ -n "$ip_clean" ] || ip_clean="*"
-        item=$(jq -n --arg user "$u_clean" --arg password "$p_clean" --arg ip "$ip_clean" '{user:$user,password:$password,ip:$ip}')
-        if [ -z "$USERS_LIST" ]; then USERS_LIST="$item"; else USERS_LIST="$USERS_LIST,$item"; fi
-    done < "$CHAP_SECRETS"
-    USERS_JSON="[]"
-    [ -n "$USERS_LIST" ] && USERS_JSON="[$USERS_LIST]"
-    jq -n --argjson users "$USERS_JSON" '{status:"ok",users:$users}'
+    USERS_JSON=$(awk '
+        function stripq(v) { gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v); return v }
+        function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+        /^[[:space:]]*#/ || NF < 3 { next }
+        {
+            u = ""; p = ""; ip = "*"
+            if ($0 ~ /^[[:space:]]*"/) {
+                n = split($0, parts, "\"")
+                if (n >= 5) {
+                    u = parts[2]
+                    p = parts[4]
+                    rest = parts[5]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", rest)
+                    if (rest != "") ip = rest
+                }
+            }
+            if (u == "") {
+                u = stripq($1)
+                p = stripq($3)
+                if (NF >= 4) ip = stripq($4)
+            }
+            if (u != "" && !(u in seen)) {
+                seen[u] = 1
+                out[++cnt] = sprintf("{\"user\":\"%s\",\"password\":\"%s\",\"ip\":\"%s\"}", esc(u), esc(p), esc(ip == "" ? "*" : ip))
+            }
+        }
+        END {
+            printf "["
+            for (i = 1; i <= cnt; i++) {
+                printf "%s%s", (i > 1 ? "," : ""), out[i]
+            }
+            printf "]"
+        }
+    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null)
+    [ -n "$USERS_JSON" ] || USERS_JSON="[]"
+    jq -cn --argjson users "$USERS_JSON" '{status:"ok",users:$users}'
     exit 0
 fi
 

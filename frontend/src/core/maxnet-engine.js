@@ -162,7 +162,7 @@ let timer = null;
         if (!ct.includes("json")) return;
         const data = await res.json();
         if (data && data.status === 'ok') {
-          const host = data.hostname || (data.router && data.router.hostname) || 'MAXNET-GATEWAY';
+          const host = data.hostname || (data.router && data.router.hostname) || 'MAXNET';
           const firmware = String(data.firmware || '').trim();
           if (firmware && firmware.toLowerCase() !== 'unknown') {
             const version = firmware.toUpperCase().startsWith('V') ? firmware.toUpperCase() : `V${firmware}`;
@@ -176,7 +176,10 @@ let timer = null;
           }
           const titleEl = document.getElementById('loginDeviceHostTitle');
           if (titleEl) {
-            titleEl.textContent = host.toUpperCase();
+            titleEl.textContent = 'MAXNET';
+            if (host && host.toUpperCase() !== 'MAXNET') {
+              titleEl.title = host.toUpperCase();
+            }
           }
         }
       } catch (e) {
@@ -190,6 +193,9 @@ let timer = null;
         window._maxnetWs = null;
       }
       window._wsConnected = false;
+      window._lastRxBytes = undefined;
+      window._lastTxBytes = undefined;
+      window._lastTs = undefined;
       document.documentElement.style.overflow = 'hidden';
       document.body.style.overflow = 'hidden';
       document.getElementById('loginScreen').style.display = 'flex';
@@ -200,7 +206,7 @@ let timer = null;
       const passHint = document.getElementById('loginRootPassHint');
       if (passInp) {
         passInp.value = '';
-        passInp.placeholder = 'Checking router password status…';
+        passInp.placeholder = 'Enter password';
       }
       if (passHint) passHint.style.display = 'none';
       if (timer) clearInterval(timer);
@@ -209,8 +215,13 @@ let timer = null;
     }
 
     async function checkRootPasswordState() {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2000) : null;
       try {
-        const res = await fetch('/cgi-bin/auth?action=check_root_pass', { cache: 'no-store' });
+        const res = await fetch('/cgi-bin/auth?action=check_root_pass', {
+          cache: 'no-store',
+          ...(ctrl ? { signal: ctrl.signal } : {})
+        });
         const data = await res.json();
         const passwordState = [data.has_password, data.has_root_pass, data.has_root_password, data.root_password_set, data.root_pass_set, data.password_set, data.configured]
           .find(value => typeof value === 'boolean' || value === 0 || value === 1 || ['true', 'false', '0', '1'].includes(String(value).toLowerCase()));
@@ -220,20 +231,31 @@ let timer = null;
         const hint = document.getElementById('loginRootPassHint');
         const input = document.getElementById('loginPass');
         if (hint) hint.style.display = isUnset ? 'block' : 'none';
-        if (input) input.placeholder = isUnset ? 'No password set - leave blank' : 'Enter administrator password';
+        if (input) input.placeholder = isUnset ? 'No password set (leave blank)' : 'Enter password';
       } catch (e) {
         const hint = document.getElementById('loginRootPassHint');
         const input = document.getElementById('loginPass');
         if (hint) hint.style.display = 'none';
-        if (input) input.placeholder = 'Enter password if one is set; otherwise leave blank';
+        if (input) input.placeholder = 'Enter password';
+      } finally {
+        if (tid) clearTimeout(tid);
       }
     }
 
     function showDashboard() {
+      window._lastRxBytes = undefined;
+      window._lastTxBytes = undefined;
+      window._lastTs = undefined;
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        try { document.activeElement.blur(); } catch (e) {}
+      }
       document.documentElement.style.overflow = '';
       document.body.style.overflow = '';
       document.getElementById('loginScreen').style.display = 'none';
       document.getElementById('dashboardContainer').style.display = 'block';
+      window._savedSettingsScrollTop = 0;
+      const tabSetInit = document.getElementById('tabSettings');
+      if (tabSetInit) tabSetInit.scrollTop = 0;
       dismissPageLoader();
       if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
       
@@ -250,6 +272,8 @@ let timer = null;
           switchTab('settings', true, false);
           openSettingPage(sId, false);
         }
+      } else if (tabSetInit) {
+        requestAnimationFrame(() => { if (!window._currentSettingPage) tabSetInit.scrollTop = 0; });
       }
     }
 
@@ -320,8 +344,13 @@ let timer = null;
       const p = document.getElementById('loginPass').value;
       const errMsg = document.getElementById('loginErrMsg');
       const btn = document.getElementById('btnLogin');
+      const origBtnHtml = btn ? btn.innerHTML : '';
       errMsg.style.display = 'none';
-      if (btn) btn.disabled = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('is-loading');
+        btn.innerHTML = '<span style="display:inline-flex;align-items:center;justify-content:center;gap:8px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.75s" repeatCount="indefinite"/></path></svg><span>Signing in...</span></span>';
+      }
 
       try {
         let authPayload = null;
@@ -351,7 +380,11 @@ let timer = null;
         errMsg.innerText = 'Authentication error. Check gateway connection.';
         errMsg.style.display = 'block';
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('is-loading');
+          btn.innerHTML = origBtnHtml || 'Sign In';
+        }
       }
     }
 
@@ -616,6 +649,48 @@ let timer = null;
       return null;
     }
 
+    function polishPanelSurfaces(panelEl) {
+      if (!panelEl || panelEl.id === 'acc-operation-mode' || panelEl.id === 'acc-terminal-cli' || panelEl.id === 'acc-logs') return;
+      const body = panelEl.querySelector ? (panelEl.querySelector('.settings-card-body') || panelEl) : panelEl;
+      if (!body || body.dataset.mnPolished === '1') return;
+
+      const wrapRowsInContainer = (container) => {
+        if (!container || container.classList.contains('mn-surface-group')) return;
+        const children = Array.from(container.children);
+        let run = [];
+
+        const flushRun = () => {
+          if (run.length === 0) return;
+          const group = document.createElement('div');
+          group.className = 'mn-surface-group';
+          container.insertBefore(group, run[0]);
+          run.forEach((el) => group.appendChild(el));
+          run = [];
+        };
+
+        for (const child of children) {
+          if (child.tagName === 'INPUT' && child.type === 'hidden') {
+            continue;
+          }
+          if (child.classList && child.classList.contains('setting-row-item')) {
+            run.push(child);
+          } else {
+            flushRun();
+            if (child.tagName === 'DIV' && !child.classList.contains('mn-surface-group') && !child.classList.contains('setting-section-header') && !child.classList.contains('setting-section-divider')) {
+              const hasRows = child.querySelector && child.querySelector('.setting-row-item');
+              if (hasRows) {
+                wrapRowsInContainer(child);
+              }
+            }
+          }
+        }
+        flushRun();
+      };
+
+      wrapRowsInContainer(body);
+      body.dataset.mnPolished = '1';
+    }
+
     function openSettingPage(id, pushHistory = true) {
       if (!id) return;
       if (id.includes('&')) id = id.split('&')[0];
@@ -675,16 +750,15 @@ let timer = null;
           content.style.maxHeight = 'none';
           content.style.overflow = 'visible';
         }
+        if (typeof polishPanelSurfaces === 'function') {
+          polishPanelSurfaces(target);
+        }
       }
 
       if (homeView) homeView.style.display = 'none';
       if (pageView) pageView.style.display = 'block';
 
-      // Subnav action buttons (e.g. for notifications)
-      const notifSetBtn = document.getElementById('subnavNotifSettingsBtn');
-      const notifClrBtn = document.getElementById('subnavNotifClearBtn');
-      if (notifSetBtn) notifSetBtn.style.display = (id === 'acc-notifications') ? 'inline-flex' : 'none';
-      if (notifClrBtn) notifClrBtn.style.display = (id === 'acc-notifications') ? 'inline-flex' : 'none';
+
 
       // Ensure settings tab is active
       if (tabSettings && tabSettings.style.display === 'none') {
@@ -761,10 +835,11 @@ let timer = null;
       } else if (id === 'acc-network' || id === 'acc-static-leases') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchNetworkConfig === 'function') fetchNetworkConfig();
-        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
+        applyApModeRestrictions(_opModeState?.mode || 'router', _opModeState);
       } else if (id === 'acc-security') {
         document.body.classList.remove('terminal-active');
-        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
+        applyApModeRestrictions(_opModeState?.mode || 'router', _opModeState);
+        if (typeof fetchSecuritySettings === 'function') fetchSecuritySettings();
       } else if (id === 'acc-tailscale') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchTailscale === 'function') fetchTailscale();
@@ -788,16 +863,12 @@ let timer = null;
       } else if (id === 'acc-sessions') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchActiveSessions === 'function') fetchActiveSessions();
-      } else if (id === 'acc-security') {
-        document.body.classList.remove('terminal-active');
-        if (typeof fetchSecuritySettings === 'function') fetchSecuritySettings();
       } else if (id === 'acc-webui') {
         document.body.classList.remove('terminal-active');
         if (typeof initWebUiSettingsPage === 'function') initWebUiSettingsPage();
       } else if (id === 'acc-usb-wan') {
         document.body.classList.remove('terminal-active');
-        if (typeof loadUsbWanSettings === 'function') loadUsbWanSettings();
-        if (typeof fetchUsbWanStatus === 'function') fetchUsbWanStatus();
+        if (typeof loadUsbWanConfig === 'function') loadUsbWanConfig();
       } else if (id === 'acc-adb-device') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchAdbDeviceList === 'function') fetchAdbDeviceList();
@@ -820,12 +891,6 @@ let timer = null;
         tabSettings.scrollTo({ top: 0, behavior: 'instant' });
       } else {
         window.scrollTo({ top: 0, behavior: 'instant' });
-      }
-      if (id !== 'acc-operation-mode' && typeof hideOpModeSaveBar === 'function') {
-        hideOpModeSaveBar();
-      }
-      if (target && typeof enhanceAllSettingsSurfaces === 'function') {
-        enhanceAllSettingsSurfaces(target);
       }
       if (typeof updateRebootTopbarBadge === 'function') updateRebootTopbarBadge();
       if (typeof updateStagedChangesTopbar === 'function') updateStagedChangesTopbar();
@@ -1371,7 +1436,36 @@ let timer = null;
           if (arVal) arVal.textContent = data.load_balancing.auto_reconnect ? 'Enabled' : 'Disabled';
         }
 
-        renderUsbWanDevices(data.devices || []);
+        let devList = Array.isArray(data.devices) ? data.devices : [];
+        if (devList.length === 0 && window._lastDataCache) {
+          const cacheDevs = Array.isArray(window._lastDataCache.usb_devices) ? window._lastDataCache.usb_devices : [];
+          const netModems = cacheDevs.filter(u => u && !u.has_storage && u.device_type !== 'storage' && u.device_type !== 'pendrive' && u.device_type !== 'ssd');
+          if (netModems.length > 0) {
+            devList = netModems.map((u, idx) => ({
+              id: u.net_interface || `usb${idx}`,
+              name: u.model || u.raw_model || 'USB WAN Modem',
+              interface: u.net_interface || `usb${idx}`,
+              ip: u.dhcp_ip || u.ip || u.virtual_ip || window._lastDataCache?.network?.wan_ip || 'Connected',
+              weight: 100,
+              speed: u.standard || (u.speed_mbps >= 5000 ? 'USB 3.0' : 'USB 2.0'),
+              present: true,
+              status: 'connected'
+            }));
+          } else if (window._lastDataCache?.network?.uplink?.mode === 'usb_tether' && window._lastDataCache?.network?.uplink?.connected) {
+            const up = window._lastDataCache.network.uplink;
+            devList = [{
+              id: up.iface || 'usb0',
+              name: window._lastDataCache?.mobile?.model || 'USB 3.0 WAN Modem',
+              interface: up.iface || 'usb0',
+              ip: window._lastDataCache?.network?.wan_ip || up.ip || 'Connected',
+              weight: 100,
+              speed: up.speed_mbps >= 5000 ? 'USB 3.0' : 'USB WAN',
+              present: true,
+              status: 'connected'
+            }];
+          }
+        }
+        renderUsbWanDevices(devList);
       } catch (e) {
         console.warn('loadUsbWanConfig error:', e);
       }
@@ -1405,8 +1499,11 @@ let timer = null;
               <span class="setting-label-bold">${escapeHtml(d.name)} (${escapeHtml(d.interface)})</span>
               <span class="setting-label-sub">${subInfo}</span>
             </div>
-            <div class="setting-arrow-col">
-              <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+              <span class="mn-pill ${isConn ? 'mn-pill-good' : 'mn-pill-neutral'}">${isConn ? 'Online' : 'Standby'}</span>
+              <div class="setting-arrow-col">
+                <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+              </div>
             </div>
           </div>
         `;
@@ -1514,8 +1611,7 @@ function handleSettingsBack() {
       });
 
       window._currentSettingPage = null;
-      if (typeof hideOpModeSaveBar === 'function') hideOpModeSaveBar();
-      if (typeof closeOpModeSheet === 'function') closeOpModeSheet();
+      document.getElementById('opModeLanSaveBar')?.classList.remove('is-visible');
       updateSettingsPageActions(null);
       if (typeof setupTimer === 'function') setupTimer(true);
       if (typeof updateRebootTopbarBadge === 'function') updateRebootTopbarBadge();
@@ -1544,13 +1640,6 @@ function handleSettingsBack() {
 
     // Hardware Back / Browser Back / Swipe Back popstate listener
     window.addEventListener('popstate', (e) => {
-      // -1. If Operation Mode sheet modal is open, close it first!
-      const omSheet = document.getElementById('opModeSheetOverlay');
-      if (omSheet && omSheet.classList.contains('open')) {
-        closeOpModeSheet();
-        return;
-      }
-
       // 0. If factory reset modal is open, close it!
       const frModal = document.getElementById('factoryResetModalOverlay');
       if (frModal && frModal.style.display === 'flex') {
@@ -1709,18 +1798,6 @@ function handleSettingsBack() {
       }
     });
 
-    function updateSettingsGridLastVisibleBorder() {
-      const grid = document.getElementById('settingsGrid');
-      if (!grid) return;
-      const gridCards = Array.from(grid.querySelectorAll('.settings-nav-card'));
-      let lastVisible = null;
-      gridCards.forEach(c => {
-        c.classList.remove('om-last-visible');
-        if (c.style.display !== 'none') lastVisible = c;
-      });
-      if (lastVisible) lastVisible.classList.add('om-last-visible');
-    }
-
     function filterSettingsSearch(query) {
       const q = (query || '').toLowerCase().trim();
       const clearBtn = document.getElementById('settingsSearchClear');
@@ -1738,13 +1815,10 @@ function handleSettingsBack() {
         const text = (title + ' ' + desc + ' ' + searchData).toLowerCase();
         card.style.display = text.includes(q) ? 'flex' : 'none';
       });
-
-      const logoutCard = document.getElementById('card-logout');
-      const logoutWrap = document.getElementById('settingsLogoutWrap');
-      if (logoutCard && logoutWrap) {
-        logoutWrap.style.display = logoutCard.style.display === 'none' ? 'none' : '';
-      }
-      updateSettingsGridLastVisibleBorder();
+      document.querySelectorAll('#settingsGrid .mn-hub-section').forEach(sec => {
+        const anyVisible = Array.from(sec.querySelectorAll('.settings-nav-card')).some(c => c.style.display !== 'none');
+        sec.style.display = anyVisible ? '' : 'none';
+      });
     }
 
     function clearSettingsSearch() {
@@ -1810,6 +1884,11 @@ function handleSettingsBack() {
 
         if (!keepSubpage && window._currentSettingPage) {
           closeSettingPage(false);
+        }
+        if (!keepSubpage && tabSet) {
+          window._savedSettingsScrollTop = 0;
+          tabSet.scrollTop = 0;
+          requestAnimationFrame(() => { if (!window._currentSettingPage) tabSet.scrollTop = 0; });
         }
         if (typeof refreshOperationModeBadge === 'function') refreshOperationModeBadge();
         if (pushHistory && window.location.hash !== '#settings' && !window.location.hash.startsWith('#setting=')) {
@@ -1898,7 +1977,7 @@ function handleSettingsBack() {
         }
         if (!window._lastNotifBadgePoll || (Date.now() - window._lastNotifBadgePoll > 30000)) {
           window._lastNotifBadgePoll = Date.now();
-          fetch('/cgi-bin/webhooks?action=get_notifications')
+          apiFetch('/cgi-bin/webhooks?action=get_notifications')
             .then(r => r.json())
             .then(list => {
               if (Array.isArray(list)) updateNotificationBadge(list.length);
@@ -3080,7 +3159,13 @@ function handleSettingsBack() {
     let _topoPanY = 0;
 
     function zoomTopology(delta) {
-      _topoZoom = Math.min(2.5, Math.max(0.4, Math.round((_topoZoom + delta) * 100) / 100));
+      const prev = _topoZoom;
+      _topoZoom = Math.min(2.5, Math.max(0.5, Math.round((_topoZoom + delta) * 100) / 100));
+      if (prev > 0 && _topoZoom !== prev) {
+        const ratio = _topoZoom / prev;
+        _topoPanX = Math.round(_topoPanX * ratio);
+        _topoPanY = Math.round(_topoPanY * ratio);
+      }
       applyTopologyZoom();
     }
     function resetTopologyZoom() {
@@ -3090,7 +3175,19 @@ function handleSettingsBack() {
       window._topoUserInteracted = false;
       applyTopologyZoom();
     }
+    function clampTopoPan() {
+      const box = document.querySelector('#tabOverview .bw-box');
+      const boxW = (box && box.clientWidth) ? box.clientWidth : (window.innerWidth || 900);
+      const boxH = (box && box.clientHeight) ? box.clientHeight : (window.innerHeight || 600);
+      const scaleFactor = Math.max(1, _topoZoom);
+      const maxX = Math.max(220, boxW * 0.55 * scaleFactor);
+      const minY = -Math.round((scaleFactor > 1.05 ? (scaleFactor - 1) * boxH * 0.45 : 0) + Math.min(72, boxH * 0.14));
+      const maxY = Math.max(180, boxH * 0.55 * scaleFactor);
+      _topoPanX = Math.max(-maxX, Math.min(maxX, _topoPanX));
+      _topoPanY = Math.max(minY, Math.min(maxY, _topoPanY));
+    }
     function applyTopologyZoom() {
+      clampTopoPan();
       const svg = document.getElementById('usbBwSvg');
       const btn = document.getElementById('topoZoomResetBtn');
       if (svg) {
@@ -3158,6 +3255,7 @@ function handleSettingsBack() {
     let _lastTapTime = 0;
 
     function applyTopoTransform(animate = false) {
+      clampTopoPan();
       const svg = document.getElementById('usbBwSvg');
       if (!svg) return;
       svg.style.transition = animate ? 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)' : 'none';
@@ -3434,17 +3532,17 @@ function handleSettingsBack() {
     function renderInfoRow(iconSvg, label, value, copyText) {
       if (!value || value === '' || value === '--') return '';
       const copyBtnHtml = copyText ? `
-        <button type="button" class="topo-copy-btn" title="Copy to clipboard" onclick="navigator.clipboard.writeText('${copyText}');if(typeof showToast==='function')showToast('Copied to clipboard');">
-          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+        <button type="button" class="topo-copy-btn" data-copy="${escapeHtml(String(copyText))}" data-label="${escapeHtml(label)}" title="Copy ${escapeHtml(label)}" onclick="navigator.clipboard.writeText(this.dataset.copy||'');this.classList.add('is-copied');setTimeout(()=>this.classList.remove('is-copied'),1100);if(typeof showToast==='function')showToast('Copied '+(this.dataset.label||'value'),'success');">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
         </button>` : '';
       return `
         <div class="topo-info-row">
           <div class="topo-info-label">
-            ${iconSvg}
-            <span>${label}</span>
+            <span class="topo-info-icon-wrap">${iconSvg}</span>
+            <span>${escapeHtml(label)}</span>
           </div>
           <div class="topo-info-val">
-            <span>${value}</span>
+            <span>${escapeHtml(String(value))}</span>
             ${copyBtnHtml}
           </div>
         </div>
@@ -3469,6 +3567,37 @@ function handleSettingsBack() {
       const titleEl = document.getElementById('topoNodeDetailTitle');
       const subEl = document.getElementById('topoNodeDetailSub');
       const badgeEl = document.getElementById('topoNodeDetailStatusBadge');
+      function getInitialGatewayHostIp() {
+        return (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip)
+          || (window.location && window.location.hostname)
+          || '10.0.0.1';
+      }
+      function formatWanModeLabel(rawMode) {
+        const s = String(rawMode || '').trim();
+        if (!s) return 'USB 3.0 Tether';
+        const upper = s.toUpperCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+        if (upper === 'FAILOVER SINGLE ACTIVE') return 'Failover (Single Active)';
+        if (upper === 'AUTO MERGE') return 'Auto Merge';
+        if (upper === 'BALANCED' || upper === 'LOAD BALANCE') return 'Load Balance';
+        if (upper.includes('USB')) return s;
+        return s.replace(/[_-]+/g, ' ').toLowerCase().replace(/\b\w/g, ch => ch.toUpperCase());
+      }
+      function formatTotalMbToHuman(valStr) {
+        const num = parseFloat(valStr);
+        if (!Number.isFinite(num) || num <= 0) return '';
+        return typeof fmtBytes === 'function' ? fmtBytes(num * 1048576) : `${num.toFixed(1)} MB`;
+      }
+      function formatUplinkPortLabel(rawPort) {
+        const s = String(rawPort || '').trim();
+        if (!s) return 'LAN Port';
+        const lanMatch = s.match(/^root[-_\s]*lan\s*(\d+)$/i);
+        if (lanMatch) return `Main Router · LAN ${lanMatch[1]}`;
+        if (/^root[-_\s]*wifi/i.test(s)) return 'Main Router · Wi-Fi';
+        const portLanMatch = s.match(/^lan\s*(\d+)$/i);
+        if (portLanMatch) return `LAN ${portLanMatch[1]}`;
+        return s;
+      }
+
       const iconBox = document.getElementById('topoNodeDetailIconBox');
       const bodyEl = document.getElementById('topoNodeDetailBody');
 
@@ -3531,9 +3660,10 @@ function handleSettingsBack() {
 
           const wanIp = isRepeater ? rep.ip : (activeLink?.ip || target.ip || '10.228.157.1');
           const wanGw = isRepeater ? (rep.gateway || '--') : (activeLink?.gw || '10.228.157.148');
-          const wanMode = isRepeater ? 'Wireless Bridge' : (ml.mode || 'USB 3.0 Tether');
+          const wanMode = isRepeater ? 'Wireless Bridge' : formatWanModeLabel(ml.mode || 'USB 3.0 Tether');
           const wanSpeed = (activeLink?.speed_mbps || ml.combined_speed_mbps || 0) + ' Mbps';
-          const totalMb = cache.traffic?.wan_total_mb ? (cache.traffic.wan_total_mb + ' MB') : (cache.lifetime_traffic?.lifetime_total_gb ? (cache.lifetime_traffic.lifetime_total_gb + ' GB') : '--');
+          const totalMb = (cache.traffic?.wan_total_mb && formatTotalMbToHuman(cache.traffic.wan_total_mb))
+            || (cache.lifetime_traffic?.lifetime_total_gb ? `${parseFloat(cache.lifetime_traffic.lifetime_total_gb).toFixed(2)} GB` : '--');
 
           rows += renderInfoRow(iconLink, 'Connection Mode', wanMode);
           rows += renderInfoRow(iconIp, 'Uplink IP', wanIp, wanIp);
@@ -3544,15 +3674,14 @@ function handleSettingsBack() {
       }
       // CASE 2: Main / Root Router / Local Mesh Node
       else if (target.id === 'root' || (target.type === 'router' && !target.uplinkPort)) {
-        const isMeshSelf = cache.operation_mode === 'mesh_node' || target.operation_mode === 'mesh_node' || target.type === 'mesh_node';
-        const isApSelf = cache.operation_mode === 'ap' || target.operation_mode === 'ap';
+        const detectedMode = cache.operation_mode || target.operation_mode || _opModeState?.mode || ((cache.repeater && cache.repeater.connected) ? 'repeater' : (target.type === 'mesh_node' ? 'mesh_node' : 'router'));
         title = router.hostname || target.name || 'MAXNET';
-        sub = isMeshSelf ? 'Mesh Node' : (isApSelf ? 'Access Point' : 'Main Router');
+        sub = (typeof getRoleDisplayLabel === 'function') ? getRoleDisplayLabel(detectedMode) : 'Main Router';
         statusText = 'ONLINE';
         badgeClass = 'card-badge emerald';
         iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>';
 
-        const ip = target.ip || router.ip || '10.0.0.1';
+        const ip = target.ip || router.ip || getInitialGatewayHostIp();
         const mac = target.mac || router.mac || '--';
         const fw = cache.firmware || 'v2.2.59';
         const uptime = router.uptime || cache.uptime || '--';
@@ -3569,7 +3698,8 @@ function handleSettingsBack() {
         const rawTemp = (router.temp_c !== undefined) ? router.temp_c : (cache.temp_c !== undefined ? cache.temp_c : (cache.system_info?.temperature || null));
         const tempVal = rawTemp ? `${Math.round(Number(rawTemp))}°C` : (document.getElementById('topoDockTemp')?.textContent || '39°C');
 
-        const clientCount = clients.length + ' Connected';
+        const activeClientsList = clients.filter(c => c && !c.is_self && c.connected !== false);
+        const clientCount = activeClientsList.length + ' Connected';
 
         rows += renderInfoRow(iconIp, 'Management IP', ip, ip);
         rows += renderInfoRow(iconMac, 'Hardware MAC', mac, mac);
@@ -3599,7 +3729,7 @@ function handleSettingsBack() {
 
         const ip = target.ip || t.lan_ip || matchedMeshAp?.ip || '--';
         const mac = target.mac || matchedMeshAp?.device_id || '--';
-        const uplink = target.uplinkPort ? target.uplinkPort.toUpperCase() : 'LAN Port';
+        const uplink = target.uplinkPort ? formatUplinkPortLabel(target.uplinkPort) : 'LAN Port';
         const wifi2 = target.wifi?.radio_2g?.ssid || t.wifi?.radio_2g?.ssid || '';
         const wifi5 = target.wifi?.radio_5g?.ssid || t.wifi?.radio_5g?.ssid || '';
         const wifiClientsCnt = (target.wireless_clients || t.wifi_stations || []).length;
@@ -3643,20 +3773,26 @@ function handleSettingsBack() {
       // CASE 4: USB Storage
       else if (target.type === 'storage' || target.device_type === 'storage') {
         const stor = cache.usb_storage || {};
-        title = target.name || stor.name || stor.model || 'USB Storage';
-        sub = stor.mount_point || '/mnt/usb';
+        const uDevs = Array.isArray(cache.usb_devices) ? cache.usb_devices : [];
+        const matchedStorDev = uDevs.find(u => u && (u.device_type === 'storage' || u.device_type === 'pendrive' || u.device_type === 'ssd' || u.has_storage)) || {};
+        title = target.name || matchedStorDev.raw_model || matchedStorDev.model || stor.name || 'USB Storage';
+        sub = stor.mount_point || matchedStorDev.mount_point || '/mnt/pendrive';
         statusText = stor.mounted ? 'MOUNTED' : 'READY';
         badgeClass = stor.mounted ? 'card-badge emerald' : 'card-badge amber';
         iconSvg = iconDrive;
 
-        const cap = (stor.used || '--') + ' / ' + (stor.total || '--') + (stor.use_pct ? ` (${stor.use_pct}%)` : '');
-        const devNode = stor.device || '/dev/sda1';
-        const share = '\\10.0.0.1\share';
+        const cap = (stor.used || '--') + ' / ' + (stor.total || target.size || '--') + (stor.use_pct ? ` (${stor.use_pct}%)` : '');
+        const devNode = stor.device || matchedStorDev.device || '/dev/sda1';
+        const busSpd = Number(target.speed_mbps || matchedStorDev.speed_mbps || 0);
+        const busLabel = busSpd >= 5000 ? 'USB 3.0 (5 Gbps)' : (busSpd > 0 && busSpd < 5000 ? 'USB 2.0 (480 Mbps)' : (matchedStorDev.standard || 'USB Storage'));
+        const lanHost = net.lan_ip || window.location.hostname || '10.0.0.1';
+        const shareName = stor.share_name || matchedStorDev.share_name || 'Pendrive';
+        const share = `\\\\${lanHost}\\${shareName}`;
 
         rows += renderInfoRow(iconDrive, 'Capacity', cap);
         rows += renderInfoRow(iconPort, 'Storage Device', devNode);
-        rows += renderInfoRow(iconSpeed, 'Bus Interface', 'USB 3.0');
-        rows += renderInfoRow(iconLink, 'Network Share', share, '\\10.0.0.1\share');
+        rows += renderInfoRow(iconSpeed, 'Bus Interface', busLabel);
+        rows += renderInfoRow(iconLink, 'Network Share', share, share);
       }
       // CASE 5: USB Hub
       else if (target.type === 'hub') {
@@ -3712,7 +3848,8 @@ function handleSettingsBack() {
         iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 
         const connType = (target.band || liveClient?.band || liveClient?.wifi) ? 'Wi-Fi Wireless' : 'Ethernet Cable';
-        const speed = (target.linkSpeed || liveClient?.rate || liveClient?.link_speed) ? `${target.linkSpeed || liveClient?.rate || liveClient?.link_speed} Mbps` : 'Auto';
+        const rawSpeedVal = target.linkSpeed || liveClient?.rate || liveClient?.link_speed;
+        const speed = rawSpeedVal ? (/mbps|gbps|kbps|bit\/s/i.test(String(rawSpeedVal)) ? String(rawSpeedVal) : `${rawSpeedVal} Mbps`) : 'Auto';
         const leaseTime = liveClient?.lease_expires || liveClient?.lease || '--';
 
         rows += renderInfoRow(iconIp, 'IP Address', ip, ip !== '--' ? ip : null);
@@ -3724,15 +3861,51 @@ function handleSettingsBack() {
         }
       }
 
+      const pillCls = badgeClass.includes('red')
+        ? 'mn-pill mn-pill-poor'
+        : (badgeClass.includes('amber')
+          ? 'mn-pill mn-pill-fair'
+          : (badgeClass.includes('zinc') ? 'mn-pill mn-pill-neutral' : 'mn-pill mn-pill-good'));
+
       if (titleEl) titleEl.textContent = title;
       if (subEl) subEl.textContent = sub;
       if (badgeEl) {
         badgeEl.textContent = statusText;
-        badgeEl.className = badgeClass;
+        badgeEl.className = pillCls;
       }
       if (iconBox) iconBox.innerHTML = iconSvg;
       if (bodyEl) {
-        bodyEl.innerHTML = `<div class="topo-info-list">${rows}</div>`;
+        bodyEl.innerHTML = `<div class="mn-surface-group topo-info-list">${rows}</div>`;
+      }
+
+      const footerEl = document.getElementById('topoNodeDetailFooter');
+      if (footerEl) {
+        const actions = [];
+        if (target.id === 'root' || (target.type === 'router' && !target.uplinkPort)) {
+          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-sys-info')">Device Info</button>`);
+          actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-network')">Network Settings</button>`);
+        } else if (target.type === 'wan' || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge') {
+          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-usb-wan')">USB WAN</button>`);
+          actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-operation-mode')">Operation Mode</button>`);
+        } else if (target.type === 'storage' || target.device_type === 'storage') {
+          const dufsHost = net.lan_ip || window.location.hostname || getInitialGatewayHostIp();
+          const dufsPort = document.getElementById('dufsPortInput')?.value || 5000;
+          actions.push(`<a class="mn-btn" href="http://${escapeHtml(dufsHost)}:${escapeHtml(String(dufsPort))}/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">File Manager</a>`);
+          actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-smb-storage')">Storage Settings</button>`);
+        } else if (isPort || target.portId || target.label?.startsWith('LAN') || target.label?.startsWith('WAN')) {
+          actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="openTopoNodeSettings()">Topology Mapping</button>`);
+        } else if (target.type === 'mesh_node' || target.type === 'ap') {
+          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-mesh-network')">Mesh Network</button>`);
+        } else if (target.ip && target.ip !== '--') {
+          actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="openTopoNodeClientPage()">Manage Client</button>`);
+        }
+        if (actions.length > 0) {
+          footerEl.innerHTML = actions.join('');
+          footerEl.style.display = 'flex';
+        } else {
+          footerEl.innerHTML = '';
+          footerEl.style.display = 'none';
+        }
       }
 
       overlay.style.display = 'flex';
@@ -4802,12 +4975,12 @@ function drawStorageIconSmall(x, y, color, parent) {
       const isSwitch = node.type === 'switch';
 
       if (node.type === 'device') {
-        const w = isPhone ? 160 : (isTablet ? 180 : 200);
-        const h = 36;
+        const w = isPhone ? 138 : (isTablet ? 166 : 192);
+        const h = 42;
         node._layout = {
           w: w,
           h: h,
-          subtreeW: w + 20,
+          subtreeW: w + 10,
           subtreeH: h,
           children: []
         };
@@ -4815,12 +4988,12 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       if (node.type === 'storage') {
-        const w = isPhone ? 160 : (isTablet ? 180 : 200);
-        const h = 38;
+        const w = isPhone ? 142 : (isTablet ? 170 : 194);
+        const h = 44;
         node._layout = {
           w: w,
           h: h,
-          subtreeW: w + 20,
+          subtreeW: w + 10,
           subtreeH: h,
           children: []
         };
@@ -4867,10 +5040,10 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       // Router / AP / Switch
-      const rtrW = isPhone ? 220 : (isTablet ? 250 : 280);
-      const headerH = 40;
-      const portBayH = 32;
-      const rtrH = headerH + portBayH; // 72px
+      const rtrW = isPhone ? 226 : (isTablet ? 258 : 288);
+      const headerH = 44;
+      const portBayH = 38;
+      const rtrH = headerH + portBayH; // 82px
 
       // Auto-collapse if >8 descendants and not manually toggled
       const clientCount = computeSubtreeClientCount(node);
@@ -4912,11 +5085,11 @@ function drawStorageIconSmall(x, y, color, parent) {
           window._topoWifiExpanded[node.id] = true;
         }
         const isExpanded = !!window._topoWifiExpanded[node.id];
-        const clientCardW = 120;
-        const clientCardH = 30;
-        const clientGapY = 38;
+        const clientCardW = isPhone ? 132 : 148;
+        const clientCardH = 34;
+        const clientGapY = 42;
         const totalH = isExpanded ? (wClients.length * clientGapY) : 0;
-        const subW = isExpanded ? (clientCardW + 36) : 0;
+        const subW = isExpanded ? (clientCardW + 22) : 0;
         if (isExpanded) {
           children.push({
             type: 'wifi_cluster',
@@ -5015,7 +5188,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         }
       }
 
-      const gapX = isPhone ? 20 : (isTablet ? 30 : 40);
+      const gapX = isPhone ? 12 : (isTablet ? 22 : 34);
       let sumChildW = 0;
       let maxChildH = 0;
       children.forEach((c, i) => {
@@ -5024,8 +5197,8 @@ function drawStorageIconSmall(x, y, color, parent) {
         if (c.subtreeH > maxChildH) maxChildH = c.subtreeH;
       });
 
-      const subtreeW = Math.max(rtrW + 20, sumChildW);
-      const layerGapY = isPhone ? 50 : (isTablet ? 60 : 70);
+      const subtreeW = Math.max(rtrW + 14, sumChildW);
+      const layerGapY = isPhone ? 46 : (isTablet ? 58 : 68);
       const subtreeH = rtrH + (children.length > 0 ? (layerGapY + maxChildH) : 0);
 
       node._layout = {
@@ -5326,7 +5499,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const svg = document.getElementById("usbBwSvg");
       if (!svg) return;
       svg.innerHTML = "";
-      svg.setAttribute("preserveAspectRatio", "xMidYMin meet");
+      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
 
       const box = svg.parentElement;
       const boxW = (box ? box.clientWidth : 0);
@@ -5342,25 +5515,25 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       // Explicit Monochrome Theme Palette (zero transparent fills, high contrast black & gray)
       const topoTheme = {
-        cardBg: isLight ? "#ffffff" : "#13151f",
-        cardBgAlt: isLight ? "#f8fafc" : "#181a26",
-        cardBorder: isLight ? "#cbd5e1" : "rgba(255, 255, 255, 0.16)",
-        cardBorderIdle: isLight ? "#e2e8f0" : "rgba(255, 255, 255, 0.08)",
-        borderActive: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        borderLan: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        borderSwitch: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        borderAp: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        borderDev: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        borderWifi: isLight ? "#64748b" : "rgba(255, 255, 255, 0.34)",
-        textMain: isLight ? "#09090b" : "#f4f4f5",
-        textDim: isLight ? "#475569" : "#a1a1aa",
-        textMuted: isLight ? "#64748b" : "#71717a",
-        conduitIdle: isLight ? "rgba(0, 0, 0, 0.15)" : "rgba(255, 255, 255, 0.15)",
-        cardShadow: isLight ? "drop-shadow(0 2px 4px rgba(0,0,0,0.06))" : "drop-shadow(0 2px 6px rgba(0,0,0,0.5))"
+        cardBg: isLight ? "#ffffff" : "#0e1014",
+        cardBgAlt: isLight ? "#f8f9fb" : "#15181e",
+        cardBorder: isLight ? "#c6cedb" : "#262c36",
+        cardBorderIdle: isLight ? "#dde3ec" : "#1a1f27",
+        borderActive: isLight ? "#0f9d68" : "#10b981",
+        borderLan: isLight ? "#0284c7" : "#38bdf8",
+        borderSwitch: isLight ? "#64748b" : "#94a3b8",
+        borderAp: isLight ? "#7c3aed" : "#a855f7",
+        borderDev: isLight ? "#0f9d68" : "#10b981",
+        borderWifi: isLight ? "#0284c7" : "#38bdf8",
+        textMain: isLight ? "#111418" : "#f3f5f8",
+        textDim: isLight ? "#5c6573" : "#9aa3b2",
+        textMuted: isLight ? "#7a8494" : "#687282",
+        conduitIdle: isLight ? "rgba(17, 20, 24, 0.14)" : "rgba(255, 255, 255, 0.14)",
+        cardShadow: isLight ? "drop-shadow(0 3px 10px rgba(17,20,24,0.07))" : "drop-shadow(0 6px 18px rgba(0,0,0,0.65))"
       };
 
       if (!window._topoTree) {
-        const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+        const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
         const currentMac = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_mac) || '--';
         window._topoTree = normalizeTopologyTree(window._topologyLayers, currentLanIp, currentMac);
       }
@@ -5479,7 +5652,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (prefs.showWan && hasAnyWan) {
 
         const isRepeaterActive = isRepeaterActiveWan && !isUsbActiveWan && !isApBridgeWan;
-        const wanW = isRepeaterActive ? (isPhone ? 234 : (isTablet ? 254 : 274)) : (isPhone ? 210 : (isTablet ? 230 : 250));
+        const wanW = isRepeaterActive ? (isPhone ? 248 : (isTablet ? 270 : 292)) : (isPhone ? 210 : (isTablet ? 230 : 250));
         const wanH = 34;
         const wanX = rtrCenterX - wanW / 2;
         const wanY = rootY - 96;
@@ -5556,7 +5729,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         // WAN wire midpoint calculations
         const wireMidY = (wanY + wanH + rootY) / 2;
 
-        const displaySsid = (repInfo.ssid && repInfo.ssid.length > 10) ? (repInfo.ssid.substring(0, 9) + '…') : (repInfo.ssid || "Wi-Fi");
+        const displaySsid = (repInfo.ssid && repInfo.ssid.length > 19) ? (repInfo.ssid.substring(0, 18) + '…') : (repInfo.ssid || "Wi-Fi");
         const wanTitleStr = isMeshBridgeWan ? "MESH UPLINK" : (isApBridgeWan ? "AP BRIDGE" : (isUsbActiveWan ? "WAN" : (isRepeaterActive ? `REPEATER: ${displaySsid}` : "WAN ETHERNET")));
         const effectiveWanIp = isApBridgeWan
           ? (liveWanIpStr || "Main Router")
@@ -5591,12 +5764,21 @@ function drawStorageIconSmall(x, y, color, parent) {
           y: wanY,
           width: wanW,
           height: wanH,
-          rx: 8,
-          ry: 8,
+          rx: 11,
+          ry: 11,
           fill: topoTheme.cardBg,
           stroke: topoTheme.cardBorder,
           "stroke-width": 1.3,
           style: `filter:${topoTheme.cardShadow};`
+        }, wanG);
+        mk("rect", {
+          x: wanX + 14,
+          y: wanY,
+          width: wanW - 28,
+          height: 2,
+          rx: 1,
+          fill: wanWireCol,
+          opacity: 0.85
         }, wanG);
 
         // Detect connected USB device type: mobile phone vs storage/pendrive
@@ -5728,52 +5910,64 @@ function drawStorageIconSmall(x, y, color, parent) {
             y: l.y,
             width: devW,
             height: devH,
-            rx: 6,
-            ry: 6,
+            rx: 10,
+            ry: 10,
             fill: topoTheme.cardBg,
             stroke: isNodeOnline ? topoTheme.cardBorder : topoTheme.cardBorderIdle,
-            "stroke-width": 1.2,
+            "stroke-width": 1.25,
             style: `filter:${topoTheme.cardShadow};` + (isNodeOnline ? "" : "opacity:0.75;")
           }, devG);
 
-          // 20px icon box with 8px gap
-          const iconBoxX = devBoxX + 6;
-          const iconBoxY = l.y + (devH - 24) / 2;
+          const iconBoxX = devBoxX + 7;
+          const iconBoxY = l.y + (devH - 26) / 2;
           mk("rect", {
             x: iconBoxX,
             y: iconBoxY,
-            width: 24,
-            height: 24,
-            rx: 4,
-            ry: 4,
-            fill: isLight ? "rgba(0,0,0,0.025)" : "rgba(255,255,255,0.025)"
+            width: 26,
+            height: 26,
+            rx: 7,
+            ry: 7,
+            fill: topoTheme.cardBgAlt,
+            stroke: topoTheme.cardBorderIdle,
+            "stroke-width": 0.8
           }, devG);
-          drawLanClientDeviceIcon(iconBoxX + 12, iconBoxY + 12, devClass, devG);
+          drawLanClientDeviceIcon(iconBoxX + 13, iconBoxY + 13, devClass, devG);
 
-          const textStartX = devBoxX + 38;
+          const textStartX = devBoxX + 40;
           let devName = resolveDeviceDisplayName(dev);
           const maxChars = isPhone ? 12 : 16;
           if (devName.length > maxChars) devName = devName.substring(0, maxChars - 1) + "\u2026";
 
+          const devIpClipId = `clip_leaf_${String(nodeId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+          const devClip = mk("clipPath", { id: devIpClipId }, defs);
+          mk("rect", { x: textStartX, y: l.y, width: Math.max(40, devW - 50), height: devH }, devClip);
+
           mk("text", {
             x: textStartX,
-            y: l.y + 14,
-            style: `font-size:9px; font-weight:800; font-family:var(--font-mono); fill:${isNodeOnline ? topoTheme.textMain : topoTheme.textDim};`
+            y: l.y + 17.5,
+            "clip-path": `url(#${devIpClipId})`,
+            style: `font-size:9.8px; font-weight:700; font-family:var(--font-family); fill:${isNodeOnline ? topoTheme.textMain : topoTheme.textDim};`
           }, devG).textContent = devName;
 
+          const rawLeafIp = String(dev.ip || "").split(/[\s,]+/)[0].replace(/\/\d+$/, '');
+          const leafIpLimit = isPhone ? 15 : 17;
+          const shortLeafIp = rawLeafIp.length > leafIpLimit ? (rawLeafIp.substring(0, leafIpLimit - 1) + "\u2026") : rawLeafIp;
           mk("text", {
             x: textStartX,
-            y: l.y + 26,
-            style: `font-size:8px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
-          }, devG).textContent = dev.ip || "";
+            y: l.y + 30.5,
+            "clip-path": `url(#${devIpClipId})`,
+            style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+          }, devG).textContent = shortLeafIp;
 
-          // Status dot at top-left: online = green, offline = gray, blocked = red
           const isDevBlocked = (typeof blockedIps !== 'undefined' && blockedIps.has(dev.ip)) || !!dev.blocked;
           const devStatusCol = isDevBlocked ? "#ef4444" : (isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b"));
+          if (isNodeOnline && !isDevBlocked) {
+            mk("circle", { cx: devBoxX + devW - 8, cy: l.y + 8, r: 4.2, fill: "rgba(16,185,129,0.18)" }, devG);
+          }
           mk("circle", {
-            cx: devBoxX + devW - 6,
-            cy: l.y + 6,
-            r: 2.0,
+            cx: devBoxX + devW - 8,
+            cy: l.y + 8,
+            r: 2.2,
             class: (isNodeOnline && !isDevBlocked) ? "topo-pulse-dot" : "",
             fill: devStatusCol
           }, devG);
@@ -5804,12 +5998,21 @@ function drawStorageIconSmall(x, y, color, parent) {
             y: storY,
             width: storW,
             height: storH,
-            rx: 7,
-            ry: 7,
+            rx: 10,
+            ry: 10,
             fill: topoTheme.cardBg,
-            stroke: "#c084fc",
-            "stroke-width": 1.3,
+            stroke: topoTheme.cardBorder,
+            "stroke-width": 1.25,
             style: `filter:${topoTheme.cardShadow};`
+          }, storG);
+          mk("rect", {
+            x: storX + 12,
+            y: storY,
+            width: storW - 24,
+            height: 2,
+            rx: 1,
+            fill: "#a855f7",
+            opacity: 0.85
           }, storG);
 
           const iconBoxX = storX + 6;
@@ -6045,7 +6248,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         const rtrW = l.w;
         const rtrH = l.h;
         const rtrX = l.x;
-        const headerH = 40;
+        const headerH = 44;
 
         const chassisG = mk("g", {
           class: `${isRoot ? "topo-root-chassis" : "topo-ap-node"} ${isNodeOnline ? '' : 'topo-offline-node'} ${isLayerDimmed ? 'topo-dimmed' : ''}`,
@@ -6066,45 +6269,58 @@ function drawStorageIconSmall(x, y, color, parent) {
           y: l.y,
           width: rtrW,
           height: rtrH,
-          rx: 8,
-          ry: 8,
+          rx: 12,
+          ry: 12,
           fill: topoTheme.cardBg,
-          stroke: isNodeOnline ? topoTheme.cardBorder : topoTheme.cardBorderIdle,
-          "stroke-width": 1.4,
-          style: `filter:${isLight ? 'drop-shadow(0 3px 8px rgba(0,0,0,0.06))' : 'drop-shadow(0 4px 12px rgba(0,0,0,0.45))'};`
+          stroke: isNodeOnline ? (isRoot ? topoTheme.borderActive : topoTheme.cardBorder) : topoTheme.cardBorderIdle,
+          "stroke-width": isRoot ? 1.6 : 1.35,
+          style: `filter:${topoTheme.cardShadow};`
         }, chassisG);
 
-        // Fixed 32px icon container box with 8px gap before text
-        const rtrIconBoxX = rtrX + 6;
-        const rtrIconBoxY = l.y + 6;
-        const rtrIconBoxW = 32;
-        const rtrIconBoxH = 32;
+        // Subtle top accent bar for visual hierarchy
+        mk("rect", {
+          x: rtrX + 14,
+          y: l.y,
+          width: rtrW - 28,
+          height: 2.2,
+          rx: 1.1,
+          fill: isRoot ? "#10b981" : nodeLayerColor,
+          opacity: isNodeOnline ? 0.85 : 0.25
+        }, chassisG);
+
+        // Fixed 30px tinted squircle icon container
+        const rtrIconBoxX = rtrX + 8;
+        const rtrIconBoxY = l.y + 7;
+        const rtrIconBoxW = 30;
+        const rtrIconBoxH = 30;
         mk("rect", {
           x: rtrIconBoxX,
           y: rtrIconBoxY,
           width: rtrIconBoxW,
           height: rtrIconBoxH,
-          rx: 5,
-          ry: 5,
-          fill: isLight ? "rgba(0,0,0,0.025)" : "rgba(255,255,255,0.025)"
+          rx: 8,
+          ry: 8,
+          fill: topoTheme.cardBgAlt,
+          stroke: topoTheme.cardBorderIdle,
+          "stroke-width": 0.9
         }, chassisG);
 
         const isMeshNode = (node.type === 'mesh_node' || node.mode === 'mesh_node' || (isRoot && (d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node')));
         if (isMeshNode) {
-          drawMeshNodeIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
+          drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, "#a855f7", chassisG);
         } else if (isRoot) {
-          drawRouterBoxIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
+          drawRouterBoxIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, "#10b981", chassisG);
         } else if (isSwitch) {
-          drawSwitchIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
+          drawSwitchIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, nodeLayerColor, chassisG);
         } else {
-          drawRouterApIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
+          drawRouterApIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, nodeLayerColor, chassisG);
         }
 
         // Router / Mesh Node Name on top row
         const tTitle = mk("text", {
           x: rtrX + 46,
-          y: l.y + 16.5,
-          style: `font-size:10px; font-weight:800; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+          y: l.y + 18.5,
+          style: `font-size:10.8px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textMain};`
         }, chassisG);
         let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || (isMeshNode ? "Mesh Node" : "Access Point"));
         if (apTitle.length > 14) apTitle = apTitle.substring(0, 13) + "…";
@@ -6113,10 +6329,10 @@ function drawStorageIconSmall(x, y, color, parent) {
         // Router / Mesh Node IP & Role on bottom row directly under label
         const tIp = mk("text", {
           x: rtrX + 46,
-          y: l.y + 28.5,
-          style: `font-size:8px; font-weight:600; font-family:var(--font-mono); fill:${isMeshNode ? '#a855f7' : topoTheme.textMuted};`
+          y: l.y + 31.5,
+          style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${isMeshNode ? '#a855f7' : topoTheme.textMuted};`
         }, chassisG);
-        const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || "10.0.0.1") : (node.ip || "--"));
+        const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || (window.location && window.location.hostname) || "10.0.0.1") : (node.ip || "--"));
         const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
         tIp.textContent = isMeshNode ? `${rtrIp} · MESH NODE` : (node.type === 'ap' ? `${rtrIp} · AP` : rtrIp);
 
@@ -6170,8 +6386,8 @@ function drawStorageIconSmall(x, y, color, parent) {
         const bayPad = 6;
         const socketGap = 4;
         const socketW = Math.floor((rtrW - bayPad * 2 - (numSlots - 1) * socketGap) / numSlots);
-        const socketH = 24;
-        const socketY = l.y + headerH + 4;
+        const socketH = 28;
+        const socketY = l.y + headerH + 5;
         const socketMap = new Map();
 
         slots.forEach((slot, sIdx) => {
@@ -6235,46 +6451,45 @@ function drawStorageIconSmall(x, y, color, parent) {
             "stroke-width": 0.9
           }, sockG);
 
-          // Top-left status LED dot
-          mk("circle", {
-            cx: socketX + 5,
-            cy: socketY + 5.5,
-            r: 1.5,
+          // Clean top accent indicator bar inside socket (zero overlap with text!)
+          mk("rect", {
+            x: socketX + Math.max(4, socketW * 0.28),
+            y: socketY + 2.2,
+            width: Math.max(6, socketW * 0.44),
+            height: 2,
+            rx: 1,
             class: isSlotActive ? "topo-pulse-dot" : "",
-            fill: isSlotActive ? "#10b981" : (isLight ? "#94a3b8" : "#52525b")
+            fill: isSlotActive ? "#10b981" : (isLight ? "#cbd5e1" : "#3a4252")
           }, sockG);
 
           let sLbl = slot.label || (isWan ? 'W1' : (isLan ? `L${slot.idx + 1}` : 'Wi-Fi'));
 
-          // Perfect centered two-row layout: Top row centered label, Bottom row centered people icon + count
+          // Crisp centered layout with breathing room below top indicator
           if (childCount > 0) {
-            // Port label on top row centered
             const tSockLbl = mk("text", {
               x: socketCenterX,
-              y: socketY + 9.5,
+              y: socketY + 12.5,
               "text-anchor": "middle",
               style: `font-size:6.8px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? (isWan ? (usbStyle.lineStroke || '#0284c7') : (isLan ? nodeLayerColor : themeColors.wifi)) : topoTheme.textDim};`
             }, sockG);
             tSockLbl.textContent = sLbl;
 
-            // People micro-icon + count centered on bottom row (socketY + 18)
             const cntG = mk("g", { class: "topo-port-client-count", style: `fill:${isConnected ? topoTheme.textMain : topoTheme.textDim};` }, sockG);
-            const iconOffset = -5.5;
-            mk("circle", { cx: socketCenterX + iconOffset - 2.5, cy: socketY + 16, r: 1.3, fill: "currentColor" }, cntG);
-            mk("path", { d: `M ${socketCenterX + iconOffset - 4.5} ${socketY + 20} a2 2 0 0 1 4 0 Z`, fill: "currentColor" }, cntG);
+            const iconOffset = -3.5;
+            mk("circle", { cx: socketCenterX + iconOffset - 2.5, cy: socketY + 19.5, r: 1.25, fill: "currentColor" }, cntG);
+            mk("path", { d: `M ${socketCenterX + iconOffset - 4.4} ${socketY + 23.5} a1.9 1.9 0 0 1 3.8 0 Z`, fill: "currentColor" }, cntG);
             mk("text", {
-              x: socketCenterX + iconOffset + 3.5,
-              y: socketY + 19.5,
+              x: socketCenterX + iconOffset + 2.5,
+              y: socketY + 23,
               "text-anchor": "start",
-              style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? topoTheme.textMain : topoTheme.textDim};`
+              style: `font-size:7.6px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? topoTheme.textMain : topoTheme.textDim};`
             }, cntG).textContent = `${childCount}`;
           } else {
-            // Centered single row for empty / uplink ports
             const tSockLbl = mk("text", {
               x: socketCenterX,
-              y: socketY + 15,
+              y: socketY + 18,
               "text-anchor": "middle",
-              style: `font-size:7.2px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? (isWan ? (usbStyle.lineStroke || '#0284c7') : (isLan ? nodeLayerColor : themeColors.wifi)) : topoTheme.textDim};`
+              style: `font-size:7.4px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? (isWan ? (usbStyle.lineStroke || '#0284c7') : (isLan ? nodeLayerColor : themeColors.wifi)) : topoTheme.textDim};`
             }, sockG);
             tSockLbl.textContent = sLbl;
           }
@@ -6313,7 +6528,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               socketBottomY = sock.socketBottomY;
             }
             conduitColor = themeColors.wifi;
-            childX = c.centerX - 40;
+            childX = c.centerX - (c.w || (isPhone ? 132 : 148)) / 2 - 4;
             childY = c.topY;
             childNodeId = `${node.id}-wifi-clients`;
           } else if (c.type === 'usb_hub' || c.type === 'usb_storage') {
@@ -6387,19 +6602,19 @@ function drawStorageIconSmall(x, y, color, parent) {
           if (c.type === 'lan' || c.type === 'usb_hub' || c.type === 'usb_storage') {
             renderLayeredNode(c.child);
           } else if (c.type === 'wifi_cluster') {
-            // Render Wi-Fi Clients directly under router (no intermediate circle in between)
-            const trunkX = c.centerX - 40;
+            // Render Wi-Fi Clients cleanly aligned under router with crisp spacing
+            const clientCardW = c.w || (isPhone ? 132 : 148);
+            const trunkX = c.centerX - clientCardW / 2 - 4;
             const wifiCol = themeColors.wifi;
-            const clientCardW = 120;
-            const clientCardH = 26;
+            const clientCardH = 34;
             const startListY = c.topY;
 
-            globalMinX = Math.min(globalMinX, trunkX - 20);
-            globalMaxX = Math.max(globalMaxX, trunkX + clientCardW + 30);
-            globalMaxY = Math.max(globalMaxY, c.topY + c.totalH + 20);
+            globalMinX = Math.min(globalMinX, trunkX - 10);
+            globalMaxX = Math.max(globalMaxX, trunkX + 12 + clientCardW + 10);
+            globalMaxY = Math.max(globalMaxY, c.topY + c.totalH + 14);
 
             // Vertical bracket trunk line in EDGES LAYER
-            const lastClientY = startListY + (c.clients.length - 1) * 38 + 15;
+            const lastClientY = startListY + (c.clients.length - 1) * 42 + 17;
             const trunkPathD = `M ${trunkX} ${startListY} L ${trunkX} ${lastClientY}`;
             mk("path", {
               d: trunkPathD,
@@ -6430,9 +6645,9 @@ function drawStorageIconSmall(x, y, color, parent) {
             }
 
             c.clients.forEach((wc, wIdx) => {
-              const wcY = startListY + wIdx * 38;
+              const wcY = startListY + wIdx * 42;
               const wcW = clientCardW;
-              const wcH = 30;
+              const wcH = 34;
               const wcX = trunkX + 12;
               const isWcOnline = (wc.status !== "offline");
               const wcNodeId = wc.id || wc.ip || wc.mac || `wc-${wIdx}`;
@@ -6490,53 +6705,63 @@ function drawStorageIconSmall(x, y, color, parent) {
                 y: wcY,
                 width: wcW,
                 height: wcH,
-                rx: 6,
-                ry: 6,
+                rx: 9,
+                ry: 9,
                 fill: topoTheme.cardBg,
                 stroke: wcBorderCol,
-                "stroke-width": 1.0,
-                style: `filter:${isLight ? "drop-shadow(0 1px 3px rgba(0,0,0,0.04))" : "drop-shadow(0 2px 6px rgba(0,0,0,0.4))"};`
+                "stroke-width": 1.15,
+                style: `filter:${topoTheme.cardShadow};`
               }, wcG);
 
-              const wcIconBoxX = wcX + 4;
-              const wcIconBoxY = wcY + 4;
-              const wcIconBoxW = 22;
-              const wcIconBoxH = 22;
+              const wcIconBoxX = wcX + 5;
+              const wcIconBoxY = wcY + 5;
+              const wcIconBoxW = 24;
+              const wcIconBoxH = 24;
               mk("rect", {
                 x: wcIconBoxX,
                 y: wcIconBoxY,
                 width: wcIconBoxW,
                 height: wcIconBoxH,
-                rx: 4,
-                ry: 4,
-                fill: isLight ? "rgba(0,0,0,0.025)" : "rgba(255,255,255,0.025)"
+                rx: 6,
+                ry: 6,
+                fill: topoTheme.cardBgAlt,
+                stroke: topoTheme.cardBorderIdle,
+                "stroke-width": 0.7
               }, wcG);
               const wcClass = (typeof classifyLanDevice === "function") ? classifyLanDevice(wc) : { type: "phone", color: wifiCol };
               drawLanClientDeviceIcon(wcIconBoxX + wcIconBoxW / 2, wcIconBoxY + wcIconBoxH / 2, { ...wcClass, color: isWcOnline ? wifiCol : topoTheme.textDim }, wcG);
 
-              // Two-row layout: Device name on top, IP directly below
               let wcName = resolveDeviceDisplayName(wc);
-              if (wcName.length > 13) wcName = wcName.substring(0, 12) + "…";
+              if (wcName.length > 16) wcName = wcName.substring(0, 15) + "…";
+
+              const wcClipId = `clip_wc_${String(wc.mac || wc.ip || wcIdx).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+              const wcClip = mk("clipPath", { id: wcClipId }, defs);
+              mk("rect", { x: wcX + 34, y: wcY, width: Math.max(40, wcW - 44), height: wcH }, wcClip);
 
               const tWcName = mk("text", {
-                x: wcX + 30,
-                y: wcY + 13.5,
-                style: `font-size:8px; font-weight:800; font-family:var(--font-mono); fill:${isWcOnline ? topoTheme.textMain : topoTheme.textDim};`
+                x: wcX + 34,
+                y: wcY + 14.5,
+                "clip-path": `url(#${wcClipId})`,
+                style: `font-size:9px; font-weight:700; font-family:var(--font-family); fill:${isWcOnline ? topoTheme.textMain : topoTheme.textDim};`
               }, wcG);
               tWcName.textContent = wcName;
 
+              const rawWcIp = String(wc.ip || "--").split(/[\s,]+/)[0].replace(/\/\d+$/, '');
+              const wcIpLimit = isPhone ? 15 : 17;
+              const shortWcIp = rawWcIp.length > wcIpLimit ? (rawWcIp.substring(0, wcIpLimit - 1) + "\u2026") : rawWcIp;
               const tWcIp = mk("text", {
-                x: wcX + 30,
-                y: wcY + 23.5,
-                style: `font-size:7.2px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+                x: wcX + 34,
+                y: wcY + 26,
+                "clip-path": `url(#${wcClipId})`,
+                style: `font-size:8px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
               }, wcG);
-              tWcIp.textContent = wc.ip || "--";
+              tWcIp.textContent = shortWcIp;
 
-              // Status dot at top-left
+              // Status dot cleanly at top-right (never colliding with left icon)
               mk("circle", {
-                cx: wcX + 4.5,
-                cy: wcY + 4.5,
-                r: 1.6,
+                cx: wcX + wcW - 7,
+                cy: wcY + 7,
+                r: 2.0,
                 class: (isWcOnline && !isWcBlocked) ? "topo-pulse-dot" : "",
                 fill: wcStatusCol
               }, wcG);
@@ -6548,17 +6773,21 @@ function drawStorageIconSmall(x, y, color, parent) {
       // Render All Layered Nodes
       renderLayeredNode(tree);
 
-      // 3. DYNAMIC VIEWBOX CALCULATION (ZERO TRIMMING, RESPONSIVE CANVAS)
-      const pad = 40;
-      const finalMinX = Math.min(0, globalMinX - pad);
-      const finalMaxX = Math.max(initialW, globalMaxX + pad);
-      // Offset viewBox upwards so the top elements appear clearly below the floating header
-      const finalMinY = (prefs.showWan ? Math.min(0, rootY - 96) : 0) - 36;
-      const finalMaxY = Math.max(isPhone ? 540 : 560, globalMaxY + 50);
+      // 3. TIGHT CENTERED VIEWBOX (MAXIMIZES READABILITY ON MOBILE & DESKTOP)
+      const padX = isPhone ? 10 : 28;
+      const padTop = isPhone ? 14 : 26;
+      const padBot = isPhone ? 18 : 30;
+      const topContentY = (prefs.showWan && hasAnyWan) ? (rootY - 96) : rootY;
+      const finalMinX = globalMinX - padX;
+      const finalMaxX = globalMaxX + padX;
+      const finalMinY = topContentY - padTop;
+      const finalMaxY = globalMaxY + padBot;
 
-      const finalW = finalMaxX - finalMinX;
-      const finalH = finalMaxY - finalMinY;
-      svg.setAttribute("viewBox", `${finalMinX} ${finalMinY} ${finalW} ${finalH}`);
+      const finalW = Math.max(isPhone ? 320 : 460, finalMaxX - finalMinX);
+      const finalH = Math.max(isPhone ? 280 : 340, finalMaxY - finalMinY);
+      const centeredMinX = (finalMinX + finalMaxX) / 2 - finalW / 2;
+      const centeredMinY = (finalMinY + finalMaxY) / 2 - finalH / 2;
+      svg.setAttribute("viewBox", `${centeredMinX} ${centeredMinY} ${finalW} ${finalH}`);
 
       renderTopologyMinimap(tree, { subtreeW: finalW, subtreeH: finalH }, screenW);
 
@@ -6971,7 +7200,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           if (typeof normalizeTopologyTree === 'function') {
             window._topoTree = normalizeTopologyTree(
               d.topology_layers,
-              (d.network && d.network.lan_ip) || '10.0.0.1',
+              (d.network && d.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1',
               (d.network && d.network.lan_mac) || '--'
             );
           }
@@ -7094,11 +7323,14 @@ function drawStorageIconSmall(x, y, color, parent) {
       let txMbps = "0.0";
       if (window._lastRxBytes !== undefined && window._lastTxBytes !== undefined && window._lastTs !== undefined) {
         const dtSec = (now - window._lastTs) / 1000;
-        if (dtSec > 0.3) {
+        const baselineJump = (window._lastRxBytes === 0 && liveRx > 50000000) || (window._lastTxBytes === 0 && liveTx > 50000000);
+        if (dtSec > 0.3 && dtSec <= 15 && !baselineJump) {
           const dRx = liveRx >= window._lastRxBytes ? (liveRx - window._lastRxBytes) : 0;
           const dTx = liveTx >= window._lastTxBytes ? (liveTx - window._lastTxBytes) : 0;
-          rxMbps = ((dRx * 8) / (dtSec * 1000000)).toFixed(1);
-          txMbps = ((dTx * 8) / (dtSec * 1000000)).toFixed(1);
+          const calcRx = (dRx * 8) / (dtSec * 1000000);
+          const calcTx = (dTx * 8) / (dtSec * 1000000);
+          if (calcRx <= 5000) rxMbps = calcRx.toFixed(1);
+          if (calcTx <= 5000) txMbps = calcTx.toFixed(1);
         }
       }
       window._lastRxBytes = liveRx;
@@ -7357,7 +7589,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         const phoneUptime = document.getElementById('topolPhoneUptime');
         if (phoneUptime) phoneUptime.innerText = mob.uptime || '--';
         const phoneLanIp = document.getElementById('topolPhoneLanIp');
-        if (phoneLanIp) phoneLanIp.innerText = mob.lan_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+        if (phoneLanIp) phoneLanIp.innerText = mob.lan_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
         const phoneUsbIp = document.getElementById('topolPhoneUsbIp');
         if (phoneUsbIp) phoneUsbIp.innerText = mob.usb_ip || '--';
         if (phoneOs) phoneOs.innerText = mob.os || '--';
@@ -7384,7 +7616,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (wanIpEl) wanIpEl.innerText = net.wan_ip || '--';
 
       const routerIp = document.getElementById('topolRouterIp');
-      if (routerIp) routerIp.innerText = net.lan_ip || '10.0.0.1';
+      if (routerIp) routerIp.innerText = net.lan_ip || (window.location && window.location.hostname) || '10.0.0.1';
 
       const routerCpu = document.getElementById('topolRouterCpu');
       const cPct = r.cpu_pct !== undefined ? r.cpu_pct : 14;
@@ -7608,6 +7840,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           ? `<div class="setting-label-bold" style="font-size:13.5px; line-height:1.3; display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>${escapeHtml(hostName)}</span>${isClientBlocked ? '<span class="card-badge ruby" style="font-size:9px; font-weight:800; padding:2px 6px;">BLOCKED</span>' : ''}</div>`
           : (isClientBlocked ? '<div style="margin-bottom:2px;"><span class="card-badge ruby" style="font-size:9px; font-weight:800; padding:2px 6px;">BLOCKED</span></div>' : '');
 
+        const portLabelDisplay = (c.port && c.port.toUpperCase() === 'LOCAL (ROUTER)') ? 'Local (Router)' : c.port;
         return `
           <div class="setting-row-item setting-clickable-row" onclick="openDhcpClientDetail('${escapeHtml(c.ip)}')" style="cursor:pointer; display:flex; align-items:center; gap:12px; padding:11px 14px;">
             <div style="display:flex; align-items:center; justify-content:center; width:18px; min-width:18px;">
@@ -7617,11 +7850,11 @@ function drawStorageIconSmall(x, y, color, parent) {
               ${hostNameHtml}
               <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted); line-height:1.3;">${escapeHtml(c.ip || '--')}</div>
               <div style="font-size:11px; color:var(--text-dim); line-height:1.3;">
-                <span>${escapeHtml(vendor)}</span>${c.port ? ` &bull; <span style="${c.mesh_wifi ? 'color:#10b981;font-weight:700;' : (c.mesh_wired ? 'color:#38bdf8;font-weight:700;' : 'color:var(--text-muted);font-weight:600;')}">${escapeHtml(c.port)}</span>` : ''}
+                <span>${escapeHtml(vendor)}</span>${portLabelDisplay ? ` &bull; <span style="${c.mesh_wifi ? 'color:#10b981;font-weight:700;' : (c.mesh_wired ? 'color:#38bdf8;font-weight:700;' : 'color:var(--text-muted);font-weight:600;')}">${escapeHtml(portLabelDisplay)}</span>` : ''}
               </div>
             </div>
             <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
-              ${isClientBlocked ? `<button type="button" class="mh-btn btn-sm" onclick="event.stopPropagation(); unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}');" style="background:#ef4444; color:#fff; font-weight:700; font-size:10.5px; padding:4px 9px; border-radius:5px;">UNBLOCK</button>` : ''}
+              ${isClientBlocked ? `<button type="button" class="mh-btn btn-sm" onclick="event.stopPropagation(); unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}');" style="background:#ef4444; color:#fff; font-weight:700; font-size:11px; padding:4px 10px; border-radius:999px;">Unblock</button>` : ''}
               <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
@@ -7742,17 +7975,21 @@ function drawStorageIconSmall(x, y, color, parent) {
       let vendor = (c.vendor || '').trim();
       if (!vendor || vendor.toLowerCase() === 'unknown' || vendor === 'NULL') vendor = 'N/A';
 
-      const totFmt = fmtBytes(c.total_bytes);
-      const rxFmt = fmtBytes(c.rx_bytes);
-      const txFmt = fmtBytes(c.tx_bytes);
+      const rxNum = Math.max(0, Number(c.rx_bytes) || 0);
+      const txNum = Math.max(0, Number(c.tx_bytes) || 0);
+      const totNum = Math.max(Number(c.total_bytes) || 0, rxNum + txNum);
+      const totFmt = fmtBytes(totNum);
+      const rxFmt = fmtBytes(rxNum);
+      const txFmt = fmtBytes(txNum);
       const isBlocked = blockedIps.has(c.ip) || c.blocked;
 
+      const detailPortLabel = (c.port && c.port.toUpperCase() === 'LOCAL (ROUTER)') ? 'Local (Router)' : (c.port || 'LAN Interface');
       container.innerHTML = `
         <!-- SUMMARY STRIP (MATCHING SYSTEM INFO SINGLE ROW TELEMETRY) -->
         <div class="setting-row-item" style="padding:10px 14px;">
           <div class="setting-label-col">
             <span class="setting-label-bold" style="font-size:13.5px;">${escapeHtml(hostName || c.ip)}</span>
-            <span class="setting-label-sub">${escapeHtml(vendor)} &bull; ${escapeHtml(c.port || 'LAN Interface')}</span>
+            <span class="setting-label-sub">${escapeHtml(vendor)} &bull; ${escapeHtml(detailPortLabel)}</span>
           </div>
           <div class="setting-control-col">
             <span style="color:${statusInfo.color}; font-size:11px; font-weight:700; font-family:var(--font-mono); display:inline-flex; align-items:center; gap:5px;">
@@ -7856,8 +8093,8 @@ function drawStorageIconSmall(x, y, color, parent) {
             ${isGateway
               ? ''
               : (isBlocked
-                ? `<button class="mh-btn btn-sm btn-ghost" onclick="unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">UNBLOCK</button>`
-                : `<button class="mh-btn btn-sm btn-danger" onclick="blockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}', '${escapeHtml(hostName || c.ip)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">BLOCK</button>`
+                ? `<button type="button" class="mn-btn" onclick="unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">Unblock</button>`
+                : `<button type="button" class="mn-btn mn-btn-danger" onclick="blockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}', '${escapeHtml(hostName || c.ip)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">Block</button>`
               )
             }
           </div>
@@ -7878,6 +8115,8 @@ function drawStorageIconSmall(x, y, color, parent) {
           </div>
         </div>
       `;
+      delete container.dataset.mnPolished;
+      if (typeof polishPanelSurfaces === 'function') polishPanelSurfaces(container);
     }
 
     function copyClientText(text) {
@@ -8002,7 +8241,7 @@ function drawStorageIconSmall(x, y, color, parent) {
     }
 
     function createDefaultTopologyTree(lanIp, routerMac) {
-      const ip = lanIp || '10.0.0.1';
+      const ip = lanIp || (window.location && window.location.hostname) || '10.0.0.1';
       const mac = routerMac || '--';
       return {
         id: 'root',
@@ -8134,9 +8373,12 @@ function drawStorageIconSmall(x, y, color, parent) {
               child: null
             };
           }
+          const nodeWifiMacs = new Set((targetNode.wireless_clients || []).map(w => String(w.mac || '').toLowerCase()).filter(Boolean));
+          const nodeWifiIps = new Set((targetNode.wireless_clients || []).map(w => String(w.ip || '')).filter(Boolean));
           const rawClients = (Array.isArray(lp.clients) ? lp.clients : []).filter(cl => {
             const cm = String(cl.mac || '').toLowerCase();
-            return cm && !nextSeen.has(cm) && !remoteApStationMacs.has(cm);
+            const cip = String(cl.ip || '');
+            return cm && !nextSeen.has(cm) && !remoteApStationMacs.has(cm) && !nodeWifiMacs.has(cm) && !(cip && nodeWifiIps.has(cip));
           });
           const subMeshItem = rawClients.find(cl => {
             const m = findApFor(cl);
@@ -8351,13 +8593,17 @@ function drawStorageIconSmall(x, y, color, parent) {
                   ? candidates.filter(c => c.mac && c.mac.toLowerCase() !== headMacLow)
                   : candidates;
                 if (Array.isArray(port.child.ports)) {
+                  const existingWifiMacs = new Set((port.child.wireless_clients || []).map(w => String(w.mac || '').toLowerCase()).filter(Boolean));
+                  const existingWifiIps = new Set((port.child.wireless_clients || []).map(w => String(w.ip || '')).filter(Boolean));
                   let subWiredIdx = 0;
                   subClients.forEach(sc => {
                     const scMac = (sc.mac || '').toLowerCase();
+                    const scIp = String(sc.ip || '');
                     if (remoteApStationMacs.has(scMac) || remoteApWiredMacs.has(scMac)) return;
+                    if ((scMac && existingWifiMacs.has(scMac)) || (scIp && existingWifiIps.has(scIp))) return;
                     const subAp = findApFor(sc) || (port.child.ports[subWiredIdx]?.child?.type === 'ap' ? findApFor(port.child.ports[subWiredIdx].child) : null);
                     const isRandPhone = !subAp && /^.[26ae]:/i.test(scMac) && /^(device|\*|android)?$/i.test((sc.name || 'device').trim());
-                    const isScWifi = !subAp && (isRandPhone || /poco|motorola|vivo|oppo|phone|mobile|iphone|galaxy|redmi|oneplus/i.test(sc.name || '') || sc.is_wifi);
+                    const isScWifi = !subAp && (isRandPhone || /poco|motorola|vivo|v2\d{3}|oppo|realme|iqoo|phone|mobile|iphone|ipad|galaxy|redmi|xiaomi|oneplus|pixel|huawei|honor|infinix|tecno|nothing/i.test(sc.name || '') || sc.is_wifi);
                     if (isScWifi) {
                       if (!port.child.wireless_clients.some(wc => wc.mac && wc.mac.toLowerCase() === scMac)) {
                         port.child.wireless_clients.push({
@@ -9284,13 +9530,21 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
     }
 
+    function renderTopoPrefPills(prefKey, curVal, options) {
+      return `<div class="opmode-radio-row" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:2px;">` +
+        options.map(opt => {
+          const active = String(curVal) === String(opt.value);
+          return `<button type="button" class="opmode-radio-chip${active ? ' is-active' : ''}" onclick="updateTopologyPref('${prefKey}', '${opt.value}')" style="padding:5px 11px; font-size:11.5px; font-weight:600; border-radius:999px; border:1px solid ${active ? 'var(--mn-accent, #10b981)' : 'var(--border-subtle, rgba(128,128,128,0.22))'}; background:${active ? 'var(--mn-accent, #10b981)' : 'var(--bg-pill, rgba(128,128,128,0.1))'}; color:${active ? '#fff' : 'var(--text-muted)'}; cursor:pointer; display:inline-flex; align-items:center; gap:5px; transition:all 0.15s;">${opt.dot ? `<span style="width:7px; height:7px; border-radius:50%; background:${opt.dot}; display:inline-block;"></span>` : ''}<span>${opt.label}</span></button>`;
+        }).join('') + `</div>`;
+    }
+
     function renderTopologyPreferencesUI() {
       const container = document.getElementById('topoPreferencesSection');
       if (!container) return;
       const prefs = getTopologyPrefs();
 
       container.innerHTML = `
-        <div class="setting-section-header" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center;" onclick="toggleTopoPreferences()">
+        <div class="setting-section-header" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; margin-top:0;" onclick="toggleTopoPreferences()">
           <div style="display:flex; align-items:center; gap:8px;">
             <svg viewBox="0 0 24 24" style="width:14px; height:14px; stroke:currentColor; fill:none; stroke-width:2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span>Topology Preferences</span>
@@ -9298,81 +9552,78 @@ function drawStorageIconSmall(x, y, color, parent) {
           <svg id="topoPrefsChevron" class="svg-icon acc-chevron" viewBox="0 0 24 24" style="width:14px; height:14px; transition:transform 0.2s; ${window._topoPrefsOpen ? 'transform:rotate(180deg);' : ''}"><polyline points="6 9 12 15 18 9"/></svg>
         </div>
 
-        <div id="topoPrefsBody" style="display:${window._topoPrefsOpen ? 'flex' : 'none'}; flex-direction:column; gap:8px;">
+        <div id="topoPrefsBody" class="mn-surface-group" style="display:${window._topoPrefsOpen ? 'flex' : 'none'}; flex-direction:column;">
           <!-- 0. Layer Filters -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Layer Visibility Filter</span>
               <span class="setting-label-sub">Highlight specific network layers or show full end-to-end tree</span>
             </div>
-            <div class="topo-layer-group" style="display:inline-flex; width:100%; box-sizing:border-box;">
-              <button type="button" class="topo-layer-btn ${(!window._topoActiveLayer || window._topoActiveLayer === 'all') ? 'active' : ''}" data-layer="all" onclick="setTopologyLayerFilter('all')" style="flex:1;">ALL</button>
-              <button type="button" class="topo-layer-btn ${window._topoActiveLayer === 'L1' ? 'active' : ''}" data-layer="L1" onclick="setTopologyLayerFilter('L1')" style="flex:1;">L1 Physical</button>
-              <button type="button" class="topo-layer-btn ${window._topoActiveLayer === 'L2' ? 'active' : ''}" data-layer="L2" onclick="setTopologyLayerFilter('L2')" style="flex:1;">L2 Switches/APs</button>
-              <button type="button" class="topo-layer-btn ${window._topoActiveLayer === 'L3' ? 'active' : ''}" data-layer="L3" onclick="setTopologyLayerFilter('L3')" style="flex:1;">L3 Clients</button>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${[
+                { val: 'all', label: 'All Layers' },
+                { val: 'L1', label: 'L1 Physical' },
+                { val: 'L2', label: 'L2 Switches/APs' },
+                { val: 'L3', label: 'L3 Clients' }
+              ].map(opt => {
+                const act = (!window._topoActiveLayer && opt.val === 'all') || window._topoActiveLayer === opt.val;
+                return `<button type="button" class="topo-layer-btn ${act ? 'active' : ''}" data-layer="${opt.val}" onclick="setTopologyLayerFilter('${opt.val}')" style="padding:5px 11px; font-size:11.5px; font-weight:600; border-radius:999px; border:1px solid ${act ? 'var(--mn-accent, #10b981)' : 'var(--border-subtle, rgba(128,128,128,0.22))'}; background:${act ? 'var(--mn-accent, #10b981)' : 'var(--bg-pill, rgba(128,128,128,0.1))'}; color:${act ? '#fff' : 'var(--text-muted)'}; cursor:pointer;">${opt.label}</button>`;
+              }).join('')}
             </div>
           </div>
 
           <!-- 1. Color Palette -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Color Theme Palette</span>
               <span class="setting-label-sub">Accent color for topology diagram links, badges and active highlights</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('theme', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="cyan" ${prefs.theme === 'cyan' ? 'selected' : ''}>Modern Cyan (Default)</option>
-                <option value="emerald" ${prefs.theme === 'emerald' ? 'selected' : ''}>Emerald Green</option>
-                <option value="purple" ${prefs.theme === 'purple' ? 'selected' : ''}>Violet / Purple Neon</option>
-                <option value="blue" ${prefs.theme === 'blue' ? 'selected' : ''}>Electric Blue</option>
-                <option value="amber" ${prefs.theme === 'amber' ? 'selected' : ''}>Warm Amber</option>
-                <option value="monochrome" ${prefs.theme === 'monochrome' ? 'selected' : ''}>Monochrome Dark Slate</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('theme', prefs.theme || 'cyan', [
+              { value: 'cyan', label: 'Cyan', dot: '#06b6d4' },
+              { value: 'emerald', label: 'Emerald', dot: '#10b981' },
+              { value: 'purple', label: 'Purple', dot: '#a855f7' },
+              { value: 'blue', label: 'Blue', dot: '#3b82f6' },
+              { value: 'amber', label: 'Amber', dot: '#f59e0b' },
+              { value: 'monochrome', label: 'Slate', dot: '#64748b' }
+            ])}
           </div>
 
           <!-- 2. Animation Mode -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Packet Flow Animation</span>
               <span class="setting-label-sub">Real-time particle motion across active physical and wireless links</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('animMode', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="flowing" ${prefs.animMode === 'flowing' ? 'selected' : ''}>Flowing Particles (Animated)</option>
-                <option value="glow" ${prefs.animMode === 'glow' ? 'selected' : ''}>Subtle Static Glow (No Motion)</option>
-                <option value="off" ${prefs.animMode === 'off' ? 'selected' : ''}>Minimal Static (Zero Motion / Low CPU)</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('animMode', prefs.animMode || 'flowing', [
+              { value: 'flowing', label: 'Flowing' },
+              { value: 'glow', label: 'Static Glow' },
+              { value: 'off', label: 'Minimal Static' }
+            ])}
           </div>
 
           <!-- 3. Animation Speed -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Animation Pulse Speed</span>
               <span class="setting-label-sub">Cycle speed of moving particle pulses on active conduits</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('animSpeed', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="fast" ${prefs.animSpeed === 'fast' ? 'selected' : ''}>Fast (1.2s)</option>
-                <option value="normal" ${prefs.animSpeed === 'normal' ? 'selected' : ''}>Normal (2.2s)</option>
-                <option value="slow" ${prefs.animSpeed === 'slow' ? 'selected' : ''}>Smooth Slow (3.5s)</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('animSpeed', prefs.animSpeed || 'normal', [
+              { value: 'fast', label: 'Fast (1.2s)' },
+              { value: 'normal', label: 'Normal (2.2s)' },
+              { value: 'slow', label: 'Slow (3.5s)' }
+            ])}
           </div>
 
           <!-- 4. Line Curvature Style -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Link Cable Curvature</span>
               <span class="setting-label-sub">Geometric curvature of physical and wireless conduit paths</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('lineStyle', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="bezier" ${prefs.lineStyle === 'bezier' ? 'selected' : ''}>S-Curve Smooth Bezier (Hybrid Flow)</option>
-                <option value="orthogonal" ${prefs.lineStyle === 'orthogonal' ? 'selected' : ''}>Geometric Orthogonal (Right-Angle)</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('lineStyle', prefs.lineStyle || 'bezier', [
+              { value: 'bezier', label: 'Smooth Bezier' },
+              { value: 'orthogonal', label: 'Orthogonal' }
+            ])}
           </div>
 
           <!-- 5. Show Ingress WAN Modems -->
@@ -9404,33 +9655,29 @@ function drawStorageIconSmall(x, y, color, parent) {
           </div>
 
           <!-- 7. Device Details Density -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Device Details Level</span>
               <span class="setting-label-sub">Information density shown on client node cards in the diagram</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('infoDensity', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="full" ${prefs.infoDensity === 'full' ? 'selected' : ''}>Full Details (Hostname, IP, MAC & Band)</option>
-                <option value="compact" ${prefs.infoDensity === 'compact' ? 'selected' : ''}>Compact (Hostname & Interface Only)</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('infoDensity', prefs.infoDensity || 'full', [
+              { value: 'full', label: 'Full Details' },
+              { value: 'compact', label: 'Compact' }
+            ])}
           </div>
 
           <!-- 8. Live Auto-Refresh Rate -->
-          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
               <span class="setting-label-bold">Live Diagram Refresh</span>
               <span class="setting-label-sub">Auto-sync frequency for connected clients and topology states</span>
             </div>
-            <div>
-              <select class="mh-input" onchange="updateTopologyPref('refreshRate', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
-                <option value="10s" ${prefs.refreshRate === '10s' ? 'selected' : ''}>Every 10 Seconds (Default)</option>
-                <option value="5s" ${prefs.refreshRate === '5s' ? 'selected' : ''}>Every 5 Seconds</option>
-                <option value="30s" ${prefs.refreshRate === '30s' ? 'selected' : ''}>Every 30 Seconds</option>
-                <option value="off" ${prefs.refreshRate === 'off' ? 'selected' : ''}>Manual Refresh Only</option>
-              </select>
-            </div>
+            ${renderTopoPrefPills('refreshRate', prefs.refreshRate || '10s', [
+              { value: '5s', label: '5s' },
+              { value: '10s', label: '10s' },
+              { value: '30s', label: '30s' },
+              { value: 'off', label: 'Manual' }
+            ])}
           </div>
         </div>
       `;
@@ -9465,7 +9712,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const container = document.getElementById('topoLayerPortsContainer');
       if (!container) return;
 
-      const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+      const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
       const currentMac = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_mac) || '2e:dd:4c:b2:8c:fa';
 
       if (!window._topoTree || topoData) {
@@ -9536,7 +9783,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 LAYER ${depth} &bull; ${isRoot ? 'ROOT ROUTER' : (node.type || 'AP').toUpperCase()}${uplinkDesc}
               </span>
               ${!isRoot ? `
-                <button type="button" class="topo-remove-btn" onclick="onRemoveTopologyNode('${escapeHtml(node.id)}')" title="Delete this subordinate node from tree" style="padding:3px 8px; font-size:11px; display:inline-flex; align-items:center; gap:4px; color:#ef4444; border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); border-radius:6px; cursor:pointer;">
+                <button type="button" class="topo-remove-btn" onclick="onRemoveTopologyNode('${escapeHtml(node.id)}')" title="Delete this subordinate node from tree" style="padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; color:#ef4444; border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); cursor:pointer;">
                   <svg viewBox="0 0 24 24" style="width:12px; height:12px; stroke:currentColor; fill:none; stroke-width:2;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                   <span>Delete</span>
                 </button>
@@ -11872,10 +12119,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function setModalSaveLabel(button, label) {
       if (!button) return;
-      const icon = '<svg viewBox="0 0 24 24"><path d="M5 3h12l4 4v14H3V3z"/><path d="M7 3v6h10V3M7 21v-7h10v7"/></svg>';
-      button.innerHTML = `${icon}<span>${escapeHtml(label || 'SAVE')}</span>`;
-      button.setAttribute('aria-label', label || 'Save');
-      button.title = label || 'Save';
+      const raw = String(label || 'Save').trim();
+      const pretty = raw.length <= 4 ? (raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()) : raw;
+      const icon = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+      button.innerHTML = `${icon}<span>${escapeHtml(pretty)}</span>`;
+      button.setAttribute('aria-label', pretty);
+      button.title = pretty;
     }
 
     function openSettingModal(key) {
@@ -11945,14 +12194,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         titleEl.textContent = 'Add Subscriber';
         descEl.textContent = '';
         setModalSaveLabel(saveBtn, 'ADD');
+        descEl.textContent = 'Create a local PPPoE subscriber account for LAN dial-in access.';
         bodyEl.innerHTML = `
           <div class="pppoe-user-add-fields">
-            <input type="text" id="modalInput_new_pppoe_u" class="mh-input" maxlength="128" autocomplete="username" placeholder="Subscriber username">
-            <div class="pppoe-password-input-wrap">
-              <input type="password" id="modalInput_new_pppoe_p" class="mh-input" maxlength="256" autocomplete="new-password" placeholder="Password">
+            <div>
+              <label class="mh-label" for="modalInput_new_pppoe_u">Username</label>
+              <input type="text" id="modalInput_new_pppoe_u" class="mh-input" maxlength="128" autocomplete="username" placeholder="e.g. home_user">
+            </div>
+            <div>
+              <label class="mh-label" for="modalInput_new_pppoe_p">Password</label>
+              <div class="pppoe-password-input-wrap">
+                <input type="password" id="modalInput_new_pppoe_p" class="mh-input" maxlength="256" autocomplete="new-password" placeholder="Enter subscriber password">
               <button type="button" class="pppoe-password-reveal" onclick="togglePppoePasswordInput('modalInput_new_pppoe_p', this)" title="Show password" aria-label="Show password">
                 <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
+              </div>
             </div>
           </div>
         `;
@@ -12307,7 +12563,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const oldPwdField = hasPwd ? `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Current Password</label>
-            <input type="password" id="modalInput_pwd_old" class="mh-input" placeholder="Existing password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="password" id="modalInput_pwd_old" class="mh-input" autocomplete="current-password" data-lpignore="true" placeholder="Existing password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         ` : '';
 
@@ -12315,11 +12571,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           ${oldPwdField}
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">New Password</label>
-            <input type="password" id="modalInput_pwd_new" class="mh-input" placeholder="Enter new password (min. 4 chars)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="password" id="modalInput_pwd_new" class="mh-input" autocomplete="new-password" data-lpignore="true" placeholder="Enter new password (min. 4 chars)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="margin-top:10px;">
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Confirm New Password</label>
-            <input type="password" id="modalInput_pwd_confirm" class="mh-input" placeholder="Re-enter new password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="password" id="modalInput_pwd_confirm" class="mh-input" autocomplete="new-password" data-lpignore="true" placeholder="Re-enter new password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
 
@@ -12626,9 +12882,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const webdavUrl = `${proto}//${host}:${port}/`;
         if (saveBtn) setModalSaveLabel(saveBtn, 'DONE');
         bodyEl.innerHTML = `
-          <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <span style="font-size:13px; font-weight:700; color:#38bdf8; font-family:var(--font-mono); word-break:break-all;">${webdavUrl}</span>
-            <button type="button" class="mh-btn btn-sm" onclick="navigator.clipboard.writeText('${webdavUrl}'); if(typeof showToast==='function')showToast('Copied: ${webdavUrl}');" style="background:#10b981; color:#0b1120; font-weight:700; padding:6px 12px; font-size:11px; white-space:nowrap;">COPY</button>
+          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:14px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+            <span style="font-size:13px; font-weight:700; color:var(--mn-accent); font-family:var(--font-mono); word-break:break-all;">${webdavUrl}</span>
+            <button type="button" class="mn-btn mn-btn-primary" style="height:32px; padding:0 14px; font-size:12px;" onclick="navigator.clipboard.writeText('${webdavUrl}'); if(typeof showToast==='function')showToast('Copied WebDAV URL','success');">Copy</button>
           </div>
           <div style="font-size:11.5px; color:var(--text-dim); line-height:1.5;">
             <strong>Windows Explorer</strong>: Right-click &quot;This PC&quot; &rarr; <em>Map Network Drive</em> &rarr; Paste <code>${webdavUrl}</code><br>
@@ -12706,7 +12962,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <input type="password" id="modalInput_dufs_pass" class="mh-input" placeholder="Leave blank for open access" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="margin-top:12px; display:flex; gap:8px;">
-            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_user').value=''; document.getElementById('modalInput_dufs_pass').value='';">Clear Credentials (Open Access)</button>
+            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="document.getElementById('modalInput_dufs_user').value=''; document.getElementById('modalInput_dufs_pass').value=''; if(typeof showToast==='function')showToast('Fields cleared — tap Save to apply','info');">Clear Credentials (Open Access)</button>
           </div>
         `;
       } else if (key === 'pppoe_client_creds') {
@@ -13127,42 +13383,68 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'notif_retention') {
         titleEl.textContent = 'Notification Storage & Retention';
         descEl.textContent = 'Set maximum alert count and auto-pruning duration to protect flash storage from filling.';
+        const curMax = String(window._notifRetentionMax || 50);
+        const curDays = String(window._notifRetentionDays || 30);
+        const maxOpts = [
+          ['25', '25 Alerts', '12 KB Flash'],
+          ['50', '50 Alerts', 'Recommended · 24 KB'],
+          ['100', '100 Alerts', 'Extended · 48 KB'],
+          ['200', '200 Alerts', 'Deep Archive · 96 KB']
+        ];
+        const dayOpts = [
+          ['7', '7 Days'],
+          ['15', '15 Days'],
+          ['30', '30 Days'],
+          ['60', '60 Days']
+        ];
         bodyEl.innerHTML = `
-          <div style="display:flex; flex-direction:column; gap:12px;">
+          <input type="hidden" id="modalSelect_notif_max" value="${curMax}">
+          <input type="hidden" id="modalSelect_notif_days" value="${curDays}">
+          <div style="display:flex; flex-direction:column; gap:14px;">
             <div>
-              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Max Stored Alerts</label>
-              <select id="modalSelect_notif_max" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-                <option value="25">25 Alerts (Ultra Compact - 12 KB)</option>
-                <option value="50" selected>50 Alerts (Recommended - 24 KB)</option>
-                <option value="100">100 Alerts (Extended - 48 KB)</option>
-                <option value="200">200 Alerts (Deep Archive - 96 KB)</option>
-              </select>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:8px; display:block; font-family:var(--font-mono); text-transform:uppercase;">Max Stored Alerts</label>
+              <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;" id="notifMaxPillGroup">
+                ${maxOpts.map(([val, title, sub]) => `
+                  <button type="button" class="opmode-radio-chip${curMax === val ? ' is-active' : ''}" data-val="${val}" onclick="document.getElementById('modalSelect_notif_max').value='${val}'; document.querySelectorAll('#notifMaxPillGroup button').forEach(b=>{const a=b.dataset.val==='${val}'; b.classList.toggle('is-active',a); b.style.borderColor=a?'var(--mn-accent, #10b981)':'var(--border-subtle, rgba(128,128,128,0.22))'; b.style.background=a?'rgba(16,185,129,0.12)':'var(--bg-pill, rgba(128,128,128,0.08))';});" style="text-align:left; padding:10px 12px; border-radius:10px; border:1px solid ${curMax === val ? 'var(--mn-accent, #10b981)' : 'var(--border-subtle, rgba(128,128,128,0.22))'}; background:${curMax === val ? 'rgba(16,185,129,0.12)' : 'var(--bg-pill, rgba(128,128,128,0.08))'}; color:var(--text-main); cursor:pointer;">
+                    <div style="font-size:12.5px; font-weight:700;">${title}</div>
+                    <div style="font-size:10.5px; color:var(--text-dim); margin-top:2px;">${sub}</div>
+                  </button>
+                `).join('')}
+              </div>
             </div>
             <div>
-              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Auto-Prune Retention Days</label>
-              <select id="modalSelect_notif_days" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-                <option value="7">7 Days</option>
-                <option value="15">15 Days</option>
-                <option value="30" selected>30 Days (1 Month)</option>
-                <option value="60">60 Days</option>
-              </select>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:8px; display:block; font-family:var(--font-mono); text-transform:uppercase;">Auto-Prune Retention Days</label>
+              <div style="display:flex; flex-wrap:wrap; gap:8px;" id="notifDaysPillGroup">
+                ${dayOpts.map(([val, label]) => `
+                  <button type="button" class="opmode-radio-chip${curDays === val ? ' is-active' : ''}" data-val="${val}" onclick="document.getElementById('modalSelect_notif_days').value='${val}'; document.querySelectorAll('#notifDaysPillGroup button').forEach(b=>{const a=b.dataset.val==='${val}'; b.classList.toggle('is-active',a); b.style.borderColor=a?'var(--mn-accent, #10b981)':'var(--border-subtle, rgba(128,128,128,0.22))'; b.style.background=a?'var(--mn-accent, #10b981)':'var(--bg-pill, rgba(128,128,128,0.08))'; b.style.color=a?'#fff':'var(--text-muted)';});" style="padding:7px 14px; font-size:12px; font-weight:700; border-radius:999px; border:1px solid ${curDays === val ? 'var(--mn-accent, #10b981)' : 'var(--border-subtle, rgba(128,128,128,0.22))'}; background:${curDays === val ? 'var(--mn-accent, #10b981)' : 'var(--bg-pill, rgba(128,128,128,0.08))'}; color:${curDays === val ? '#fff' : 'var(--text-muted)'}; cursor:pointer;">${label}</button>
+                `).join('')}
+              </div>
             </div>
           </div>
         `;
       } else if (key === 'led_profile') {
         const curProf = _cachedHwGestures?.led_profile || 'auto';
         titleEl.textContent = 'LED Operating Profile';
-        descEl.textContent = 'Choose how the physical RGB status LED indicates connectivity, traffic, temperature, or stealth mode.';
+        descEl.textContent = 'Choose how the physical status LED indicates connectivity, traffic, temperature, or stealth mode.';
+        const ledOpts = [
+          ['auto', 'Auto Gateway Intelligence', 'Red on boot, blue blink waiting, green online'],
+          ['traffic', 'Live WAN Traffic Activity', 'Netdev RX/TX real-time blink pulse'],
+          ['thermal', 'Thermal Monitor', 'Green normal, red warning above 75°C'],
+          ['heartbeat', 'System Heartbeat Pulse', 'Periodic green load heartbeat'],
+          ['stealth', 'Stealth Dark Mode', 'All hardware status LEDs turned off']
+        ];
         bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">LED Profile</label>
-            <select id="modalSelect_led_profile" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="auto" ${curProf === 'auto' ? 'selected' : ''}>Auto Gateway Intelligence (Boot Red, Blue Blink, Green Online)</option>
-              <option value="traffic" ${curProf === 'traffic' ? 'selected' : ''}>Live WAN Traffic Activity (Netdev RX/TX Blink)</option>
-              <option value="thermal" ${curProf === 'thermal' ? 'selected' : ''}>Thermal Monitor (Green Normal, Red Blink >75°C)</option>
-              <option value="heartbeat" ${curProf === 'heartbeat' ? 'selected' : ''}>System Heartbeat Pulse</option>
-              <option value="stealth" ${curProf === 'stealth' ? 'selected' : ''}>Stealth Dark Mode (All Status LEDs Off)</option>
-            </select>
+          <input type="hidden" id="modalSelect_led_profile" value="${escapeHtml(curProf)}">
+          <div class="mn-radio-list" role="radiogroup" aria-label="LED Operating Profile">
+            ${ledOpts.map(([val, lbl, sub]) => `
+              <button type="button" class="opmode-radio-row ${curProf === val ? 'active' : ''}" role="radio" aria-checked="${curProf === val ? 'true' : 'false'}" onclick="document.getElementById('modalSelect_led_profile').value='${val}'; this.parentElement.querySelectorAll('.opmode-radio-row').forEach(r=>{r.classList.remove('active');r.setAttribute('aria-checked','false');}); this.classList.add('active'); this.setAttribute('aria-checked','true');">
+                <div class="opmode-radio-copy">
+                  <span class="setting-label-bold">${escapeHtml(lbl)}</span>
+                  <span class="setting-label-sub">${escapeHtml(sub)}</span>
+                </div>
+                <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+              </button>
+            `).join('')}
           </div>
         `;
       } else if (key === 'reset_press_10s') {
@@ -13305,13 +13587,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function updateRebootTopbarBadge() {
       const isPending = !!(window._rebootPending || (localStorage.getItem('maxnet_reboot_pending') === '1'));
+      const modalOpen = document.body.classList.contains('reboot-modal-open');
+      const showBanner = isPending && !modalOpen;
       const reason = localStorage.getItem('maxnet_reboot_reason') || 'Some configuration changes require a gateway restart.';
 
       // Settings Home banner
       const banner = document.getElementById('settingsRebootBanner');
       const reasonEl = document.getElementById('settingsRebootReason');
       if (banner) {
-        banner.style.display = isPending ? 'flex' : 'none';
+        banner.style.display = showBanner ? 'flex' : 'none';
         if (reasonEl && reason) reasonEl.textContent = reason;
       }
 
@@ -13319,7 +13603,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const detailBanner = document.getElementById('settingsDetailRebootBanner');
       const detailReasonEl = document.getElementById('settingsDetailRebootReason');
       if (detailBanner) {
-        detailBanner.style.display = isPending ? 'flex' : 'none';
+        detailBanner.style.display = showBanner ? 'flex' : 'none';
         if (detailReasonEl && reason) detailReasonEl.textContent = reason;
       }
 
@@ -13367,6 +13651,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (detailCount) detailCount.textContent = count;
         if (detailSummary) detailSummary.textContent = summaryText;
       }
+      const tabSettingsEl = document.getElementById('tabSettings');
+      if (tabSettingsEl) tabSettingsEl.classList.toggle('has-staged-changes', count > 0);
     }
     window.updateStagedChangesTopbar = updateStagedChangesTopbar;
 
@@ -13438,6 +13724,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function promptPendingRebootModal(customReason) {
       const overlay = document.getElementById('rebootRequiredModalOverlay');
       if (!overlay) return;
+      document.body.classList.add('reboot-modal-open');
+      if (typeof updateRebootTopbarBadge === 'function') updateRebootTopbarBadge();
       const reasonEl = document.getElementById('rebootModalReason');
       const reason = customReason || localStorage.getItem('maxnet_reboot_reason') || 'Some network and system settings have been modified that require a gateway reboot to take effect.';
       if (reasonEl) reasonEl.textContent = reason;
@@ -13479,6 +13767,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function closeRebootRequiredModal(dismissPending = false) {
+      document.body.classList.remove('reboot-modal-open');
       const overlay = document.getElementById('rebootRequiredModalOverlay');
       if (overlay) {
         overlay.classList.remove('active');
@@ -13486,6 +13775,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       if (dismissPending) {
         clearLocalRebootPendingState();
+      } else if (typeof updateRebootTopbarBadge === 'function') {
+        updateRebootTopbarBadge();
       }
     }
     window.closeRebootRequiredModal = closeRebootRequiredModal;
@@ -14438,8 +14729,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (currentModalKey === 'notif_retention') {
         const max = parseInt(document.getElementById('modalSelect_notif_max')?.value || '50', 10);
         const days = parseInt(document.getElementById('modalSelect_notif_days')?.value || '30', 10);
+        window._notifRetentionMax = max;
+        window._notifRetentionDays = days;
         try {
-          await fetch('/cgi-bin/webhooks', {
+          await apiFetch('/cgi-bin/webhooks', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'set_retention', max_count: max, retention_days: days })
@@ -14569,9 +14862,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function saveSecurityPolicy(key, value) {
+      const prevVal = cachedSecurityPolicy[key];
       cachedSecurityPolicy[key] = value;
       try {
-        const res = await fetch("/cgi-bin/device?action=security_set", {
+        const res = await apiFetch("/cgi-bin/device?action=security_set", {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(cachedSecurityPolicy)
@@ -14579,12 +14873,20 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const data = await res.json();
         if (data && data.status === 'ok') {
           showToast(`Security policy updated: ${key.replace('_', ' ').toUpperCase()}`, 'success');
+          if (data.restarting_uhttpd) {
+            setTimeout(() => { if (typeof fetchSecuritySettings === 'function') fetchSecuritySettings(); }, 2200);
+          } else if (typeof fetchSecuritySettings === 'function') {
+            fetchSecuritySettings();
+          }
         } else {
-          showToast(`Error saving security policy`, 'warning');
+          cachedSecurityPolicy[key] = prevVal;
+          const toggle = document.getElementById(key === 'force_https' ? 'secHttpsToggle' : '');
+          if (toggle) toggle.checked = !!prevVal;
+          showToast(data?.message || 'Error saving security policy', 'warning');
         }
       } catch (e) {
         console.error("saveSecurityPolicy error", e);
-        showToast(`Policy updated locally: ${key}`, 'info');
+        showToast('Failed to reach router for security policy update', 'error');
       }
     }
 
@@ -14629,7 +14931,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       if (!devs || devs.length === 0) {
         container.innerHTML = `
-          <div style="padding:16px; text-align:center; color:var(--text-dim); font-size:11.5px; font-family:var(--font-mono); background:rgba(255,255,255,0.02); border-radius:10px; border:1px solid rgba(255,255,255,0.06);">
+          <div class="mn-empty-state">
             No Android ADB devices detected. Connect an Android phone via USB with USB Debugging enabled.
           </div>
         `;
@@ -15068,8 +15370,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       document.querySelectorAll('.diag-nav-tab').forEach(btn => {
         const isCur = btn.getAttribute('data-tool') === tool;
         btn.classList.toggle('active', isCur);
-        btn.style.background = isCur ? '#38bdf8' : 'transparent';
-        btn.style.color = isCur ? '#0f172a' : 'var(--text-dim)';
+        btn.style.background = '';
+        btn.style.color = '';
       });
 
       // Show matching config sub-panel
@@ -15104,10 +15406,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const commonBox = document.getElementById('diagPortsCommonBox');
 
       if (btnCommon && btnAll) {
-        btnCommon.style.background = (mode === 'common') ? '#38bdf8' : 'transparent';
-        btnCommon.style.color = (mode === 'common') ? '#0f172a' : 'var(--text-dim)';
-        btnAll.style.background = (mode === 'all') ? '#38bdf8' : 'transparent';
-        btnAll.style.color = (mode === 'all') ? '#0f172a' : 'var(--text-dim)';
+        btnCommon.classList.toggle('active', mode === 'common');
+        btnAll.classList.toggle('active', mode === 'all');
+        btnCommon.style.background = '';
+        btnCommon.style.color = '';
+        btnAll.style.background = '';
+        btnAll.style.color = '';
       }
       if (commonBox) {
         commonBox.style.display = (mode === 'common') ? 'block' : 'none';
@@ -15124,8 +15428,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       document.querySelectorAll('#diagDnsTypesBar .dns-type-pill').forEach(btn => {
         const isCur = btn.textContent.trim() === type;
         btn.classList.toggle('active', isCur);
-        btn.style.background = isCur ? '#38bdf8' : 'rgba(255,255,255,0.06)';
-        btn.style.color = isCur ? '#0f172a' : 'var(--text-dim)';
+        btn.style.background = '';
+        btn.style.color = '';
       });
     }
 
@@ -15816,12 +16120,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!container) return;
 
       if (!leases || leases.length === 0) {
-        container.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-dim); font-size:12px; font-family:var(--font-mono); background:rgba(255,255,255,0.02); border-radius:8px;">No static DHCP leases registered. Click Add Reservation to create one.</div>`;
+        container.innerHTML = `<div class="mn-empty-state">No static DHCP leases registered. Tap Add Reservation to create one.</div>`;
         return;
       }
 
       container.innerHTML = leases.map(l => `
-        <div class="setting-row-item" style="background:rgba(255,255,255,0.02) !important; border:1px solid rgba(255,255,255,0.05) !important; border-radius:10px !important; margin-bottom:6px !important; display:flex; align-items:center; justify-content:space-between;">
+        <div class="setting-row-item">
           <div class="setting-label-col">
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="setting-label-bold" style="color:var(--text-main); font-size:12px;">${escapeHtml(l.name || 'Client')}</span>
@@ -16077,7 +16381,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof loadWanInterfaceConfig === 'function') {
           loadWanInterfaceConfig(data);
         }
-        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
+        const effectiveRole = data.operation_mode || _opModeState?.mode || 'router';
+        applyApModeRestrictions(effectiveRole, {
+          ...(_opModeState || {}),
+          lan_ip: data.lan_ip || _opModeState?.lan_ip,
+          netmask: data.netmask || _opModeState?.netmask,
+          gateway: data.gateway !== undefined ? data.gateway : _opModeState?.gateway,
+          upstream_managed: !!data.upstream_managed
+        });
       } catch (e) {
         console.error("fetchNetworkConfig error", e);
       }
@@ -16357,7 +16668,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               </button>
             </span>
           </div>
-          <button type="button" class="mh-btn btn-sm btn-ghost pppoe-subscriber-delete" onclick="deletePppoeUser('${escapeHtml(user.user || '')}')" aria-label="Delete ${escapeHtml(user.user || 'subscriber')}">DELETE</button>
+          <button type="button" class="round-action-btn btn-danger-action pppoe-subscriber-delete" onclick="deletePppoeUser('${escapeHtml(user.user || '')}')" title="Delete ${escapeHtml(user.user || 'subscriber')}" aria-label="Delete ${escapeHtml(user.user || 'subscriber')}">
+            <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
         </div>
       `).join('');
     }
@@ -16674,7 +16987,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     /* ==================== DUFS WEBDAV & STORAGE CONTROLLER ==================== */
     async function loadDufsConfig() {
       try {
-        const res = await fetch('/cgi-bin/device?action=dufs_get');
+        const res = await apiFetch('/cgi-bin/device?action=dufs_get');
         if (!res.ok) return;
         const data = await res.json();
         if (data && data.status === 'ok') {
@@ -16709,25 +17022,29 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             dispAuth.textContent = hasAuth ? `Protected: User "${user || 'root'}" (Auth Required)` : 'Open Access (No Password Required)';
           }
 
-          const host = window.location.hostname || '10.0.0.1';
-          const proto = window.location.protocol || 'http:';
-          const webdavUrl = `${proto}//${host}:${port}/`;
+          const host = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+          const webdavUrl = data.url || `http://${host}:${port}/`;
 
           const urlText = document.getElementById('dufsWebdavUrlText');
-          if (urlText) urlText.innerHTML = `<strong>${webdavUrl}</strong> &bull; Tap to copy or view connection instructions`;
+          if (urlText) urlText.innerHTML = `<strong>${escapeHtml(webdavUrl)}</strong> &bull; Tap to copy or view connection instructions`;
 
           const openBtn = document.getElementById('dufsOpenBtn');
           if (openBtn) openBtn.href = webdavUrl;
 
           const isEnabled = !!data.enabled;
+          const isRunning = data.running !== undefined ? !!data.running : isEnabled;
           const dufsToggle = document.getElementById('dufsMasterToggle');
-          if (dufsToggle) dufsToggle.checked = isEnabled;
+          if (dufsToggle) dufsToggle.checked = isEnabled && isRunning;
 
           const subBanner = document.getElementById('dufsServiceSub');
           if (subBanner) {
-            subBanner.textContent = isEnabled 
-              ? `Active on Port ${port} • WebDAV & Browser File Explorer` 
-              : 'Disabled • Local WebDAV storage server & browser file manager';
+            if (isEnabled && isRunning) {
+              subBanner.textContent = `Active on Port ${port} • WebDAV & Browser File Explorer`;
+            } else if (isEnabled && !isRunning) {
+              subBanner.textContent = data.mounted === false ? 'Waiting for USB storage mount or starting service...' : 'Configured but daemon not listening';
+            } else {
+              subBanner.textContent = 'Disabled • Local WebDAV storage server & browser file manager';
+            }
           }
         }
       } catch (e) {
@@ -16740,7 +17057,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         showToast(enabled ? 'Starting Dufs WebDAV service...' : 'Stopping Dufs WebDAV service...', 'info');
       }
       try {
-        const res = await fetch('/cgi-bin/device?action=dufs_set', {
+        const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: !!enabled })
@@ -16751,12 +17068,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             showToast(enabled ? 'Dufs WebDAV service started' : 'Dufs WebDAV service stopped', 'success');
           }
         } else {
-          if (typeof showToast === 'function') showToast('Failed to update Dufs state', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to update Dufs state', 'error');
         }
       } catch (e) {
         if (typeof showToast === 'function') showToast('Error toggling Dufs: ' + e.message, 'error');
       }
-      loadDufsConfig();
+      await loadDufsConfig();
     }
 
     async function saveDufsConfig() {
@@ -16768,7 +17085,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const pass = (document.getElementById('dufsPassInput')?.value || '').trim();
 
       try {
-        const res = await fetch('/cgi-bin/device?action=dufs_set', {
+        const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -17079,21 +17396,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     window.toggleNotificationTrigger = toggleNotificationTrigger;
 
     function openNotificationSettingsModal() {
-      const overlay = document.getElementById('notifSettingsModalOverlay');
-      if (!overlay) return;
-      loadNotificationTriggers();
-      fetch('/cgi-bin/webhooks?action=get_retention')
-        .then(r => r.json())
-        .then(ret => {
-          if (ret && ret.status === 'ok') {
-            const summaryEl = document.getElementById('notifModalStorageSummary');
-            const dispRetEl = document.getElementById('disp_notif_retention');
-            if (summaryEl) summaryEl.textContent = `Storage: ${ret.file_size || '0B'} • Capped at ${ret.max_count || 50} alerts (${ret.retention_days || 30}d)`;
-            if (dispRetEl) dispRetEl.textContent = `Capped at ${ret.max_count || 50} alerts • Auto-pruned at ${ret.retention_days || 30} days`;
-          }
-        }).catch(() => {});
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      if (typeof openSettingPage === 'function') {
+        openSettingPage('acc-webui');
+      }
     }
     window.openNotificationSettingsModal = openNotificationSettingsModal;
 
@@ -17142,7 +17447,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function formatNotificationTime(date) {
-      return date ? date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }).replace(/\s*(AM|PM)$/i, '$1') : 'Time unavailable';
+      return date ? date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }) : 'Time unavailable';
     }
 
     async function loadNotificationsPage() {
@@ -17157,16 +17462,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         // Fetch retention config
-        fetch('/cgi-bin/webhooks?action=get_retention')
+        apiFetch('/cgi-bin/webhooks?action=get_retention')
           .then(r => r.json())
           .then(ret => {
             if (ret && ret.status === 'ok') {
+              window._notifRetentionMax = ret.max_count || 50;
+              window._notifRetentionDays = ret.retention_days || 30;
               if (storageEl) storageEl.textContent = `Storage: ${ret.file_size || '0B'} • Capped at ${ret.max_count || 50} alerts (${ret.retention_days || 30}d)`;
               if (dispRetEl) dispRetEl.textContent = `Capped at ${ret.max_count || 50} alerts • Auto-pruned at ${ret.retention_days || 30} days`;
             }
           }).catch(() => {});
 
-        const res = await fetch('/cgi-bin/webhooks?action=get_notifications');
+        const res = await apiFetch('/cgi-bin/webhooks?action=get_notifications');
         const list = await res.json();
 
         if (!Array.isArray(list) || list.length === 0) {
@@ -17198,37 +17505,61 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           return bTime - aTime || a.index - b.index;
         });
 
+        // Group consecutive identical alerts (same day + title + level) to eliminate randomized-MAC spam flood
+        const groupedNotifications = [];
+        sortedNotifications.forEach((entry) => {
+          const dayKey = notificationLocalDayKey(entry.date);
+          const groupKey = `${dayKey}|${entry.notification.level || 'info'}|${entry.notification.title || ''}`;
+          const prev = groupedNotifications[groupedNotifications.length - 1];
+          if (prev && prev.groupKey === groupKey) {
+            prev.count += 1;
+            prev.ids.push(entry.notification.id);
+          } else {
+            groupedNotifications.push({
+              groupKey,
+              dayKey,
+              notification: entry.notification,
+              date: entry.date,
+              count: 1,
+              ids: [entry.notification.id]
+            });
+          }
+        });
+
         let currentDay = null;
-        container.innerHTML = sortedNotifications.map(({ notification: n, date }) => {
-          const dayKey = notificationLocalDayKey(date);
+        container.innerHTML = groupedNotifications.map(({ notification: n, date, dayKey, count, ids }) => {
           let dayHeader = '';
           if (dayKey !== currentDay) {
             currentDay = dayKey;
             const dayLabel = date ? date.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'Date unavailable';
-            dayHeader = `<div style="padding:10px 14px 5px; color:var(--text-dim); font-size:10px; font-family:var(--font-mono); font-weight:800; letter-spacing:.6px; text-transform:uppercase;">${escapeHtml(dayLabel)}</div>`;
+            dayHeader = `<div class="mn-notif-day-header">${escapeHtml(dayLabel)}</div>`;
           }
           let levelColor = '#38bdf8';
-          let badgeCls = 'sky';
-          if (n.level === 'danger') { levelColor = '#ef4444'; badgeCls = 'ruby'; }
-          else if (n.level === 'warning') { levelColor = '#f59e0b'; badgeCls = 'amber'; }
-          else if (n.level === 'healthy' || n.level === 'success') { levelColor = '#10b981'; badgeCls = 'emerald'; }
+          if (n.level === 'danger') levelColor = '#ef4444';
+          else if (n.level === 'warning') levelColor = '#f59e0b';
+          else if (n.level === 'healthy' || n.level === 'success') levelColor = '#10b981';
+
+          const countPill = count > 1 ? `<span class="mn-pill mn-pill-neutral mn-pill-mono" style="padding:2px 7px; font-size:10.5px;">&times;${count}</span>` : '';
+          const delAction = count > 1
+            ? `deleteNotificationGroup(${JSON.stringify(ids).replace(/"/g, '&quot;')})`
+            : `deleteNotification('${escapeHtml(n.id)}')`;
 
           return `${dayHeader}
-            <div class="setting-row-item" style="padding:10px 14px; border-bottom:1px solid var(--border-sub); display:flex; flex-direction:column; gap:4px;">
-              <div style="display:flex; align-items:center; justify-content:space-between; width:100%; gap:8px;">
-                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
-                  <span style="width:7px; height:7px; border-radius:50%; background:${levelColor}; display:inline-block; flex-shrink:0; box-shadow:0 0 6px ${levelColor};"></span>
-                  <span class="card-badge ${badgeCls}" style="font-size:9px; font-weight:800; flex-shrink:0;">${escapeHtml(n.level || 'INFO').toUpperCase()}</span>
-                  <span class="setting-label-bold" style="font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(n.title || '')}</span>
+            <div class="setting-row-item mn-notif-item">
+              <div class="mn-notif-head">
+                <div class="mn-notif-title-wrap">
+                  <span class="mn-dot" style="background:${levelColor};"></span>
+                  <span class="setting-label-bold mn-notif-title">${escapeHtml(n.title || '')}</span>
+                  ${countPill}
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-                  <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); white-space:nowrap;">${escapeHtml(formatNotificationTime(date))}</span>
-                  <button type="button" class="round-action-btn btn-danger-action" title="Delete notification" onclick="deleteNotification('${escapeHtml(n.id)}')" style="width:26px; height:26px; min-width:26px; color:#ef4444; padding:0;">
-                    <svg viewBox="0 0 24 24" style="width:12px; height:12px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <div class="mn-notif-meta">
+                  <span class="mn-notif-time">${escapeHtml(formatNotificationTime(date))}</span>
+                  <button type="button" class="round-action-btn btn-danger-action mn-notif-del" title="${count > 1 ? `Delete ${count} grouped alerts` : 'Delete notification'}" onclick="${delAction}">
+                    <svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                   </button>
                 </div>
               </div>
-              <div class="setting-label-sub" style="font-size:11.5px; line-height:1.4; padding-left:15px; margin-top:2px;">${escapeHtml(n.message || '')}</div>
+              <div class="setting-label-sub mn-notif-msg">${escapeHtml(n.message || '')}</div>
             </div>
           `;
         }).join('');
@@ -17239,17 +17570,38 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function deleteNotification(id) {
       try {
-        await fetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`);
+        const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`);
+        const d = await res.json().catch(() => null);
+        const rem = typeof d?.remaining === 'number' ? d.remaining : (typeof d?.count === 'number' ? d.count : null);
+        if (rem !== null) updateNotificationBadge(rem);
         if (typeof showToast === 'function') showToast('Notification deleted', 'info');
-        loadNotificationsPage();
+        await loadNotificationsPage();
       } catch (e) {}
     }
 
+    async function deleteNotificationGroup(ids) {
+      if (!Array.isArray(ids) || ids.length === 0) return;
+      try {
+        let lastRem = null;
+        for (const id of ids) {
+          const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`);
+          const d = await res.json().catch(() => null);
+          const rem = typeof d?.remaining === 'number' ? d.remaining : (typeof d?.count === 'number' ? d.count : null);
+          if (rem !== null) lastRem = rem;
+        }
+        if (lastRem !== null) updateNotificationBadge(lastRem);
+        if (typeof showToast === 'function') showToast(`Deleted ${ids.length} alerts`, 'info');
+        await loadNotificationsPage();
+      } catch (e) {}
+    }
+    if (typeof window !== 'undefined') window.deleteNotificationGroup = deleteNotificationGroup;
+
     async function clearAllNotifications() {
       try {
-        await fetch('/cgi-bin/webhooks?action=clear_notifications');
+        await apiFetch('/cgi-bin/webhooks?action=clear_notifications');
+        updateNotificationBadge(0);
         if (typeof showToast === 'function') showToast('All notifications cleared', 'info');
-        loadNotificationsPage();
+        await loadNotificationsPage();
       } catch (e) {}
     }
 
@@ -17275,11 +17627,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       window._dispatchedAlertKeys.add(dedupKey);
 
       try {
-        await fetch('/cgi-bin/webhooks?action=dispatch', {
+        const res = await apiFetch('/cgi-bin/webhooks?action=dispatch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(item)
         });
+        const d = await res.json().catch(() => null);
+        const rem = typeof d?.remaining === 'number' ? d.remaining : (typeof d?.count === 'number' ? d.count : null);
+        if (rem !== null) updateNotificationBadge(rem);
         loadNotificationsPage();
       } catch (e) {}
     }
@@ -17371,7 +17726,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           localStorage.setItem('maxnet_notified_data_quota', JSON.stringify([...notifiedData]));
         } catch (e) {}
       } else {
+        const selfLanIp = (data.network && data.network.lan_ip) || '';
+        const selfLanMac = String((data.network && data.network.lan_mac) || (router && router.mac) || '').toLowerCase();
         clients.forEach(c => {
+          if (!c || c.is_self || (typeof isGatewayDevice === 'function' && isGatewayDevice(c))) return;
+          if (c.port && String(c.port).toUpperCase() === 'LOCAL (ROUTER)') return;
+          if (selfLanIp && c.ip === selfLanIp) return;
+          if (selfLanMac && c.mac && String(c.mac).toLowerCase() === selfLanMac) return;
           const totalB = c.total_bytes || ((c.rx_bytes || 0) + (c.tx_bytes || 0)) || (((c.rx_mb || 0) + (c.tx_mb || 0)) * 1048576);
           if (totalB >= dataQuotaBytes && c.mac && !notifiedData.has(c.mac)) {
             notifiedData.add(c.mac);
@@ -18259,25 +18620,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const panel = document.getElementById('acc-terminal-cli');
         if (!panel || (!panel.classList.contains('active') && !panel.classList.contains('page-active'))) return;
 
-        const isMobile = window.innerWidth <= 768;
-        if (isMobile) {
-          const vvH = window.visualViewport ? Math.floor(window.visualViewport.height) : window.innerHeight;
-          const vvTop = window.visualViewport ? Math.floor(window.visualViewport.offsetTop) : 0;
-          document.documentElement.style.setProperty('--term-vh', `${vvH}px`);
-          panel.style.setProperty('height', `${vvH}px`, 'important');
-          panel.style.setProperty('top', `${vvTop}px`, 'important');
-          panel.style.setProperty('position', 'fixed', 'important');
-          panel.style.setProperty('bottom', 'auto', 'important');
-          window.scrollTo(0, 0);
-        } else {
-          panel.style.removeProperty('top');
-          panel.style.removeProperty('bottom');
-          panel.style.removeProperty('position');
-          panel.style.removeProperty('height');
-          const rect = container.getBoundingClientRect();
-          const availableHeight = Math.max(200, Math.floor((window.visualViewport ? window.visualViewport.height : window.innerHeight) - rect.top - 24));
-          container.style.setProperty('height', `${availableHeight}px`, 'important');
-        }
+        panel.style.removeProperty('top');
+        panel.style.removeProperty('bottom');
+        panel.style.removeProperty('position');
+        panel.style.removeProperty('height');
+        panel.style.removeProperty('width');
+
+        const rect = container.getBoundingClientRect();
+        const vpH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        const toolbarEl = panel.querySelector('.term-mobile-toolbar');
+        const toolbarReserve = (toolbarEl && window.getComputedStyle(toolbarEl).display !== 'none') ? (toolbarEl.offsetHeight + 16) : 20;
+        const availableHeight = Math.max(220, Math.floor(vpH - rect.top - toolbarReserve));
+        container.style.setProperty('height', `${availableHeight}px`, 'important');
 
         if (_nativeFitAddon && _nativeTerminal) {
           try {
@@ -18364,19 +18718,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
     window.submitMobileTermCmd = submitMobileTermCmd;
 
-    function connectTerminalWebSocket() {
+    function connectTerminalWebSocket(useFallbackPort = false) {
       if (_nativeTermWs && (_nativeTermWs.readyState === WebSocket.OPEN || _nativeTermWs.readyState === WebSocket.CONNECTING)) return;
 
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProtocol}//${window.location.hostname}:7681/ws`;
+      const token = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
+      const qTok = token ? `?token=${encodeURIComponent(token)}` : '';
+      const wsUrl = useFallbackPort
+        ? `${wsProtocol}//${window.location.hostname}:7682/ws/terminal${qTok}`
+        : `${wsProtocol}//${window.location.hostname}:7681/ws${qTok}`;
 
       try {
         const ws = new WebSocket(wsUrl, ['tty']);
+        let openedOnce = false;
         _nativeTermWs = ws;
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
-          ws.send(new TextEncoder().encode(JSON.stringify({ AuthToken: '' })));
+          openedOnce = true;
+          ws.send(new TextEncoder().encode(JSON.stringify({ AuthToken: token })));
           if (_nativeTerminal) {
             const cols = _nativeTerminal.cols || 80;
             const rows = _nativeTerminal.rows || 24;
@@ -18403,14 +18763,19 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         ws.onclose = () => {
           if (_nativeTermWs === ws) _nativeTermWs = null;
-          if (_nativeTerminal) {
+          if (!openedOnce && !useFallbackPort) {
+            connectTerminalWebSocket(true);
+            return;
+          }
+          if (_nativeTerminal && openedOnce) {
             _nativeTerminal.writeln('\r\n\x1b[33m[Session disconnected. Tap terminal or press Enter to reconnect]\x1b[0m');
           }
         };
 
         ws.onerror = () => {
+          if (!openedOnce && !useFallbackPort) return;
           if (_nativeTerminal) {
-            _nativeTerminal.writeln('\r\n\x1b[31m[WebSocket connection to port 7681 failed: ensure ttyd is running and HTTP/WS is reachable]\x1b[0m');
+            _nativeTerminal.writeln('\r\n\x1b[31m[WebSocket terminal connection failed: ensure maxnet_wsd terminal service is running]\x1b[0m');
           }
         };
 
@@ -18553,7 +18918,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <span class="setting-label-sub">${descText}</span>
             </div>
             <div class="setting-control-col">
-              <span class="setting-status-badge ${isOnline ? 'badge-active' : 'badge-disabled'}">${isOnline ? 'Online' : 'Offline'}</span>
+              <span class="mn-pill ${isOnline ? 'mn-pill-good' : 'mn-pill-neutral'}">${isOnline ? 'Online' : 'Offline'}</span>
             </div>
           </div>
         `;
@@ -18563,19 +18928,50 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     // TAILSCALE
+    function applyTailscaleControlsAvailability(installed) {
+      const toggle = document.getElementById('tsMasterToggle');
+      if (toggle) {
+        toggle.disabled = !installed;
+        if (!installed) toggle.checked = false;
+      }
+      const ctrlSec = document.getElementById('tsControlsSection');
+      if (ctrlSec) {
+        ctrlSec.classList.toggle('setting-ap-disabled', !installed);
+        ctrlSec.querySelectorAll('input, button, select').forEach(el => {
+          el.disabled = !installed;
+        });
+      }
+    }
+
     async function fetchTailscale() {
       try {
-        const res = await fetch('/cgi-bin/tailscale');
+        const res = await apiFetch('/cgi-bin/tailscale');
         const data = await res.json();
         const badge = document.getElementById('tsStatusBadge');
         const ipEl = document.getElementById('tsIpAddress');
-
-        const state = data.backend_state || data.BackendState || (data.online ? 'Running' : 'Stopped');
-        const isRunning = (state === 'Running');
-        const tsIp = isRunning ? (data.tailscale_ip || (data.TailscaleIPs && data.TailscaleIPs[0]) || (data.Self && data.Self.TailscaleIPs ? data.Self.TailscaleIPs[0] : '')) : '';
-        const isLoggedIn = isRunning && !!tsIp;
-
         const notInstalledEl = document.getElementById('tsNotInstalledNotice');
+
+        const rawState = String(data.backend_state || data.BackendState || '');
+        const isMissing = data.installed === false || rawState.toLowerCase() === 'notinstalled';
+        if (isMissing) {
+          if (notInstalledEl) notInstalledEl.style.display = 'flex';
+          if (badge) { badge.className = 'card-badge'; badge.innerText = 'NOT INSTALLED'; }
+          if (ipEl) ipEl.value = '';
+          const dispIp = document.getElementById('disp_ts_ip');
+          if (dispIp) dispIp.textContent = 'Not Installed';
+          setTailscaleLoginState(false);
+          applyTailscaleControlsAvailability(false);
+          renderTailscaleAccount({ backend_state: 'NotInstalled', online: false, tailscale_ip: '', user: {}, devices_total: 0, devices_online: 0 });
+          renderTailscaleDevices({ backend_state: 'NotInstalled', peers: [] });
+          return;
+        }
+
+        applyTailscaleControlsAvailability(true);
+        const state = rawState || (data.online ? 'Running' : 'Stopped');
+        const isDaemonUp = (data.running === true) || (state === 'Running');
+        const tsIp = isDaemonUp ? (data.tailscale_ip || (data.TailscaleIPs && data.TailscaleIPs[0]) || (data.Self && data.Self.TailscaleIPs ? data.Self.TailscaleIPs[0] : '')) : '';
+        const isLoggedIn = (state === 'Running') && !!tsIp;
+
         if (notInstalledEl) notInstalledEl.style.display = 'none';
 
         const dispIp = document.getElementById('disp_ts_ip');
@@ -18592,7 +18988,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }
 
         if (document.getElementById('tsMasterToggle')) {
-          document.getElementById('tsMasterToggle').checked = (state.toLowerCase() === 'running');
+          document.getElementById('tsMasterToggle').checked = isDaemonUp;
         }
         if (document.getElementById('tsShareLan') && data.share_lan !== undefined) {
           document.getElementById('tsShareLan').checked = !!data.share_lan;
@@ -18626,20 +19022,28 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (notInstalledEl) notInstalledEl.style.display = 'flex';
         const badge = document.getElementById('tsStatusBadge');
         if (badge) { badge.className = 'card-badge'; badge.innerText = 'OFFLINE'; }
+        applyTailscaleControlsAvailability(false);
       }
     }
 
     async function toggleTailscaleService(enabled) {
       try {
         const action = enabled ? 'up' : 'down';
-        await fetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action })
         });
+        const d = await res.json().catch(() => null);
+        if (d && d.installed === false) {
+          showToast(d.message || 'Tailscale daemon not installed', 'warning');
+          fetchTailscale();
+          return;
+        }
         setTimeout(fetchTailscale, 1500);
       } catch (e) {
         console.error("toggleTailscaleService error", e);
+        fetchTailscale();
       }
     }
 
@@ -18655,7 +19059,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const subEl = document.getElementById('tsWebLoginSub');
       if (subEl) subEl.textContent = 'Starting Tailscale daemon and requesting a login link...';
       try {
-        const res = await fetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'up' })
@@ -18674,7 +19078,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (token !== tailscaleLoginPollToken) return;
       const subEl = document.getElementById('tsWebLoginSub');
       try {
-        const res = await fetch('/cgi-bin/tailscale');
+        const res = await apiFetch('/cgi-bin/tailscale');
         const data = await res.json();
         if (!res.ok || data.status === 'error') throw new Error(data.message || 'Unable to check Tailscale status');
         const url = data.auth_url || '';
@@ -18727,7 +19131,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         updateTailscaleWebLoginUrl('');
         setTailscaleLoginState(false);
 
-        await fetch('/cgi-bin/tailscale', {
+        await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'logout' })
@@ -18746,7 +19150,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         return;
       }
       try {
-        await fetch('/cgi-bin/tailscale', {
+        await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'up', authkey: key })
@@ -18760,7 +19164,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function restartTailscale() {
       try {
-        await fetch('/cgi-bin/tailscale', {
+        await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'restart' })
@@ -18780,7 +19184,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const hostname = document.getElementById('tsHostname') ? (document.getElementById('tsHostname').value || 'Maxnet-Gateway') : 'Maxnet-Gateway';
 
       try {
-        await fetch('/cgi-bin/tailscale', {
+        await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -18846,8 +19250,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
           const shareAddrEl = document.getElementById('smbShareAddressText');
           if (shareAddrEl) {
-            const ip = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
-            shareAddrEl.textContent = `smb://${ip}/Pendrive`;
+            const ip = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+            const shareName = data.share_name || 'Pendrive';
+            shareAddrEl.textContent = data.share_url || `smb://${ip}/${shareName}`;
           }
           const userDescEl = document.getElementById('disp_smb_user_desc');
           if (userDescEl) {
@@ -19197,29 +19602,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const isWarn = options?.tone === 'warning';
         if (iconWrap) {
           if (isDanger) {
-            iconWrap.style.background = 'rgba(239, 68, 68, 0.12)';
-            iconWrap.style.color = '#ef4444';
-            iconWrap.style.borderColor = 'rgba(239, 68, 68, 0.25)';
+            iconWrap.style.background = 'var(--mn-danger-soft)';
+            iconWrap.style.color = 'var(--mn-danger)';
+            iconWrap.style.borderColor = 'var(--mn-danger-border)';
           } else if (isWarn) {
-            iconWrap.style.background = 'rgba(245, 158, 11, 0.14)';
-            iconWrap.style.color = '#f59e0b';
-            iconWrap.style.borderColor = 'rgba(245, 158, 11, 0.35)';
+            iconWrap.style.background = 'var(--mn-warn-soft)';
+            iconWrap.style.color = 'var(--mn-warn)';
+            iconWrap.style.borderColor = 'rgba(245, 158, 11, 0.32)';
           } else {
-            iconWrap.style.background = 'rgba(6, 182, 212, 0.12)';
-            iconWrap.style.color = '#06b6d4';
-            iconWrap.style.borderColor = 'rgba(6, 182, 212, 0.25)';
+            iconWrap.style.background = 'var(--mn-accent-soft)';
+            iconWrap.style.color = 'var(--mn-accent)';
+            iconWrap.style.borderColor = 'var(--mn-accent-border)';
           }
         }
         if (okBtn) {
           okBtn.textContent = confirmBtnText;
           if (isDanger) {
-            okBtn.style.background = '#ef4444';
+            okBtn.style.background = 'var(--mn-danger)';
+            okBtn.style.borderColor = 'var(--mn-danger)';
             okBtn.style.color = '#ffffff';
           } else if (isWarn) {
-            okBtn.style.background = 'linear-gradient(135deg, #f59e0b, #d97706)';
+            okBtn.style.background = 'var(--mn-warn)';
+            okBtn.style.borderColor = 'var(--mn-warn)';
             okBtn.style.color = '#ffffff';
           } else {
-            okBtn.style.background = 'linear-gradient(135deg, #06b6d4, #0891b2)';
+            okBtn.style.background = 'var(--mn-accent)';
+            okBtn.style.borderColor = 'var(--mn-accent)';
             okBtn.style.color = '#ffffff';
           }
         }
@@ -21116,7 +21524,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         // Also check Wi-Fi WAN state
         checkWifiWanStatus();
-        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
+        applyApModeRestrictions(_opModeState?.mode || 'router', _opModeState);
       } catch (err) {
         console.warn('fetchWifiConfig error:', err);
       }
@@ -21332,7 +21740,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function setRepeaterScanControls(enabled) {
       _repeaterEnabled = (enabled !== false);
       const controls = document.getElementById('repeaterScanControls');
-      if (controls) controls.style.display = _repeaterEnabled ? 'block' : 'none';
+      if (controls && !_repeaterEnabled) controls.style.display = 'none';
+    }
+
+    function formatUplinkBitrate(rawBitrate, txMbps) {
+      if (txMbps !== undefined && txMbps !== null && !isNaN(Number(txMbps)) && Number(txMbps) > 0) {
+        return `${Math.round(Number(txMbps))} Mbps`;
+      }
+      if (!rawBitrate) return null;
+      const m = String(rawBitrate).match(/([\d.]+)/);
+      if (m) return `${Math.round(parseFloat(m[1]))} Mbps`;
+      return String(rawBitrate);
+    }
+
+    function getSignalQualityMeta(rssi) {
+      const n = parseInt(rssi, 10);
+      if (isNaN(n)) return null;
+      if (n >= -60) return { label: 'Strong', cls: 'mn-pill-good', dbm: n };
+      if (n >= -72) return { label: 'Fair', cls: 'mn-pill-fair', dbm: n };
+      return { label: 'Weak', cls: 'mn-pill-poor', dbm: n };
     }
 
     function stopRepeaterStatusPolling() {
@@ -21402,7 +21828,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const activeDot = document.getElementById('repeaterActiveDot');
         const activeCard = document.getElementById('repeaterActiveCard');
         const ssidEl = document.getElementById('repeaterConnectedSsid');
-        const signalPill = document.getElementById('uplinkSignalPill');
+        const sigPill = document.getElementById('repeaterSignalPill');
         const infoEl = document.getElementById('repeaterConnectedInfo');
         const progWrap = document.getElementById('repeaterConnectProgressWrap');
         const progText = document.getElementById('repeaterConnectStageText');
@@ -21410,129 +21836,97 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const progBar = document.getElementById('repeaterConnectProgressBar');
         const errBanner = document.getElementById('repeaterAuthErrorBanner');
         const retryBtn = document.getElementById('btnRepeaterRetryAuth');
-        const btnEditPass = document.getElementById('btnOpModeEditPass');
-        const btnDisconnect = document.getElementById('btnOpModeDisconnect');
+        const passBtn = document.getElementById('btnRepeaterPass');
+        const discBtn = document.getElementById('btnRepeaterDisconnect');
 
         if (data && data.client_wan) {
           const cw = data.client_wan;
+          const ww = (_opModeState && _opModeState.wwan) || {};
+          const activeRole = (_opModeState && _opModeState.mode) || 'repeater';
           const isConn = cw.status === 'connected';
           const isConnecting = cw.status === 'connecting';
           const isAuthErr = cw.status === 'auth_error';
-          const role = _opModeState?.mode || 'router';
-          const protoLabel = role === 'wisp'
-            ? 'WISP NAT WAN'
-            : ((_opModeState && _opModeState.relayd_available === false) ? 'Proxy Bridge' : 'relayd Pseudo-Bridge');
-
-          const fallbackWw = (_opModeState && _opModeState.wwan) || {};
-          const effRssi = (cw.signal_dbm !== undefined && cw.signal_dbm !== null && cw.signal_dbm !== '')
-            ? cw.signal_dbm
-            : fallbackWw.signal_dbm;
-          const effIface = cw.ifname || fallbackWw.iface || cw.device || 'STA';
-          const effRate = cw.bitrate || (fallbackWw.tx_mbps ? `${fallbackWw.tx_mbps} Mbps` : '');
-
           _activeRepeaterUplink = {
             connected: isConn,
-            status: cw.status || 'disconnected',
-            ssid: cw.ssid || '',
+            ssid: cw.ssid || ww.ssid || '',
             bssid: (cw.bssid || '').toLowerCase(),
-            device: cw.device || '',
-            gateway: cw.gateway || '',
-            band: cw.band || ((parseInt(cw.channel, 10) || 0) > 14 ? '5GHz' : '2.4GHz'),
-            channel: cw.channel || '',
-            width: cw.actual_width_mhz || cw.htmode || '',
-            signal_dbm: effRssi,
-            bitrate: effRate,
-            encryption: cw.encryption || 'psk2',
-            proto: cw.proto || 'dhcp'
+            device: cw.device || ''
           };
-
           if (activeDot) {
-            activeDot.className = isConn ? 'om-status-dot online' : 'om-status-dot down';
+            activeDot.className = isConn ? 'opmode-status-dot online' : 'opmode-status-dot offline';
           }
           if (activeCard) {
             activeCard.style.display = 'block';
-          }
-          if (ssidEl) {
-            if (isConn) ssidEl.textContent = cw.ssid || '--';
-            else if (isConnecting || isAuthErr) ssidEl.textContent = cw.ssid || 'Connecting...';
-            else ssidEl.textContent = cw.ssid ? `${cw.ssid} (Disconnected)` : 'No Uplink Selected';
-          }
-
-          if (signalPill) {
-            const rawRssi = parseInt(effRssi, 10);
-            if (isConn && !isNaN(rawRssi)) {
-              const sm = rawRssi >= -60 ? { lbl: 'Strong', cls: 'good' }
-                : (rawRssi >= -72 ? { lbl: 'Fair', cls: 'fair' } : { lbl: 'Weak', cls: 'poor' });
-              signalPill.className = `om-pill om-mono ${sm.cls}`;
-              signalPill.textContent = `${rawRssi} dBm · ${sm.lbl}`;
-            } else if (isConn) {
-              signalPill.className = 'om-pill good';
-              signalPill.textContent = 'Connected';
-            } else if (isConnecting) {
-              signalPill.className = 'om-pill fair';
-              signalPill.textContent = 'Connecting';
-            } else if (isAuthErr) {
-              signalPill.className = 'om-pill poor';
-              signalPill.textContent = 'Auth Failed';
-            } else {
-              signalPill.className = 'om-pill neutral';
-              signalPill.textContent = 'Offline';
+            const displaySsid = cw.ssid || ww.ssid || '';
+            if (ssidEl) {
+              ssidEl.textContent = (isConn || isConnecting || isAuthErr)
+                ? (displaySsid || '--')
+                : (displaySsid ? `${displaySsid} (Disconnected)` : 'No Uplink Selected');
             }
-          }
+            const rssiVal = cw.signal_dbm ?? ww.signal_dbm;
+            const sigMeta = getSignalQualityMeta(rssiVal);
+            if (sigPill) {
+              if (isConn && sigMeta) {
+                sigPill.className = `mn-pill mn-pill-mono ${sigMeta.cls}`;
+                sigPill.textContent = `${sigMeta.dbm} dBm · ${sigMeta.label}`;
+              } else if (isConn) {
+                sigPill.className = 'mn-pill mn-pill-good';
+                sigPill.textContent = 'Connected';
+              } else if (isConnecting) {
+                sigPill.className = 'mn-pill mn-pill-fair';
+                sigPill.textContent = 'Connecting';
+              } else if (isAuthErr) {
+                sigPill.className = 'mn-pill mn-pill-poor';
+                sigPill.textContent = 'Auth Failed';
+              } else {
+                sigPill.className = 'mn-pill mn-pill-neutral';
+                sigPill.textContent = 'Offline';
+              }
+            }
+            const bandLabel = ww.band || ((cw.channel && Number(cw.channel) > 14) ? '5 GHz' : (cw.device === 'radio1' ? '5 GHz' : (cw.device === 'radio0' ? '2.4 GHz' : null)));
+            const chNum = cw.channel || ww.channel;
+            const widthMhz = cw.actual_width_mhz > 0 ? `${cw.actual_width_mhz} MHz` : (cw.htmode || null);
+            const chPart = chNum ? (widthMhz ? `Ch ${chNum} (${widthMhz})` : `Ch ${chNum}`) : widthMhz;
+            const ratePart = formatUplinkBitrate(cw.bitrate, ww.tx_mbps);
+            const ifaceName = ww.iface || cw.ifname || cw.device || 'STA';
+            const protoText = activeRole === 'wisp'
+              ? 'WISP NAT WAN'
+              : (_opModeState?.relayd_available !== false ? 'relayd' : 'Proxy Bridge');
 
-          if (infoEl) {
             if (isConn) {
-              const bandStr = (cw.band === '5GHz' || cw.band === '5 GHz' || (parseInt(cw.channel, 10) || 0) > 14) ? '5 GHz' : '2.4 GHz';
-              const wStr = cw.actual_width_mhz > 0 ? `${cw.actual_width_mhz} MHz` : (cw.htmode || '');
-              const chText = cw.channel ? `Ch ${cw.channel}${wStr ? ` (${wStr})` : ''}` : (wStr || '');
-              const spans = [
-                { text: bandStr, mono: false },
-                chText ? { text: chText, mono: false } : null,
-                effRate ? { text: String(effRate), mono: true } : null,
-                { text: `${effIface} (${protoLabel})`, mono: true }
-              ].filter(Boolean);
-              infoEl.innerHTML = spans.map((item, idx) =>
-                `${idx > 0 ? '<span class="om-sep">&middot;</span>' : ''}<span${item.mono ? ' class="om-mono"' : ''}>${escapeHtml(item.text)}</span>`
-              ).join(' ');
+              const metaParts = [bandLabel, chPart, ratePart, `${ifaceName} (${protoText})`].filter(Boolean);
+              if (infoEl) infoEl.textContent = metaParts.join(' · ');
             } else if (isConnecting || isAuthErr) {
               const metaParts = [
                 isAuthErr ? 'Password Rejected' : 'Connecting',
-                `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`,
-                `${cw.device || 'Radio'}${cw.channel ? ' Ch ' + cw.channel : ''}`,
-                cw.htmode || null
+                bandLabel,
+                chPart,
+                `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`
               ].filter(Boolean);
-              infoEl.textContent = metaParts.join(' · ');
+              if (infoEl) infoEl.textContent = metaParts.join(' · ');
             } else {
-              infoEl.textContent = 'Tap Switch Network to connect to an upstream access point.';
+              if (infoEl) infoEl.textContent = 'Tap Switch Network to connect to an upstream access point.';
             }
-          }
 
-          if (progWrap) {
-            progWrap.style.display = isConnecting ? 'block' : 'none';
-            if (isConnecting) {
-              const stg = mapWpaStageProgress(cw.wpa_state, pollTry);
-              if (progText) progText.textContent = stg.text;
-              if (progPct) progPct.textContent = stg.pct + '%';
-              if (progBar) progBar.style.width = stg.pct + '%';
+            if (progWrap) {
+              progWrap.style.display = isConnecting ? 'block' : 'none';
+              if (isConnecting) {
+                const stg = mapWpaStageProgress(cw.wpa_state, pollTry);
+                if (progText) progText.textContent = stg.text;
+                if (progPct) progPct.textContent = stg.pct + '%';
+                if (progBar) progBar.style.width = stg.pct + '%';
+              }
             }
+            if (errBanner) {
+              errBanner.style.display = isAuthErr ? 'block' : 'none';
+              if (isAuthErr) errBanner.textContent = cw.error || 'Incorrect Wi-Fi password or authentication rejected.';
+            }
+            if (retryBtn) {
+              retryBtn.style.display = (isAuthErr && _lastRepeaterNet) ? 'inline-flex' : 'none';
+            }
+            if (passBtn) passBtn.disabled = !displaySsid;
+            if (discBtn) discBtn.disabled = !(isConn || isConnecting);
           }
-          if (errBanner) {
-            errBanner.style.display = isAuthErr ? 'block' : 'none';
-            if (isAuthErr) errBanner.textContent = cw.error || 'Incorrect Wi-Fi password or authentication rejected.';
-          }
-          if (retryBtn) {
-            retryBtn.style.display = (isAuthErr && _lastRepeaterNet) ? 'inline-flex' : 'none';
-          }
-          if (btnEditPass) btnEditPass.disabled = !cw.ssid;
-          if (btnDisconnect) btnDisconnect.disabled = !(isConn || isConnecting);
-
-          if (_opModeState) {
-            updateOpModeRoleSummary(_opModeState.mode || 'router', {
-              ..._opModeState,
-              repeater_ssid: isConn ? (cw.ssid || '') : ''
-            });
-          }
-
           if (data.subnet_shifted && data.new_lan_ip && window._lastRepeaterShiftNotified !== data.new_lan_ip) {
             window._lastRepeaterShiftNotified = data.new_lan_ip;
             if (typeof showToast === 'function') {
@@ -21824,7 +22218,28 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function disconnectRepeaterWifi() {
-      openOpModeDisconnectSheet();
+      if (!(await customConfirm('Disconnect active Wi-Fi WAN repeater uplink?', 'Disconnect Uplink', 'Disconnect', true))) return;
+      showToast('Disconnecting uplink...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/wifi_connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'disconnect' })
+        });
+        const data = await res.json();
+        stopRepeaterStatusPolling();
+        showToast(data.message || 'Uplink disconnected', 'success');
+        if (data.lan_ip && data.lan_ip !== window.location.hostname) {
+          waitForRouterReachableAndRedirect(data.lan_ip, '#setting=acc-operation-mode');
+        } else {
+          setTimeout(() => {
+            fetchRepeaterStatus();
+            if (typeof loadOperationModePage === 'function') loadOperationModePage();
+          }, 1500);
+        }
+      } catch (e) {
+        showToast('Disconnect error: ' + e.message, 'error');
+      }
     }
 
     // ==================== HARDWARE LED & RESET GESTURES CONTROLLER ====================
@@ -22029,15 +22444,31 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function fetchWifiClients() {
       const container = document.getElementById('wifiClientsContainer');
       if (container) container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">Loading Wi-Fi stations...</div>';
+      const fetchWithTimeout = async (url, ms = 6000) => {
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms) : null;
+        try {
+          const res = await apiFetch(url, ctrl ? { signal: ctrl.signal } : {});
+          const data = await res.json();
+          return { res, data };
+        } finally {
+          if (tid) clearTimeout(tid);
+        }
+      };
       try {
-        const res = await apiFetch('/cgi-bin/wifi?action=get');
-        const data = await res.json();
+        let out = null;
+        try {
+          out = await fetchWithTimeout('/cgi-bin/wifi?action=clients', 6000);
+        } catch (errClients) {
+          out = await fetchWithTimeout('/cgi-bin/wifi?action=get', 6000);
+        }
+        const { res, data } = out;
         if (!res.ok || (data.status && data.status !== 'ok')) throw new Error(data.message || 'Unable to load Wi-Fi stations');
         _wifiApSources = Array.isArray(data.ap_sources) ? data.ap_sources : [];
         _wifiAllClients = getWifiClientList(data);
         renderWifiClients(_wifiAllClients);
       } catch (error) {
-        if (container) container.innerHTML = `<div style="text-align:center; color:#ef4444; padding:20px; font-size:12px;">${escapeHtml(error.message || 'Unable to load Wi-Fi stations.')}</div>`;
+        if (container) container.innerHTML = `<div style="text-align:center; color:#ef4444; padding:20px; font-size:12px;">${escapeHtml(error.name === 'AbortError' ? 'Timed out loading Wi-Fi stations.' : (error.message || 'Unable to load Wi-Fi stations.'))}</div>`;
       }
     }
 
@@ -22152,8 +22583,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <span class="setting-label-sub" style="overflow-wrap:anywhere;">${subMeta}</span>
             </div>
             <div style="display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-shrink:0;">
-              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac}, false, ${safeApId})" style="padding:5px 8px; font-size:10px;">KICK</button>` : ''}
-              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked}, ${safeApId}, ${safeNameArg})" style="padding:5px 8px; font-size:10px; color:${isBlocked ? '' : '#ef4444'};">${isBlocked ? 'UNBLOCK' : 'BLOCK'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
+              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac}, false, ${safeApId})" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px;">Kick</button>` : ''}
+              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked}, ${safeApId}, ${safeNameArg})" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px; ${isBlocked ? '' : 'color:#ef4444; border-color:rgba(239,68,68,0.28);'}">${isBlocked ? 'Unblock' : 'Block'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
             </div>
           </div>
         `;
@@ -22585,6 +23016,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           denseToggle.checked = isDense;
         }
 
+        const hapticRow = document.getElementById('rowHapticFeedback');
+        const supportsMobileHaptic = typeof navigator !== 'undefined'
+          && typeof navigator.vibrate === 'function'
+          && (window.matchMedia('(pointer: coarse)').matches || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
+        if (hapticRow) hapticRow.style.display = supportsMobileHaptic ? '' : 'none';
+
         const hapticToggle = document.getElementById('toggleHapticFeedback');
         if (hapticToggle) {
           const isHaptic = localStorage.getItem('maxnet_haptic_feedback') !== '0';
@@ -22600,7 +23037,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function loadWebUiNotificationPreferences() {
       try {
-        const res = await fetch('/cgi-bin/webhooks?action=get_local_config');
+        const res = await apiFetch('/cgi-bin/webhooks?action=get_local_config');
         const data = await res.json();
         if (data && data.status === 'ok') {
           const maxCnt = data.retention_max_count || 50;
@@ -22639,7 +23076,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       };
 
       try {
-        const res = await fetch('/cgi-bin/webhooks?action=set_local_config', {
+        const res = await apiFetch('/cgi-bin/webhooks?action=set_local_config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -22657,14 +23094,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function clearAllNotificationsWebui() {
       if (!confirm('Are you sure you want to clear all stored alerts?')) return;
       try {
-        const res = await fetch('/cgi-bin/webhooks?action=clear_notifications');
+        const res = await apiFetch('/cgi-bin/webhooks?action=clear_notifications');
         const data = await res.json();
         if (data && data.status === 'ok') {
           showToast('All notifications cleared successfully', 'success');
           const badge = document.getElementById('notifActiveBadge');
           if (badge) badge.textContent = '0 ALERTS';
-          const bellBadge = document.getElementById('btnNotifBadge');
-          if (bellBadge) bellBadge.style.display = 'none';
+          updateNotificationBadge(0);
         }
       } catch (err) {
         showToast('Failed to clear notifications', 'error');
@@ -23131,31 +23567,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       });
 
       const d = opData || _opModeState || {};
-      const ipDisplay = d.lan_ip || '--';
-      const gwDisplay = d.gateway || d.paired_controller?.ip || '10.0.0.1';
-      setApDisabledElement('rowNetLanIp', isL2Only, 'disp_lan_ip', `Managed in Operation Mode · ${ipDisplay}`);
-      setApDisabledElement('rowNetMask', isL2Only, 'disp_net_mask', `Managed in Operation Mode · ${d.netmask || '255.255.255.0'}`);
-      setApDisabledElement('rowNetGateway', isL2Only, 'disp_net_gateway', `Managed in Operation Mode · Gateway: ${gwDisplay}`);
+      const isUpstreamManaged = isL2Only || isRepeater || !!d.upstream_managed;
+      const ipDisplay = d.lan_ip || (window.location && window.location.hostname) || '--';
+      const gwDisplay = d.gateway || d.paired_controller?.ip || 'Main Router';
+      setApDisabledElement('rowNetLanIp', isUpstreamManaged, 'disp_lan_ip', isRepeater ? `Managed via Repeater Bridge · ${ipDisplay}` : `Managed in Operation Mode · ${ipDisplay}`);
+      setApDisabledElement('rowNetMask', isUpstreamManaged, 'disp_net_mask', isRepeater ? `Managed via Repeater Bridge · ${d.netmask || '255.255.255.0'}` : `Managed in Operation Mode · ${d.netmask || '255.255.255.0'}`);
+      setApDisabledElement('rowNetGateway', isUpstreamManaged, 'disp_net_gateway', isRepeater ? `Upstream Gateway · ${gwDisplay}` : `Managed in Operation Mode · Gateway: ${gwDisplay}`);
       setApDisabledElement('rowNetDhcpToggle', isL2Only || isRepeater, 'disp_net_dhcp_sub', `Disabled in ${roleTitle} Mode · Upstream router assigns IP addresses`, false);
       setApDisabledElement('rowDhcpPool', isL2Only || isRepeater, 'disp_dhcp_pool', `Disabled in ${roleTitle} Mode · Handled by upstream router`);
-      setApDisabledElement('rowNetWanAsLan', isL2Only, 'disp_net_wan_as_lan_sub', `Locked ON in ${roleTitle} Mode · WAN port bridged to LAN`, true);
-      setApDisabledElement('rowNetUsbWanLink', isL2Only);
+      setApDisabledElement('rowNetWanAsLan', isL2Only || isRepeater, 'disp_net_wan_as_lan_sub', `Locked ON in ${roleTitle} Mode · Port bridged to LAN`, true);
+      setApDisabledElement('rowNetUsbWanLink', isL2Only || isRepeater);
       setApDisabledElement('rowNetClientHistory', isL2Only || isRepeater, 'disp_client_history_days', `Disabled in ${roleTitle} Mode`);
       setApDisabledElement('rowNetStaticLeases', isL2Only || isRepeater, 'disp_static_leases_count', `Disabled in ${roleTitle} Mode`);
       setApDisabledElement('rowNetDhcpLedger', isL2Only || isRepeater, 'disp_net_dhcp_history_sub', `Disabled in ${roleTitle} Mode`);
       setApDisabledElement('rowNetDhcpRetention', isL2Only || isRepeater, 'disp_dhcp_retention_days', `Disabled in ${roleTitle} Mode`);
-      setApDisabledElement('rowNetDns', isL2Only && d.ap_ip_mode !== 'static', 'disp_custom_dns', 'Provided automatically by Main Router DHCP');
-      setApDisabledElement('rowIpv6Master', isL2Only, 'disp_ipv6_master_sub', `Disabled in ${roleTitle} Mode`, false);
-      setApDisabledElement('rowIpv6Addrs', isL2Only);
-      setApDisabledElement('rowIpv6WanMode', isL2Only, 'disp_ipv6_wan_mode', `Disabled in ${roleTitle} Mode`);
-      setApDisabledElement('rowIpv6Ra', isL2Only);
-      setApDisabledElement('rowIpv6Dhcp6', isL2Only);
-      setApDisabledElement('rowIpv6Ula', isL2Only);
-      setApDisabledElement('rowIpv6Privacy', isL2Only);
-      setApDisabledElement('rowNetMssClamp', isL2Only);
-      setApDisabledElement('rowNetDnsRebind', isL2Only);
-      setApDisabledElement('rowSecSynFlood', isL2Only);
-      setApDisabledElement('rowSecWanPing', isL2Only);
+      setApDisabledElement('rowNetDns', (isL2Only || isRepeater) && d.ap_ip_mode !== 'static', 'disp_custom_dns', 'Provided automatically by upstream router DHCP');
+      setApDisabledElement('rowIpv6Master', isL2Only || isRepeater, 'disp_ipv6_master_sub', `Disabled in ${roleTitle} Mode`, false);
+      setApDisabledElement('rowIpv6Addrs', isL2Only || isRepeater);
+      setApDisabledElement('rowIpv6WanMode', isL2Only || isRepeater, 'disp_ipv6_wan_mode', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowIpv6Ra', isL2Only || isRepeater);
+      setApDisabledElement('rowIpv6Dhcp6', isL2Only || isRepeater);
+      setApDisabledElement('rowIpv6Ula', isL2Only || isRepeater);
+      setApDisabledElement('rowIpv6Privacy', isL2Only || isRepeater);
+      setApDisabledElement('rowNetMssClamp', isL2Only || isRepeater);
+      setApDisabledElement('rowNetDnsRebind', isL2Only || isRepeater);
+      setApDisabledElement('rowSecSynFlood', isL2Only || isRepeater);
+      setApDisabledElement('rowSecWanPing', isL2Only || isRepeater);
 
       const isSyncedMeshNode = !!(r === 'mesh_node' && d.paired_controller?.id && d.auto_sync_wifi !== false);
       const wifiNotice = document.getElementById('wifiApAutoSyncNotice');
@@ -23186,45 +23623,262 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <span class="setting-label-sub">${escapeHtml(sub)}</span>
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-            ${valueBadge ? `<span style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono);">${escapeHtml(valueBadge)}</span>` : ''}
+            ${valueBadge ? `<span class="mn-pill mn-pill-neutral">${escapeHtml(valueBadge)}</span>` : ''}
             <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
           </div>
         </div>
       `;
     }
 
+    let _stagedRouterRole = null;
+    let _opModeLanDraft = null;
+
+    function _syncRoleRadioVisuals(selectedRole, activeRole) {
+      const btnMap = {
+        router: 'opModeBtnRouter',
+        mesh_node: 'opModeBtnMeshNode',
+        ap: 'opModeBtnAp',
+        repeater: 'opModeBtnRepeater',
+        bridge: 'opModeBtnBridge',
+        wisp: 'opModeBtnWisp'
+      };
+      Object.keys(btnMap).forEach((id) => {
+        const el = document.getElementById(btnMap[id]);
+        if (!el) return;
+        const isSel = (selectedRole === id);
+        el.classList.toggle('active', isSel);
+        el.setAttribute('aria-checked', isSel ? 'true' : 'false');
+        const badge = el.querySelector('.opmode-active-badge');
+        if (badge) badge.style.display = (activeRole === id) ? 'inline-flex' : 'none';
+      });
+      const footer = document.getElementById('opModeRoleFooter');
+      const btn = document.getElementById('btnConfirmRouterRole');
+      const changed = !!(selectedRole && activeRole && selectedRole !== activeRole);
+      if (footer) footer.classList.toggle('is-visible', changed);
+      if (btn && changed) btn.textContent = `Switch to ${getRoleDisplayLabel(selectedRole)}`;
+    }
+
+    function stageRouterRole(targetRole) {
+      const curRole = _opModeState?.mode || 'router';
+      _stagedRouterRole = targetRole || 'router';
+      _syncRoleRadioVisuals(_stagedRouterRole, curRole);
+    }
+
+    async function confirmStagedRouterRole() {
+      const curRole = _opModeState?.mode || 'router';
+      if (!_stagedRouterRole || _stagedRouterRole === curRole) return;
+      await selectRouterRole(_stagedRouterRole);
+    }
+
+    function toggleRepeaterScannerPanel(open) {
+      const el = document.getElementById('repeaterScanControls');
+      if (!el) return;
+      const shouldOpen = (open === undefined) ? (el.style.display === 'none') : !!open;
+      el.style.display = shouldOpen ? 'block' : 'none';
+      if (shouldOpen) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (typeof scanRepeaterWifi === 'function') scanRepeaterWifi();
+      }
+    }
+
     function buildRoleStaticIpRows(d) {
       const ipMode = d.ap_ip_mode === 'static' ? 'static' : 'dhcp';
       const gwDef = d.gateway || d.paired_controller?.ip || '10.0.0.1';
-      let html = buildRoleNavRow(
-        'LAN IP Mode',
-        ipMode === 'static' ? `Static IP · ${d.lan_ip || '--'}` : `Auto DHCP · Current IP: ${d.lan_ip || '--'}`,
-        ipMode === 'static' ? 'Static' : 'DHCP',
-        "openSettingModal('node_ip_mode')"
-      );
-      if (ipMode === 'static') {
-        html += buildRoleNavRow('Static IP Address', d.lan_ip || 'Tap to set fixed LAN IP', '', "openSettingModal('node_static_ip')");
-        html += buildRoleNavRow('Subnet Mask', d.netmask || '255.255.255.0', '', "openSettingModal('node_static_mask')");
-        html += buildRoleNavRow('Gateway IP', gwDef, '', "openSettingModal('node_static_gateway')");
-        html += buildRoleNavRow('DNS Servers', d.dns || 'Automatic', '', "openSettingModal('node_static_dns')");
+      _opModeLanDraft = {
+        origMode: ipMode,
+        origIp: (d.lan_ip || '').trim(),
+        origMask: (d.netmask || '255.255.255.0').trim(),
+        origGw: String(gwDef).trim(),
+        origDns: (d.dns || '').trim(),
+        mode: ipMode,
+        ip: (d.lan_ip || '').trim(),
+        mask: (d.netmask || '255.255.255.0').trim(),
+        gw: String(gwDef).trim(),
+        dns: (d.dns || '').trim()
+      };
+      return `
+        <div class="setting-section-header">LAN &amp; Management IP</div>
+        <div class="mn-surface-group">
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">IP Assignment</span>
+              <span class="setting-label-sub" id="opModeLanModeDesc">${ipMode === 'static' ? 'Fixed management IP on upstream subnet' : 'IP obtained automatically from upstream router'}</span>
+            </div>
+            <div class="mn-segmented" role="tablist" aria-label="LAN IP Assignment Mode">
+              <button type="button" class="mn-seg-btn ${ipMode === 'dhcp' ? 'active' : ''}" id="opModeSegDhcp" role="tab" aria-selected="${ipMode === 'dhcp' ? 'true' : 'false'}" onclick="setOpModeLanDraftMode('dhcp')">DHCP</button>
+              <button type="button" class="mn-seg-btn ${ipMode === 'static' ? 'active' : ''}" id="opModeSegStatic" role="tab" aria-selected="${ipMode === 'static' ? 'true' : 'false'}" onclick="setOpModeLanDraftMode('static')">Static</button>
+            </div>
+          </div>
+
+          <div class="mn-inline-form" id="opModeStaticForm" style="display:${ipMode === 'static' ? 'block' : 'none'};">
+            <div class="mn-field">
+              <div class="mn-field-head"><label class="mn-field-label" for="opLanIp">Static IP Address</label></div>
+              <input class="mn-input" id="opLanIp" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${escapeHtml(_opModeLanDraft.ip)}" oninput="onOpModeLanInput('ip', this.value)">
+              <div class="mn-field-err" id="errOpLanIp">Enter a valid host IPv4 address (e.g. 10.0.0.228).</div>
+            </div>
+            <div class="mn-field">
+              <div class="mn-field-head"><label class="mn-field-label" for="opLanMask">Subnet Mask</label></div>
+              <input class="mn-input" id="opLanMask" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${escapeHtml(_opModeLanDraft.mask)}" oninput="onOpModeLanInput('mask', this.value)">
+              <div class="mn-field-err" id="errOpLanMask">Enter a valid contiguous subnet mask (e.g. 255.255.255.0).</div>
+            </div>
+            <div class="mn-field">
+              <div class="mn-field-head"><label class="mn-field-label" for="opLanGw">Gateway IP</label></div>
+              <input class="mn-input" id="opLanGw" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${escapeHtml(_opModeLanDraft.gw)}" oninput="onOpModeLanInput('gw', this.value)">
+              <div class="mn-field-err" id="errOpLanGw">Gateway must be a valid IPv4 on the same subnet.</div>
+            </div>
+            <div class="mn-field">
+              <div class="mn-field-head">
+                <label class="mn-field-label" for="opLanDns">DNS Servers</label>
+                <span class="mn-field-hint" id="opLanDnsHint">Blank uses Gateway (${escapeHtml(_opModeLanDraft.gw || 'Gateway')})</span>
+              </div>
+              <input class="mn-input" id="opLanDns" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(_opModeLanDraft.dns)}" placeholder="Auto (${escapeHtml(_opModeLanDraft.gw || 'Gateway')})" oninput="onOpModeLanInput('dns', this.value)">
+              <div class="mn-field-err" id="errOpLanDns">Enter valid IPv4/IPv6 DNS server(s) or leave blank for auto.</div>
+            </div>
+          </div>
+
+          <div class="mn-dhcp-grid" id="opModeDhcpSummary" style="display:${ipMode === 'dhcp' ? 'grid' : 'none'};">
+            <div><div class="mn-kv-label">Leased IP</div><div class="mn-kv-val">${escapeHtml(_opModeLanDraft.ip || '--')}</div></div>
+            <div><div class="mn-kv-label">Subnet Mask</div><div class="mn-kv-val">${escapeHtml(_opModeLanDraft.mask || '255.255.255.0')}</div></div>
+            <div><div class="mn-kv-label">Gateway</div><div class="mn-kv-val">${escapeHtml(_opModeLanDraft.gw || '--')}</div></div>
+            <div><div class="mn-kv-label">Resolved DNS</div><div class="mn-kv-val">${escapeHtml(_opModeLanDraft.dns || _opModeLanDraft.gw || '--')}</div></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function validateOpModeLanDraft() {
+      if (!_opModeLanDraft) return false;
+      const d = _opModeLanDraft;
+      let valid = true;
+
+      if (d.mode === 'static') {
+        const ip = d.ip.trim();
+        const mask = d.mask.trim();
+        const gw = d.gw.trim();
+        const dns = d.dns.trim();
+
+        const ipOk = isValidUsableIpv4(ip);
+        const maskOk = isValidHostNetmask(mask);
+        let gwOk = !gw || isValidUsableIpv4(gw);
+        let relErr = '';
+        if (ipOk && maskOk) {
+          relErr = validateIPv4NetworkRelation(ip, mask, gw) || '';
+          if (relErr && gw) gwOk = false;
+        }
+        const ipHostOk = ipOk && (!relErr || !!gw);
+        const dnsRes = dns ? parseAndValidateDnsList(dns, { required: false, allowIpv6: true }) : { valid: true };
+        const dnsOk = !!dnsRes.valid;
+
+        const ipEl = document.getElementById('opLanIp');
+        const maskEl = document.getElementById('opLanMask');
+        const gwEl = document.getElementById('opLanGw');
+        const dnsEl = document.getElementById('opLanDns');
+        const errIp = document.getElementById('errOpLanIp');
+        const errMask = document.getElementById('errOpLanMask');
+        const errGw = document.getElementById('errOpLanGw');
+        const errDns = document.getElementById('errOpLanDns');
+
+        if (ipEl) ipEl.classList.toggle('is-invalid', !ipHostOk);
+        if (errIp) errIp.classList.toggle('is-visible', !ipHostOk);
+        if (maskEl) maskEl.classList.toggle('is-invalid', !maskOk);
+        if (errMask) errMask.classList.toggle('is-visible', !maskOk);
+        if (gwEl) gwEl.classList.toggle('is-invalid', !gwOk);
+        if (errGw) {
+          errGw.textContent = relErr || 'Enter a valid gateway IPv4 address on the same subnet.';
+          errGw.classList.toggle('is-visible', !gwOk);
+        }
+        if (dnsEl) dnsEl.classList.toggle('is-invalid', !dnsOk);
+        if (errDns) errDns.classList.toggle('is-visible', !dnsOk);
+
+        valid = ipHostOk && maskOk && gwOk && dnsOk && !relErr;
       }
-      return html;
+
+      const dirty = (
+        d.mode !== d.origMode ||
+        d.ip.trim() !== d.origIp ||
+        d.mask.trim() !== d.origMask ||
+        d.gw.trim() !== d.origGw ||
+        d.dns.trim() !== d.origDns
+      );
+
+      const bar = document.getElementById('opModeLanSaveBar');
+      const saveBtn = document.getElementById('btnSaveOpModeLan');
+      if (bar) bar.classList.toggle('is-visible', dirty && window._currentSettingPage === 'acc-operation-mode');
+      if (saveBtn) saveBtn.disabled = !valid;
+      return valid;
+    }
+
+    function setOpModeLanDraftMode(mode) {
+      if (!_opModeLanDraft) return;
+      _opModeLanDraft.mode = mode === 'static' ? 'static' : 'dhcp';
+      const isStatic = _opModeLanDraft.mode === 'static';
+      const segS = document.getElementById('opModeSegStatic');
+      const segD = document.getElementById('opModeSegDhcp');
+      if (segS) { segS.classList.toggle('active', isStatic); segS.setAttribute('aria-selected', isStatic ? 'true' : 'false'); }
+      if (segD) { segD.classList.toggle('active', !isStatic); segD.setAttribute('aria-selected', !isStatic ? 'true' : 'false'); }
+      const sf = document.getElementById('opModeStaticForm');
+      const ds = document.getElementById('opModeDhcpSummary');
+      const desc = document.getElementById('opModeLanModeDesc');
+      if (sf) sf.style.display = isStatic ? 'block' : 'none';
+      if (ds) ds.style.display = isStatic ? 'none' : 'grid';
+      if (desc) desc.textContent = isStatic ? 'Fixed management IP on upstream subnet' : 'IP obtained automatically from upstream router';
+      validateOpModeLanDraft();
+    }
+
+    function onOpModeLanInput(field, val) {
+      if (!_opModeLanDraft) return;
+      _opModeLanDraft[field] = val;
+      if (field === 'gw') {
+        const hint = document.getElementById('opLanDnsHint');
+        const dnsInp = document.getElementById('opLanDns');
+        const gwLabel = isValidUsableIpv4(val.trim()) ? val.trim() : 'Gateway';
+        if (hint) hint.textContent = `Blank uses Gateway (${gwLabel})`;
+        if (dnsInp) dnsInp.placeholder = `Auto (${gwLabel})`;
+      }
+      validateOpModeLanDraft();
+    }
+
+    function discardOpModeLanDraft() {
+      if (_opModeState) renderRoleConfigPanel(_opModeState);
+      document.getElementById('opModeLanSaveBar')?.classList.remove('is-visible');
+    }
+
+    async function saveOpModeLanDraft() {
+      if (!_opModeLanDraft || !validateOpModeLanDraft()) return;
+      const btn = document.getElementById('btnSaveOpModeLan');
+      const disc = document.getElementById('btnDiscardOpModeLan');
+      if (btn) { btn.disabled = true; btn.textContent = 'Applying...'; }
+      if (disc) disc.disabled = true;
+      try {
+        const ok = await applyLocalApIpSettings(_opModeLanDraft.mode, {
+          lan_ip: _opModeLanDraft.ip.trim(),
+          netmask: _opModeLanDraft.mask.trim(),
+          gateway: _opModeLanDraft.gw.trim(),
+          dns: _opModeLanDraft.dns.trim()
+        });
+        if (ok) document.getElementById('opModeLanSaveBar')?.classList.remove('is-visible');
+      } finally {
+        if (disc) disc.disabled = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Save & Apply'; }
+      }
     }
 
     function renderRoleConfigPanel(data) {
       const panel = document.getElementById('opModeRolePanel');
       if (!panel || !data) return;
+      document.getElementById('opModeLanSaveBar')?.classList.remove('is-visible');
       const role = data.mode || 'router';
       const pc = data.paired_controller || {};
       const ww = data.wwan || {};
       const br = data.bridge || {};
 
       let rows = '';
-      if (role === 'router' || role === 'repeater') {
+      if (role === 'router') {
         panel.innerHTML = '';
         return;
       } else if (role === 'mesh_node') {
         rows += `<div class="setting-section-header">Mesh Node Settings</div>`;
+        rows += `<div class="mn-surface-group">`;
         rows += buildRoleNavRow(
           'Pairing',
           pc.id ? `Paired to ${pc.name || 'Main Router'} (${pc.ip || '--'}) · Tap to re-request join` : 'Sending join request to Main Router · Tap to retry now',
@@ -23264,15 +23918,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <span class="opmode-status-dot ${pc.id ? 'online' : ''}"></span>
           </div>
         `;
+        rows += `</div>`;
+        rows += buildRoleStaticIpRows(data);
       } else if (role === 'ap') {
         rows += `<div class="setting-section-header">Access Point Settings</div>`;
+        rows += `<div class="mn-surface-group">`;
         rows += `
           <div class="setting-row-item">
             <div class="setting-label-col">
-              <span class="setting-label-bold">DHCP Server</span>
+              <span class="setting-label-bold">DHCP Role</span>
               <span class="setting-label-sub">DHCP Client Mode · Local DHCP Server disabled</span>
             </div>
-            <span class="setting-pill">Server Off</span>
+            <span class="mn-pill mn-pill-neutral mn-pill-mono">Server Off</span>
           </div>
         `;
         rows += buildRoleNavRow('Wi-Fi', 'Standalone local SSID & security settings', '', "openSettingPage('acc-wifi')");
@@ -23284,8 +23941,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </div>
           </div>
         `;
+        rows += `</div>`;
+        rows += buildRoleStaticIpRows(data);
+      } else if (role === 'repeater') {
+        const localSsid = ww.ssid || data.repeater_ssid || 'Local MAXNET Wi-Fi';
+        rows += `<div class="setting-section-header">Local Broadcast</div>`;
+        rows += `<div class="mn-surface-group">`;
+        rows += buildRoleNavRow(
+          'Repeated Wi-Fi AP',
+          `${localSsid} · Manage 2.4 GHz & 5 GHz local SSID & security`,
+          'Configure',
+          "openSettingPage('acc-wifi')"
+        );
+        rows += `</div>`;
+        rows += buildRoleStaticIpRows(data);
       } else if (role === 'bridge') {
         rows += `<div class="setting-section-header">Bridge &amp; VLAN Settings</div>`;
+        rows += `<div class="mn-surface-group">`;
         rows += `
           <div class="setting-row-item">
             <div class="setting-label-col">
@@ -23313,16 +23985,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           rows += buildRoleNavRow('VLAN ID', `Primary 802.1Q VLAN ${br.vlan_id || '1'}`, `${br.vlan_id || '1'}`, "openSettingModal('bridge_vlan_id')");
           rows += buildRoleNavRow('Port Tagging', `Tagged: ${br.tagged_ports || 'None'} · Untagged: ${br.untagged_ports || br.ports || 'All'}`, '', "openSettingModal('bridge_vlan_tags')");
         }
+        rows += `</div>`;
+        rows += buildRoleStaticIpRows(data);
       } else if (role === 'wisp') {
         rows += `<div class="setting-section-header">WISP Router Settings</div>`;
-        rows += buildRoleNavRow('NAT', data.nat_enabled !== false ? 'WWAN zone Masquerade & Firewall active' : 'NAT disabled', 'Active', "openSettingPage('acc-security')");
-        rows += buildRoleNavRow('DHCP', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '10.0.0.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
-        rows += buildRoleNavRow('Local LAN / Wi-Fi', 'Manage private local subnet & Wi-Fi radios', '', "openSettingPage('acc-network')");
+        rows += `<div class="mn-surface-group">`;
+        rows += buildRoleNavRow('NAT & Firewall', data.nat_enabled !== false ? 'WWAN zone Masquerade & Firewall active' : 'NAT disabled', data.nat_enabled !== false ? 'Active' : 'Off', "openSettingPage('acc-security')");
+        rows += buildRoleNavRow('Local DHCP Server', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '10.0.0.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
+        rows += buildRoleNavRow('Local LAN & Wi-Fi', 'Manage private local subnet & Wi-Fi radios', '', "openSettingPage('acc-network')");
+        rows += `</div>`;
       }
 
-      panel.dataset.omEnhanced = '';
       panel.innerHTML = rows;
-      enhanceAllSettingsSurfaces(panel);
     }
 
     async function refreshOperationModeBadge() {
@@ -23372,29 +24046,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } catch (e) {}
     }
 
-    const OP_MODE_ROLES = [
-      { id: 'router', name: 'Main Router', desc: 'WAN, LAN, DHCP, NAT, Firewall, DNS, QoS', hasUplink: false, hasLanIp: false },
-      { id: 'mesh_node', name: 'Mesh Node', desc: 'Pairing, SSID Sync, Roaming, Backhaul, Node Status', hasUplink: false, hasLanIp: true },
-      { id: 'ap', name: 'Access Point', desc: 'LAN, DHCP, Wi-Fi, Ethernet Backhaul', hasUplink: false, hasLanIp: true },
-      { id: 'repeater', name: 'Wi-Fi Repeater', desc: 'Wi-Fi Uplink, SSID, Password, Signal', hasUplink: true, hasLanIp: true },
-      { id: 'bridge', name: 'Bridge', desc: 'Bridge Interface, WAN/LAN, VLAN', hasUplink: false, hasLanIp: true },
-      { id: 'wisp', name: 'WISP', desc: 'Wi-Fi WAN, NAT, DHCP, Local LAN/Wi-Fi', hasUplink: true, hasLanIp: false }
-    ];
-
     let _opModeRoleExpanded = false;
-    let _opModePendingRole = 'router';
-    let _opModeLanSaved = { mode: 'dhcp', ip: '', mask: '255.255.255.0', gw: '', dns: '' };
-    let _opModeLanDraft = { mode: 'dhcp', ip: '', mask: '255.255.255.0', gw: '', dns: '' };
 
     function setOpModeRoleSelectorExpanded(expanded) {
       _opModeRoleExpanded = !!expanded;
       const row = document.getElementById('opModeRoleToggleRow');
       const wrap = document.getElementById('opModeRoleGroupWrap');
       if (row) row.setAttribute('aria-expanded', _opModeRoleExpanded ? 'true' : 'false');
-      if (wrap) wrap.classList.toggle('open', _opModeRoleExpanded);
+      if (wrap) wrap.classList.toggle('is-open', _opModeRoleExpanded);
       if (!_opModeRoleExpanded) {
-        _opModePendingRole = _opModeState?.mode || 'router';
-        renderOpModeRoleList(_opModeState);
+        const curRole = _opModeState?.mode || 'router';
+        _stagedRouterRole = curRole;
+        _syncRoleRadioVisuals(curRole, curRole);
       }
     }
 
@@ -23405,131 +24068,77 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function updateOpModeRoleSummary(role, data) {
       const sumEl = document.getElementById('disp_opmode_role_summary');
       if (!sumEl) return;
-      const roleObj = OP_MODE_ROLES.find(r => r.id === role) || OP_MODE_ROLES[0];
-      const parts = [roleObj.name];
-      if (roleObj.hasUplink) {
-        const upSsid = data?.wwan?.ssid || data?.repeater_ssid || '';
-        const upActive = data?.wwan ? !!data.wwan.active : !!upSsid;
-        parts.push(upActive && upSsid ? upSsid : 'Disconnected');
-      } else if (role === 'mesh_node') {
-        parts.push(data?.paired_controller?.ip || data?.lan_ip || 'Auto DHCP');
-      } else if (role === 'ap' || role === 'bridge') {
-        parts.push(data?.lan_ip || 'Auto DHCP');
-      } else {
-        parts.push('Gateway Mode');
-      }
-      sumEl.textContent = parts.join(' · ');
+      const roleHints = {
+        router: 'Main Router · WAN, LAN, DHCP, NAT & Firewall',
+        mesh_node: `Mesh Node${data?.paired_controller?.ip ? ' · Paired to ' + data.paired_controller.ip : ''}`,
+        ap: `Access Point · Bridged LAN (${data?.lan_ip || '--'})`,
+        repeater: `Wi-Fi Repeater${data?.repeater_ssid ? ' · ' + data.repeater_ssid : ''}`,
+        bridge: `Bridge · L2 Switch${data?.bridge?.vlan_enabled ? ' (VLAN ' + (data.bridge?.vlan_id || '1') + ')' : ''}`,
+        wisp: `WISP Router${data?.repeater_ssid ? ' · ' + data.repeater_ssid : ''}`
+      };
+      sumEl.textContent = `${roleHints[role] || 'Main Router'} · Tap to change`;
     }
 
-    function renderOpModeRoleList(data) {
-      const listEl = document.getElementById('opModeRoleList');
-      const footerEl = document.getElementById('opModeRoleActionFooter');
-      const confirmBtn = document.getElementById('btnConfirmOpModeRole');
-      if (!listEl) return;
-      const activeRole = (data && data.mode) || _opModeState?.mode || 'router';
-      if (!_opModePendingRole || !OP_MODE_ROLES.some(r => r.id === _opModePendingRole)) {
-        _opModePendingRole = activeRole;
+    function applyOperationModeUI(data) {
+      if (!data) return;
+      _opModeState = data;
+      if (Array.isArray(data.devices)) {
+        _apDevicesCache = data.devices;
       }
+      const role = data.mode || 'router';
+      _stagedRouterRole = role;
+      _syncRoleRadioVisuals(role, role);
+      updateOpModeRoleSummary(role, data);
 
-      listEl.replaceChildren();
-      OP_MODE_ROLES.forEach(role => {
-        const opt = document.createElement('div');
-        const isSel = _opModePendingRole === role.id;
-        opt.className = 'om-role-option' + (isSel ? ' selected' : '');
-        opt.id = `opModeOpt_${role.id}`;
-        opt.setAttribute('role', 'radio');
-        opt.setAttribute('aria-checked', String(isSel));
-        opt.tabIndex = 0;
+      renderRoleConfigPanel(data);
+      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
+      if (uplinkPanel) {
+        const showUplink = (role === 'repeater' || role === 'wisp' || (data.wwan && data.wwan.active));
+        uplinkPanel.style.display = showUplink ? 'block' : 'none';
+        if (showUplink && typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
+      }
+      if (role !== 'mesh_node') {
+        renderOpModeApLists(_apDevicesCache);
+      }
+      applyRoleRestrictions(role, data);
+    }
 
-        const main = document.createElement('div');
-        main.className = 'om-row-main';
-
-        const title = document.createElement('div');
-        title.className = 'om-row-title';
-        title.textContent = role.name;
-        if (role.id === activeRole) {
-          const badge = document.createElement('span');
-          badge.className = 'om-pill good';
-          badge.textContent = 'Active';
-          title.appendChild(badge);
-        }
-
-        const desc = document.createElement('div');
-        desc.className = 'om-row-sub';
-        desc.textContent = role.desc;
-
-        const radio = document.createElement('span');
-        radio.className = 'om-role-radio';
-
-        main.append(title, desc);
-        opt.append(main, radio);
-
-        const pick = () => {
-          _opModePendingRole = role.id;
-          renderOpModeRoleList(data || _opModeState);
-        };
-        opt.addEventListener('click', pick);
-        opt.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            pick();
-          }
-        });
-        listEl.appendChild(opt);
-      });
-
-      const changed = _opModePendingRole !== activeRole;
-      if (footerEl) footerEl.classList.toggle('visible', changed);
-      if (changed && confirmBtn) {
-        const target = OP_MODE_ROLES.find(r => r.id === _opModePendingRole);
-        confirmBtn.textContent = target ? `Switch to ${target.name}` : 'Switch Mode';
+    function focusOpModeWifiUplink(autoScan = false) {
+      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
+      if (uplinkPanel) {
+        uplinkPanel.style.display = 'block';
+        uplinkPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      if (typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
+      if (autoScan) {
+        toggleRepeaterScannerPanel(true);
       }
     }
 
-    function hideOpModeSaveBar() {
-      const saveBar = document.getElementById('opModeSaveBar');
-      if (saveBar) saveBar.classList.remove('visible');
-    }
-
-    function openOpModeSheet(title, bodyNode, footerNodes = []) {
-      const overlay = document.getElementById('opModeSheetOverlay');
-      const titleEl = document.getElementById('opModeSheetTitle');
-      const bodyEl = document.getElementById('opModeSheetBody');
-      const footerEl = document.getElementById('opModeSheetFooter');
-      if (!overlay || !titleEl || !bodyEl || !footerEl) return;
-      titleEl.textContent = title || 'Settings';
-      if (typeof bodyNode === 'string') {
-        bodyEl.innerHTML = bodyNode;
-      } else {
-        bodyEl.replaceChildren(bodyNode);
-      }
-      footerEl.replaceChildren(...footerNodes);
-      footerEl.classList.toggle('hidden', footerNodes.length === 0);
-      overlay.classList.add('open');
-      document.body.style.overflow = 'hidden';
-    }
-
-    function closeOpModeSheet() {
-      const overlay = document.getElementById('opModeSheetOverlay');
-      if (overlay) overlay.classList.remove('open');
-      document.body.style.overflow = '';
-    }
-
-    function onOpModeOverlayClick(e) {
-      if (e && e.target && e.target.id === 'opModeSheetOverlay') {
-        closeOpModeSheet();
-      }
-    }
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        const overlay = document.getElementById('opModeSheetOverlay');
-        if (overlay && overlay.classList.contains('open')) closeOpModeSheet();
-      }
-    });
-
-    async function executeRouterRoleSwitch(targetRole) {
+    async function selectRouterRole(targetRole) {
       const role = targetRole || 'router';
+      const curRole = _opModeState?.mode || 'router';
+      if (curRole === role) {
+        setOpModeRoleSelectorExpanded(false);
+        showToast(`Router is already in ${getRoleDisplayLabel(role)} Mode`, 'info');
+        return;
+      }
+      const rolePrompts = {
+        router: 'Enable full routing, WAN, DHCP server, NAT firewall, DNS, and QoS.',
+        mesh_node: 'Switch to Mesh Node mode using upstream DHCP (with 10.0.0.254 recovery IP if unplugged), pairing, and SSID/roaming sync.',
+        ap: 'Bridge ports with Main Router via DHCP (with 10.0.0.254 recovery IP if unplugged) and run standalone Wi-Fi AP radios.',
+        repeater: 'Switch to Wi-Fi Repeater Mode. Your current LAN IP, DHCP server, and Web UI stay active until you scan and connect an upstream Wi-Fi network.',
+        bridge: 'Turn this router into a Layer-2 switch bridge using DHCP (with 10.0.0.254 recovery IP if unplugged) and optional 802.1Q VLAN.',
+        wisp: 'Use Wi-Fi as WAN uplink with NAT firewall and private local DHCP for your LAN & Wi-Fi.'
+      };
+      const ok = await customConfirm(
+        rolePrompts[role] || `Switch router role to ${getRoleDisplayLabel(role)}?`,
+        `Switch to ${getRoleDisplayLabel(role)}`,
+        'Switch Role',
+        false
+      );
+      if (!ok) return;
+
       setOpModeRoleSelectorExpanded(false);
       showToast(`Switching to ${getRoleDisplayLabel(role)} Mode...`, 'info');
       try {
@@ -23546,810 +24155,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           } else {
             setTimeout(async () => {
               await loadOperationModePage();
+              if (role === 'repeater' || role === 'wisp') {
+                focusOpModeWifiUplink(true);
+              }
             }, 1800);
           }
-          return true;
+        } else {
+          showToast(data.message || 'Role switch failed', 'error');
         }
-        showToast(data?.message || 'Role switch failed', 'error');
-        return false;
       } catch (e) {
         showToast('Role switch error: ' + e.message, 'error');
-        return false;
       }
-    }
-
-    function confirmPendingRouterRole() {
-      const activeRole = _opModeState?.mode || 'router';
-      const targetRole = _opModePendingRole || activeRole;
-      if (targetRole === activeRole) {
-        setOpModeRoleSelectorExpanded(false);
-        return;
-      }
-      const target = OP_MODE_ROLES.find(r => r.id === targetRole) || { name: getRoleDisplayLabel(targetRole) };
-      const curIp = _opModeState?.lan_ip || window.location.hostname || '10.0.0.1';
-      const roleHints = {
-        router: `Switch router to ${target.name} mode? Active WAN/LAN interfaces will restart and full NAT routing, DHCP server, and firewall will be enabled.`,
-        mesh_node: `Switch router to ${target.name} mode? Active interfaces will restart using Main Router DHCP (10.0.0.254 fallback if unplugged) with SSID and roaming sync.`,
-        ap: `Switch router to ${target.name} mode? All ports will bridge to the Main Router via DHCP (10.0.0.254 fallback if unplugged) and the management IP (${curIp}) may change.`,
-        repeater: `Switch router to ${target.name} mode? Active interfaces will reset into Wi-Fi Repeater mode while your management UI stays reachable to pick an upstream Wi-Fi network.`,
-        bridge: `Switch router to ${target.name} mode? All switch ports will bridge transparently with optional 802.1Q VLAN and the management IP (${curIp}) may change.`,
-        wisp: `Switch router to ${target.name} mode? Wi-Fi will operate as the WAN uplink behind NAT firewall with a private local subnet.`
-      };
-      const wrap = document.createElement('div');
-      wrap.style.fontSize = '13.5px';
-      wrap.style.lineHeight = '1.5';
-      wrap.style.color = 'var(--om-text-secondary)';
-      wrap.textContent = roleHints[targetRole] || `Switch router to ${target.name} mode? Active interfaces will restart and the management IP (${curIp}) may change depending on the new role.`;
-
-      const btnCancel = document.createElement('button');
-      btnCancel.type = 'button';
-      btnCancel.className = 'om-btn om-btn-ghost';
-      btnCancel.textContent = 'Cancel';
-      btnCancel.addEventListener('click', closeOpModeSheet);
-
-      const btnOk = document.createElement('button');
-      btnOk.type = 'button';
-      btnOk.className = 'om-btn om-btn-primary';
-      btnOk.textContent = 'Apply Role';
-      btnOk.addEventListener('click', async () => {
-        btnOk.disabled = true;
-        btnOk.textContent = 'Applying...';
-        await executeRouterRoleSwitch(targetRole);
-        closeOpModeSheet();
-      });
-
-      openOpModeSheet('Confirm Mode Change', wrap, [btnCancel, btnOk]);
-    }
-
-    function openOpModePasswordSheet(isNewConnection = false, networkObj = null) {
-      const target = networkObj || (_activeRepeaterUplink && _activeRepeaterUplink.ssid ? _activeRepeaterUplink : (_lastRepeaterNet || {}));
-      const ssid = (target.ssid || '').trim();
-      if (!ssid) {
-        openOpModeScannerSheet();
-        return;
-      }
-      const band = target.band === '5GHz' || target.band === '5 GHz' || ((parseInt(target.channel, 10) || 0) > 14) ? '5 GHz' : '2.4 GHz';
-      const wrap = document.createElement('div');
-
-      const info = document.createElement('div');
-      info.className = 'om-row-sub';
-      info.style.marginBottom = '12px';
-      info.style.whiteSpace = 'normal';
-      info.textContent = isNewConnection
-        ? `Connect to ${ssid} (${band}${target.channel ? ', Ch ' + target.channel : ''})`
-        : `Update WPA2/WPA3 passphrase for ${ssid}`;
-
-      const passWrap = document.createElement('div');
-      passWrap.className = 'om-password-wrap';
-
-      const input = document.createElement('input');
-      input.type = 'password';
-      input.className = 'om-input sans';
-      input.placeholder = 'Enter Wi-Fi passphrase (min 8 chars)';
-      input.autocomplete = 'new-password';
-
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'om-toggle-pass';
-      toggle.setAttribute('aria-label', 'Show password');
-      toggle.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
-      toggle.addEventListener('click', () => {
-        input.type = input.type === 'password' ? 'text' : 'password';
-      });
-
-      const err = document.createElement('div');
-      err.className = 'om-field-error';
-      err.textContent = 'Passphrase must be between 8 and 63 characters.';
-
-      passWrap.append(input, toggle);
-      wrap.append(info, passWrap, err);
-
-      let chkMirror = null;
-      if (isNewConnection && (_opModeState?.mode || 'repeater') === 'repeater') {
-        const lblM = document.createElement('label');
-        lblM.className = 'om-checkbox-row';
-        chkMirror = document.createElement('input');
-        chkMirror.type = 'checkbox';
-        lblM.append(chkMirror, document.createTextNode('Also match local Wi-Fi name & password to this network'));
-        wrap.appendChild(lblM);
-      }
-
-      const btnCancel = document.createElement('button');
-      btnCancel.type = 'button';
-      btnCancel.className = 'om-btn om-btn-ghost';
-      btnCancel.textContent = 'Cancel';
-      btnCancel.addEventListener('click', closeOpModeSheet);
-
-      const encStr = String(target.encryption || 'psk2');
-      const isOpen = /open|none/i.test(encStr);
-
-      const btnSubmit = document.createElement('button');
-      btnSubmit.type = 'button';
-      btnSubmit.className = 'om-btn om-btn-primary';
-      btnSubmit.textContent = isNewConnection ? 'Connect' : 'Update';
-
-      const submit = async () => {
-        const val = input.value;
-        if (!isOpen && (val.length < 8 || val.length > 63)) {
-          input.classList.add('invalid');
-          err.classList.add('visible');
-          return;
-        }
-        input.classList.remove('invalid');
-        err.classList.remove('visible');
-        btnSubmit.disabled = true;
-        btnSubmit.textContent = isNewConnection ? 'Connecting...' : 'Saving...';
-
-        _lastRepeaterNet = {
-          ssid,
-          bssid: target.bssid || '',
-          band: target.band || '',
-          channel: target.channel || '',
-          htmode: target.htmode || '',
-          encryption: encStr,
-          device: target.device || 'auto',
-          hidden: !!target.hidden
-        };
-
-        try {
-          const res = await apiFetch('/cgi-bin/wifi_connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'connect',
-              ssid,
-              key: val,
-              encryption: encStr,
-              hidden: !!target.hidden,
-              proto: (_opModeState?.wwan?.proto) || 'dhcp',
-              device: target.device || 'auto',
-              band: target.band || '',
-              channel: target.channel ? String(target.channel) : '',
-              htmode: target.htmode || '',
-              mirror_ssid: chkMirror ? !!chkMirror.checked : false,
-              mirror_band: 'all',
-              bssid: target.bssid || undefined
-            })
-          });
-          const resp = await res.json();
-          if (resp && resp.status === 'ok') {
-            closeOpModeSheet();
-            showToast(resp.message || (isNewConnection ? `Connecting to ${ssid}...` : 'Updating uplink passphrase...'), 'info', 7000);
-            setTimeout(() => fetchRepeaterStatus(1), 1000);
-            startRepeaterStatusPolling(ssid);
-          } else {
-            err.textContent = resp?.message || 'Connection request failed';
-            err.classList.add('visible');
-            btnSubmit.disabled = false;
-            btnSubmit.textContent = isNewConnection ? 'Connect' : 'Update';
-          }
-        } catch (e) {
-          err.textContent = 'Connect error: ' + e.message;
-          err.classList.add('visible');
-          btnSubmit.disabled = false;
-          btnSubmit.textContent = isNewConnection ? 'Connect' : 'Update';
-        }
-      };
-
-      btnSubmit.addEventListener('click', submit);
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          submit();
-        }
-      });
-
-      openOpModeSheet(isNewConnection ? 'Connect Uplink' : 'Uplink Password', wrap, [btnCancel, btnSubmit]);
-      setTimeout(() => input.focus(), 60);
-    }
-
-    function openOpModeHiddenNetworkSheet() {
-      const wrap = document.createElement('div');
-
-      const fSsid = document.createElement('div');
-      fSsid.className = 'om-field';
-      fSsid.innerHTML = '<div class="om-field-header"><label class="om-field-label">Hidden SSID</label></div>';
-      const inpSsid = document.createElement('input');
-      inpSsid.className = 'om-input sans';
-      inpSsid.placeholder = 'Exact network name';
-      fSsid.appendChild(inpSsid);
-
-      const fPass = document.createElement('div');
-      fPass.className = 'om-field';
-      fPass.innerHTML = '<div class="om-field-header"><label class="om-field-label">Passphrase</label></div>';
-      const inpPass = document.createElement('input');
-      inpPass.type = 'password';
-      inpPass.className = 'om-input sans';
-      inpPass.placeholder = 'Leave blank if open network';
-      fPass.appendChild(inpPass);
-
-      const err = document.createElement('div');
-      err.className = 'om-field-error';
-
-      wrap.append(fSsid, fPass, err);
-
-      const btnBack = document.createElement('button');
-      btnBack.type = 'button';
-      btnBack.className = 'om-btn om-btn-ghost';
-      btnBack.textContent = 'Back';
-      btnBack.addEventListener('click', openOpModeScannerSheet);
-
-      const btnJoin = document.createElement('button');
-      btnJoin.type = 'button';
-      btnJoin.className = 'om-btn om-btn-primary';
-      btnJoin.textContent = 'Join Network';
-      btnJoin.addEventListener('click', async () => {
-        const ssid = inpSsid.value.trim();
-        const pass = inpPass.value;
-        if (!ssid || ssid.length > 32) {
-          err.textContent = 'SSID must be 1 to 32 characters.';
-          err.classList.add('visible');
-          return;
-        }
-        if (pass.length > 0 && (pass.length < 8 || pass.length > 63)) {
-          err.textContent = 'Passphrase must be 8 to 63 characters.';
-          err.classList.add('visible');
-          return;
-        }
-        err.classList.remove('visible');
-        btnJoin.disabled = true;
-        btnJoin.textContent = 'Joining...';
-        try {
-          const res = await apiFetch('/cgi-bin/wifi_connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'connect',
-              ssid,
-              key: pass,
-              encryption: pass.length > 0 ? 'psk2' : 'none',
-              hidden: true,
-              proto: (_opModeState?.wwan?.proto) || 'dhcp',
-              device: 'auto'
-            })
-          });
-          const data = await res.json();
-          if (data && data.status === 'ok') {
-            closeOpModeSheet();
-            showToast(data.message || `Connecting to ${ssid}...`, 'info', 7000);
-            setTimeout(() => fetchRepeaterStatus(1), 1000);
-            startRepeaterStatusPolling(ssid);
-          } else {
-            err.textContent = data?.message || 'Unable to connect';
-            err.classList.add('visible');
-            btnJoin.disabled = false;
-            btnJoin.textContent = 'Join Network';
-          }
-        } catch (e) {
-          err.textContent = 'Error: ' + e.message;
-          err.classList.add('visible');
-          btnJoin.disabled = false;
-          btnJoin.textContent = 'Join Network';
-        }
-      });
-
-      openOpModeSheet('Hidden Network', wrap, [btnBack, btnJoin]);
-      setTimeout(() => inpSsid.focus(), 60);
-    }
-
-    function openOpModeScannerSheet() {
-      const wrap = document.createElement('div');
-
-      const topRow = document.createElement('div');
-      topRow.style.display = 'flex';
-      topRow.style.alignItems = 'center';
-      topRow.style.justifyContent = 'space-between';
-      topRow.style.gap = '8px';
-
-      const hint = document.createElement('span');
-      hint.className = 'om-row-sub';
-      hint.textContent = '2.4 GHz & 5 GHz nearby access points';
-
-      const btnRescan = document.createElement('button');
-      btnRescan.type = 'button';
-      btnRescan.className = 'om-btn';
-      btnRescan.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> Rescan';
-
-      topRow.append(hint, btnRescan);
-
-      const list = document.createElement('div');
-      list.className = 'om-scan-list';
-
-      function populate(items) {
-        list.replaceChildren();
-        if (!Array.isArray(items) || items.length === 0) {
-          list.innerHTML = '<div style="padding:18px;text-align:center;color:var(--om-text-muted);font-size:13px;">No visible networks found. Use Hidden Network below.</div>';
-          return;
-        }
-        const sorted = [...items].sort((a, b) => {
-          const aConn = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (a.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (a.ssid === _activeRepeaterUplink.ssid && a.device === _activeRepeaterUplink.device));
-          const bConn = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (b.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (b.ssid === _activeRepeaterUplink.ssid && b.device === _activeRepeaterUplink.device));
-          if (aConn !== bConn) return aConn ? -1 : 1;
-          return scoreRepeaterCandidate(b) - scoreRepeaterCandidate(a);
-        });
-
-        sorted.forEach(net => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'om-scan-item';
-
-          const main = document.createElement('div');
-          main.className = 'om-row-main';
-
-          const isCurr = _activeRepeaterUplink.connected && (((_activeRepeaterUplink.bssid && (net.bssid || '').toLowerCase() === _activeRepeaterUplink.bssid)) || (net.ssid === _activeRepeaterUplink.ssid && net.device === _activeRepeaterUplink.device));
-          const title = document.createElement('div');
-          title.className = 'om-row-title';
-          title.textContent = net.ssid || 'Hidden Network';
-          if (isCurr) {
-            const badge = document.createElement('span');
-            badge.className = 'om-pill good';
-            badge.textContent = 'Connected';
-            title.appendChild(badge);
-          }
-
-          const band = net.band || ((parseInt(net.freq, 10) || 0) > 4000 ? '5GHz' : '2.4GHz');
-          const bandLabel = band === '5GHz' ? '5 GHz' : '2.4 GHz';
-          const widthStr = net.htmode ? ` (${net.htmode})` : '';
-          const secShort = (!net.encryption || /open|none/i.test(net.encryption)) ? 'Open' : (/sae/i.test(net.encryption) ? 'WPA2/WPA3' : 'WPA2');
-          const sub = document.createElement('div');
-          sub.className = 'om-row-sub';
-          sub.textContent = `${bandLabel} · Ch ${net.channel || '--'}${widthStr} · ${secShort}`;
-
-          const rssi = parseInt(net.signal_dbm, 10) || -80;
-          const sigCls = rssi >= -60 ? 'good' : (rssi >= -72 ? 'fair' : 'poor');
-          const pill = document.createElement('span');
-          pill.className = `om-pill om-mono ${sigCls}`;
-          pill.textContent = `${rssi} dBm`;
-
-          main.append(title, sub);
-          btn.append(main, pill);
-          btn.addEventListener('click', () => openOpModePasswordSheet(true, net));
-          list.appendChild(btn);
-        });
-      }
-
-      async function runScan() {
-        btnRescan.disabled = true;
-        const svg = btnRescan.querySelector('svg');
-        if (svg) svg.classList.add('om-spin');
-        list.innerHTML = '<div style="padding:18px;text-align:center;color:var(--om-text-muted);font-size:13px;">Scanning wireless channels...</div>';
-        try {
-          await fetchRepeaterStatus();
-          const res = await apiFetch('/cgi-bin/wifi_scan?action=scan&source=repeater');
-          const data = await res.json();
-          if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Unable to scan Wi-Fi');
-          _repeaterScanResults = data.networks || [];
-          populate(_repeaterScanResults);
-        } catch (err) {
-          list.innerHTML = `<div style="padding:18px;text-align:center;color:var(--om-danger);font-size:13px;">Scan failed: ${escapeHtml(err.message)}</div>`;
-        } finally {
-          btnRescan.disabled = false;
-          if (svg) svg.classList.remove('om-spin');
-        }
-      }
-
-      btnRescan.addEventListener('click', runScan);
-      wrap.append(topRow, list);
-
-      const btnHidden = document.createElement('button');
-      btnHidden.type = 'button';
-      btnHidden.className = 'om-btn';
-      btnHidden.textContent = 'Connect to Hidden Network';
-      btnHidden.addEventListener('click', openOpModeHiddenNetworkSheet);
-
-      openOpModeSheet('Select Wi-Fi Uplink', wrap, [btnHidden]);
-      runScan();
-    }
-
-    function openOpModeDisconnectSheet() {
-      const ssid = _activeRepeaterUplink?.ssid || _opModeState?.wwan?.ssid || 'upstream network';
-      const wrap = document.createElement('div');
-
-      const msg = document.createElement('div');
-      msg.style.fontSize = '13.5px';
-      msg.style.lineHeight = '1.5';
-      msg.style.color = 'var(--om-text-secondary)';
-      msg.textContent = `Disconnect from ${ssid}? If you are accessing this WebUI through the upstream network, your session will drop.`;
-
-      const lbl = document.createElement('label');
-      lbl.className = 'om-checkbox-row';
-      const chk = document.createElement('input');
-      chk.type = 'checkbox';
-      lbl.append(chk, document.createTextNode('Also forget saved Wi-Fi passphrase'));
-      wrap.append(msg, lbl);
-
-      const btnCancel = document.createElement('button');
-      btnCancel.type = 'button';
-      btnCancel.className = 'om-btn om-btn-ghost';
-      btnCancel.textContent = 'Cancel';
-      btnCancel.addEventListener('click', closeOpModeSheet);
-
-      const btnOk = document.createElement('button');
-      btnOk.type = 'button';
-      btnOk.className = 'om-btn om-btn-danger';
-      btnOk.textContent = 'Disconnect';
-      btnOk.addEventListener('click', async () => {
-        btnOk.disabled = true;
-        btnOk.textContent = 'Disconnecting...';
-        try {
-          const res = await apiFetch('/cgi-bin/wifi_connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'disconnect', forget: !!chk.checked })
-          });
-          const data = await res.json();
-          stopRepeaterStatusPolling();
-          closeOpModeSheet();
-          showToast(chk.checked ? 'Uplink disconnected and forgotten' : (data.message || 'Uplink disconnected'), 'success');
-          if (data.lan_ip && data.lan_ip !== window.location.hostname) {
-            waitForRouterReachableAndRedirect(data.lan_ip, '#setting=acc-operation-mode');
-          } else {
-            setTimeout(() => {
-              fetchRepeaterStatus();
-              loadOperationModePage();
-            }, 1400);
-          }
-        } catch (e) {
-          showToast('Disconnect error: ' + e.message, 'error');
-          btnOk.disabled = false;
-          btnOk.textContent = 'Disconnect';
-        }
-      });
-
-      openOpModeSheet('Disconnect Uplink', wrap, [btnCancel, btnOk]);
-    }
-
-    function syncOpModeLanStateFromBackend(data) {
-      const gwDef = data.gateway || data.paired_controller?.ip || '';
-      const dnsVal = data.dns || '';
-      _opModeLanSaved = {
-        mode: data.ap_ip_mode === 'static' ? 'static' : 'dhcp',
-        ip: data.lan_ip || '',
-        mask: data.netmask || '255.255.255.0',
-        gw: gwDef,
-        dns: dnsVal
-      };
-      _opModeLanDraft = { ..._opModeLanSaved };
-      renderOpModeLanSection(data);
-    }
-
-    function setOpModeLanDraftMode(mode) {
-      _opModeLanDraft.mode = mode === 'static' ? 'static' : 'dhcp';
-      renderOpModeLanSection(_opModeState);
-    }
-
-    function onOpModeLanInputChange(key, value) {
-      _opModeLanDraft[key] = value;
-      if (key === 'gw') {
-        const inpDns = document.getElementById('inpLanDns');
-        const hint = document.getElementById('lanDnsAutoHint');
-        const gwHint = isValidUsableIpv4(value.trim()) ? value.trim() : 'Gateway';
-        if (inpDns) inpDns.placeholder = `Auto (${gwHint})`;
-        if (hint) hint.textContent = `Blank uses Gateway (${gwHint})`;
-      }
-      validateOpModeLanAndSyncBar();
-    }
-
-    function isOpModeLanDirty() {
-      return (
-        _opModeLanDraft.mode !== _opModeLanSaved.mode ||
-        _opModeLanDraft.ip.trim() !== _opModeLanSaved.ip.trim() ||
-        _opModeLanDraft.mask.trim() !== _opModeLanSaved.mask.trim() ||
-        _opModeLanDraft.gw.trim() !== _opModeLanSaved.gw.trim() ||
-        _opModeLanDraft.dns.trim() !== _opModeLanSaved.dns.trim()
-      );
-    }
-
-    function validateOpModeLanAndSyncBar() {
-      const inpIp = document.getElementById('inpLanIp');
-      const inpMask = document.getElementById('inpLanMask');
-      const inpGw = document.getElementById('inpLanGw');
-      const inpDns = document.getElementById('inpLanDns');
-      const errIp = document.getElementById('errLanIp');
-      const errMask = document.getElementById('errLanMask');
-      const errGw = document.getElementById('errLanGw');
-      const errDns = document.getElementById('errLanDns');
-      const saveBar = document.getElementById('opModeSaveBar');
-      const btnSave = document.getElementById('btnSaveLan');
-
-      let valid = true;
-      if (_opModeLanDraft.mode === 'static') {
-        const ip = _opModeLanDraft.ip.trim();
-        const mask = _opModeLanDraft.mask.trim();
-        const gw = _opModeLanDraft.gw.trim();
-        const dns = _opModeLanDraft.dns.trim();
-
-        const ipOk = isValidUsableIpv4(ip);
-        const maskOk = isValidHostNetmask(mask);
-        let gwOk = !gw || isValidUsableIpv4(gw);
-        if (gwOk && errGw) errGw.textContent = 'Enter a valid gateway IPv4 address.';
-        if (ipOk && maskOk && gw && gwOk) {
-          const relErr = validateIPv4NetworkRelation(ip, mask, gw);
-          if (relErr) {
-            gwOk = false;
-            if (errGw) errGw.textContent = relErr;
-          }
-        }
-        const dnsRes = dns ? parseAndValidateDnsList(dns, { required: false, allowIpv6: true }) : { valid: true };
-        const dnsOk = !!dnsRes.valid;
-        if (!dnsOk && errDns) errDns.textContent = dnsRes.error || 'Use comma-separated IPv4 addresses or leave blank for auto.';
-
-        if (inpIp) inpIp.classList.toggle('invalid', !ipOk);
-        if (errIp) errIp.classList.toggle('visible', !ipOk);
-        if (inpMask) inpMask.classList.toggle('invalid', !maskOk);
-        if (errMask) errMask.classList.toggle('visible', !maskOk);
-        if (inpGw) inpGw.classList.toggle('invalid', !gwOk);
-        if (errGw) errGw.classList.toggle('visible', !gwOk);
-        if (inpDns) inpDns.classList.toggle('invalid', !dnsOk);
-        if (errDns) errDns.classList.toggle('visible', !dnsOk);
-
-        valid = ipOk && maskOk && gwOk && dnsOk;
-      }
-
-      const role = _opModeState?.mode || 'router';
-      const roleMeta = OP_MODE_ROLES.find(r => r.id === role);
-      const onPage = window._currentSettingPage === 'acc-operation-mode' && !!(roleMeta && roleMeta.hasLanIp);
-      const dirty = onPage && isOpModeLanDirty();
-      if (saveBar) saveBar.classList.toggle('visible', dirty);
-      if (btnSave) btnSave.disabled = !valid;
-      return valid;
-    }
-
-    function renderOpModeLanSection(data) {
-      const sec = document.getElementById('opModeLanSection');
-      if (!sec) return;
-      const role = (data && data.mode) || _opModeState?.mode || 'router';
-      const roleMeta = OP_MODE_ROLES.find(r => r.id === role);
-      if (!roleMeta || !roleMeta.hasLanIp) {
-        sec.style.display = 'none';
-        hideOpModeSaveBar();
-        return;
-      }
-      sec.style.display = 'block';
-
-      const d = _opModeLanDraft;
-      const isStatic = d.mode === 'static';
-      const segDhcp = document.getElementById('segLanDhcp');
-      const segStatic = document.getElementById('segLanStatic');
-      const modeDesc = document.getElementById('lanModeDesc');
-      const staticForm = document.getElementById('opModeStaticForm');
-      const dhcpSummary = document.getElementById('opModeDhcpSummary');
-
-      if (segStatic) {
-        segStatic.classList.toggle('active', isStatic);
-        segStatic.setAttribute('aria-selected', String(isStatic));
-      }
-      if (segDhcp) {
-        segDhcp.classList.toggle('active', !isStatic);
-        segDhcp.setAttribute('aria-selected', String(!isStatic));
-      }
-      if (modeDesc) {
-        modeDesc.textContent = isStatic
-          ? 'Fixed management IP on upstream subnet'
-          : 'IP obtained automatically from upstream router';
-      }
-      if (staticForm) staticForm.classList.toggle('hidden', !isStatic);
-      if (dhcpSummary) dhcpSummary.classList.toggle('hidden', isStatic);
-
-      const inpIp = document.getElementById('inpLanIp');
-      const inpMask = document.getElementById('inpLanMask');
-      const inpGw = document.getElementById('inpLanGw');
-      const inpDns = document.getElementById('inpLanDns');
-      const dnsHint = document.getElementById('lanDnsAutoHint');
-
-      if (inpIp) inpIp.value = d.ip;
-      if (inpMask) inpMask.value = d.mask;
-      if (inpGw) inpGw.value = d.gw;
-      if (inpDns) inpDns.value = d.dns;
-
-      const gwHint = isValidUsableIpv4(d.gw.trim()) ? d.gw.trim() : 'Gateway';
-      if (inpDns) inpDns.placeholder = `Auto (${gwHint})`;
-      if (dnsHint) dnsHint.textContent = `Blank uses Gateway (${gwHint})`;
-
-      const leaseIp = document.getElementById('leaseLanIp');
-      const leaseMask = document.getElementById('leaseLanMask');
-      const leaseGw = document.getElementById('leaseLanGw');
-      const leaseDns = document.getElementById('leaseLanDns');
-      const fallbackGw = data?.gateway || data?.paired_controller?.ip || _activeRepeaterUplink?.gateway || '10.0.0.1';
-      if (leaseIp) leaseIp.textContent = (data?.lan_ip) || _opModeLanSaved.ip || '--';
-      if (leaseMask) leaseMask.textContent = (data?.netmask) || _opModeLanSaved.mask || '255.255.255.0';
-      if (leaseGw) leaseGw.textContent = fallbackGw;
-      if (leaseDns) leaseDns.textContent = (data?.dns) || fallbackGw;
-
-      validateOpModeLanAndSyncBar();
-    }
-
-    function discardOpModeLanDraft() {
-      _opModeLanDraft = { ..._opModeLanSaved };
-      renderOpModeLanSection(_opModeState);
-    }
-
-    async function saveOpModeLanDraft() {
-      if (!validateOpModeLanAndSyncBar()) return;
-      const btn = document.getElementById('btnSaveLan');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'Applying...';
-      }
-      const ok = await applyLocalApIpSettings(_opModeLanDraft.mode, {
-        lan_ip: _opModeLanDraft.ip.trim(),
-        netmask: _opModeLanDraft.mask.trim(),
-        gateway: _opModeLanDraft.gw.trim(),
-        dns: _opModeLanDraft.dns.trim()
-      });
-      if (btn) btn.textContent = 'Save & Apply';
-      if (ok) {
-        _opModeLanSaved = { ..._opModeLanDraft };
-        validateOpModeLanAndSyncBar();
-      } else {
-        validateOpModeLanAndSyncBar();
-      }
-    }
-
-    function updateLocalBroadcastSummary(data) {
-      const el = document.getElementById('localApSub');
-      if (!el) return;
-      const ssid5 = (document.getElementById('wifi5gSsid')?.value || '').trim();
-      const ssid2 = (document.getElementById('wifi2gSsid')?.value || '').trim();
-      const ssid = ssid5 || ssid2 || data?.repeater_ssid || '';
-      const encRaw = (document.getElementById('wifi5gEncryption')?.value || '').toLowerCase();
-      const secLabel = encRaw.includes('sae') ? 'WPA2/WPA3' : (encRaw.includes('none') ? 'Open' : 'WPA2/WPA3');
-      el.textContent = ssid
-        ? `${ssid} · 2.4 GHz & 5 GHz · ${secLabel}`
-        : '2.4 GHz & 5 GHz · Manage local SSID & security';
-    }
-
-    function enhanceAllSettingsSurfaces(scopeRoot = null) {
-      const root = scopeRoot || document.getElementById('settingsDetailContainer');
-      if (!root) return;
-      const panels = root.classList?.contains('settings-detail-panel')
-        ? [root]
-        : (root.id === 'opModeRolePanel' ? [root] : Array.from(root.querySelectorAll('.settings-detail-panel, #opModeRolePanel')));
-
-      panels.forEach(panel => {
-        const pid = panel.id || '';
-        if (['acc-operation-mode', 'acc-terminal-cli', 'acc-logs', 'acc-diagnostics', 'acc-diag-output'].includes(pid)) {
-          return;
-        }
-
-        const candidateSet = new Set();
-        if (pid === 'opModeRolePanel') {
-          candidateSet.add(panel);
-        } else {
-          panel.querySelectorAll('.setting-row-item').forEach(row => {
-            const parent = row.parentElement;
-            if (!parent || parent.classList.contains('om-surface') || parent.closest('.om-surface')) return;
-            if (parent.closest('.android-modal-overlay')) return;
-            // Skip specialized full-width device/client card containers whose own list rows sit separately
-            if (parent.id === 'wifiClientsActiveList' || parent.id === 'pairedApRoutersList' || parent.id === 'pendingApRoutersList') return;
-            candidateSet.add(parent);
-          });
-        }
-
-        // Process in DOM order top-down so outer wrappers consolidate before nested fallback containers
-        const candidates = Array.from(candidateSet).sort((a, b) =>
-          (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1
-        );
-
-        candidates.forEach(container => {
-          if (!container || container.dataset.omEnhanced === '1' || container.classList.contains('om-surface') || container.closest('.om-surface')) {
-            return;
-          }
-          // Skip conditional sub-wrappers if an ancestor with section headers has not been checked or already owns them
-          const parentDiv = container.parentElement;
-          if (parentDiv && parentDiv.dataset.omEnhanced === '1') return;
-
-          const children = Array.from(container.children);
-          const hasSectionOrRows = children.some(ch =>
-            ch.classList.contains('setting-section-header') ||
-            ch.classList.contains('setting-row-item')
-          );
-          if (!hasSectionOrRows) return;
-
-          container.dataset.omEnhanced = '1';
-          let currentSurface = null;
-          const flushSurface = () => { currentSurface = null; };
-
-          children.forEach((child, idx) => {
-            if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE') {
-              flushSurface();
-              return;
-            }
-            if (child.classList.contains('setting-section-divider')) {
-              const nextEl = children[idx + 1];
-              if (!nextEl || nextEl.classList.contains('setting-section-header') || idx === 0) {
-                child.style.display = 'none';
-              }
-              flushSurface();
-              return;
-            }
-            if (
-              child.classList.contains('setting-section-header') ||
-              child.classList.contains('om-section-label') ||
-              child.classList.contains('om-surface') ||
-              child.classList.contains('round-actions-row') ||
-              child.classList.contains('ap-mode-lock-banner')
-            ) {
-              flushSurface();
-              return;
-            }
-
-            // If child contains a section header inside it (e.g. an anonymous section wrapper div), do not force-wrap the wrapper itself
-            if (child.querySelector(':scope > .setting-section-header')) {
-              flushSurface();
-              return;
-            }
-
-            const isRowLike =
-              child.classList.contains('setting-row-item') ||
-              child.classList.contains('he160-inline-notice') ||
-              child.classList.contains('system-ntp-section') ||
-              (!!child.querySelector(':scope > .setting-row-item') && !child.querySelector(':scope > .setting-section-header'));
-
-            if (!isRowLike) {
-              flushSurface();
-              return;
-            }
-
-            if (!currentSurface) {
-              currentSurface = document.createElement('div');
-              currentSurface.className = 'om-surface';
-              container.insertBefore(currentSurface, child);
-            }
-            currentSurface.appendChild(child);
-          });
-        });
-      });
-    }
-
-    function applyOperationModeUI(data) {
-      if (!data) return;
-      _opModeState = data;
-      if (Array.isArray(data.devices)) {
-        _apDevicesCache = data.devices;
-      }
-      const role = data.mode || 'router';
-      _opModePendingRole = role;
-      updateOpModeRoleSummary(role, data);
-      renderOpModeRoleList(data);
-
-      renderRoleConfigPanel(data);
-      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
-      if (uplinkPanel) {
-        const showUplink = (role === 'repeater' || role === 'wisp' || (data.wwan && data.wwan.active));
-        uplinkPanel.style.display = showUplink ? 'block' : 'none';
-        if (showUplink && typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
-      }
-      updateLocalBroadcastSummary(data);
-      syncOpModeLanStateFromBackend(data);
-
-      if (role !== 'mesh_node') {
-        renderOpModeApLists(_apDevicesCache);
-      }
-      applyRoleRestrictions(role, data);
-    }
-
-    function focusOpModeWifiUplink(autoScan = false) {
-      const uplinkPanel = document.getElementById('opModeWifiUplinkPanel');
-      if (uplinkPanel) {
-        uplinkPanel.style.display = 'block';
-        uplinkPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-      if (typeof fetchRepeaterStatus === 'function') fetchRepeaterStatus();
-      if (autoScan) openOpModeScannerSheet();
-    }
-
-    async function selectRouterRole(targetRole) {
-      const role = targetRole || 'router';
-      const curRole = _opModeState?.mode || 'router';
-      if (curRole === role) {
-        setOpModeRoleSelectorExpanded(false);
-        showToast(`Router is already in ${getRoleDisplayLabel(role)} Mode`, 'info');
-        return;
-      }
-      _opModePendingRole = role;
-      renderOpModeRoleList(_opModeState);
-      confirmPendingRouterRole();
     }
 
     async function toggleRoleRoaming(enabled) {
@@ -24502,9 +24318,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       await refreshOperationModeBadge();
       if (_opModeState) {
         applyOperationModeUI(_opModeState);
-      }
-      if (!document.getElementById('wifi5gSsid')?.value && typeof fetchWifiConfig === 'function') {
-        fetchWifiConfig().then(() => updateLocalBroadcastSummary(_opModeState)).catch(() => {});
       }
     }
 
@@ -26526,6 +26339,13 @@ export {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
+  stageRouterRole,
+  confirmStagedRouterRole,
+  toggleRepeaterScannerPanel,
+  setOpModeLanDraftMode,
+  onOpModeLanInput,
+  discardOpModeLanDraft,
+  saveOpModeLanDraft,
   toggleOpModeRoleSelector,
   setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
@@ -26543,19 +26363,5 @@ export {
   validateApIpModalInputs,
   validateRepeaterStaticInputs,
   validateOpModeStaticInputs,
-  validateRemApSystemInputs,
-  confirmPendingRouterRole,
-  openOpModeSheet,
-  closeOpModeSheet,
-  onOpModeOverlayClick,
-  openOpModePasswordSheet,
-  openOpModeHiddenNetworkSheet,
-  openOpModeScannerSheet,
-  openOpModeDisconnectSheet,
-  setOpModeLanDraftMode,
-  onOpModeLanInputChange,
-  discardOpModeLanDraft,
-  saveOpModeLanDraft,
-  hideOpModeSaveBar,
-  enhanceAllSettingsSurfaces
+  validateRemApSystemInputs
 };

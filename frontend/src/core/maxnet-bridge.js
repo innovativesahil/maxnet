@@ -172,22 +172,15 @@ import {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
-  toggleOpModeRoleSelector,
-  setOpModeRoleSelectorExpanded,
-  confirmPendingRouterRole,
-  openOpModeSheet,
-  closeOpModeSheet,
-  onOpModeOverlayClick,
-  openOpModePasswordSheet,
-  openOpModeHiddenNetworkSheet,
-  openOpModeScannerSheet,
-  openOpModeDisconnectSheet,
+  stageRouterRole,
+  confirmStagedRouterRole,
+  toggleRepeaterScannerPanel,
   setOpModeLanDraftMode,
-  onOpModeLanInputChange,
+  onOpModeLanInput,
   discardOpModeLanDraft,
   saveOpModeLanDraft,
-  hideOpModeSaveBar,
-  enhanceAllSettingsSurfaces,
+  toggleOpModeRoleSelector,
+  setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,
@@ -457,22 +450,15 @@ if (typeof window !== 'undefined') {
   window.renderOpModeApLists = renderOpModeApLists;
   window.drawMeshNodeIcon = drawMeshNodeIcon;
   window.selectRouterRole = selectRouterRole;
-  window.toggleOpModeRoleSelector = toggleOpModeRoleSelector;
-  window.setOpModeRoleSelectorExpanded = setOpModeRoleSelectorExpanded;
-  window.confirmPendingRouterRole = confirmPendingRouterRole;
-  window.openOpModeSheet = openOpModeSheet;
-  window.closeOpModeSheet = closeOpModeSheet;
-  window.onOpModeOverlayClick = onOpModeOverlayClick;
-  window.openOpModePasswordSheet = openOpModePasswordSheet;
-  window.openOpModeHiddenNetworkSheet = openOpModeHiddenNetworkSheet;
-  window.openOpModeScannerSheet = openOpModeScannerSheet;
-  window.openOpModeDisconnectSheet = openOpModeDisconnectSheet;
+  window.stageRouterRole = stageRouterRole;
+  window.confirmStagedRouterRole = confirmStagedRouterRole;
+  window.toggleRepeaterScannerPanel = toggleRepeaterScannerPanel;
   window.setOpModeLanDraftMode = setOpModeLanDraftMode;
-  window.onOpModeLanInputChange = onOpModeLanInputChange;
+  window.onOpModeLanInput = onOpModeLanInput;
   window.discardOpModeLanDraft = discardOpModeLanDraft;
   window.saveOpModeLanDraft = saveOpModeLanDraft;
-  window.hideOpModeSaveBar = hideOpModeSaveBar;
-  window.enhanceAllSettingsSurfaces = enhanceAllSettingsSurfaces;
+  window.toggleOpModeRoleSelector = toggleOpModeRoleSelector;
+  window.setOpModeRoleSelectorExpanded = setOpModeRoleSelectorExpanded;
   window.applyRoleRestrictions = applyRoleRestrictions;
   window.renderRoleConfigPanel = renderRoleConfigPanel;
   window.toggleRoleRoaming = toggleRoleRoaming;
@@ -549,6 +535,13 @@ if (typeof window !== 'undefined') {
     renderOpModeApLists,
     drawMeshNodeIcon,
     selectRouterRole,
+    stageRouterRole,
+    confirmStagedRouterRole,
+    toggleRepeaterScannerPanel,
+    setOpModeLanDraftMode,
+    onOpModeLanInput,
+    discardOpModeLanDraft,
+    saveOpModeLanDraft,
     toggleOpModeRoleSelector,
     setOpModeRoleSelectorExpanded,
     applyRoleRestrictions,
@@ -916,22 +909,15 @@ export {
   renderOpModeApLists,
   drawMeshNodeIcon,
   selectRouterRole,
-  toggleOpModeRoleSelector,
-  setOpModeRoleSelectorExpanded,
-  confirmPendingRouterRole,
-  openOpModeSheet,
-  closeOpModeSheet,
-  onOpModeOverlayClick,
-  openOpModePasswordSheet,
-  openOpModeHiddenNetworkSheet,
-  openOpModeScannerSheet,
-  openOpModeDisconnectSheet,
+  stageRouterRole,
+  confirmStagedRouterRole,
+  toggleRepeaterScannerPanel,
   setOpModeLanDraftMode,
-  onOpModeLanInputChange,
+  onOpModeLanInput,
   discardOpModeLanDraft,
   saveOpModeLanDraft,
-  hideOpModeSaveBar,
-  enhanceAllSettingsSurfaces,
+  toggleOpModeRoleSelector,
+  setOpModeRoleSelectorExpanded,
   applyRoleRestrictions,
   renderRoleConfigPanel,
   toggleRoleRoaming,

@@ -436,6 +436,51 @@ if [ "$ACTION" = "dispatch" ]; then
         echo "[]" > "$NOTIF_FILE"
     fi
 
+    # Guard against Data Quota alerts naming the router itself / local gateway IP
+    if [ "$EV_TYPE" = "data_usage" ] || [ "$EV_TYPE" = "data_quota" ]; then
+        SELF_LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
+        SELF_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr 'A-Z' 'a-z')
+        case "$MSG" in
+            *"(${SELF_LAN_IP:-__NONE__},"*|*"MAC: ${SELF_MAC:-__NONE__})"*)
+                CUR_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+                send_json_str "{\"status\":\"ok\",\"skipped\":true,\"count\":${CUR_COUNT:-0},\"message\":\"Gateway interface excluded from client quota alerts.\"}"
+                exit 0
+                ;;
+        esac
+    fi
+
+    # Cooldown window (15 min) for new_device / data_usage alerts to curb randomized MAC churn
+    COOLDOWN_FILE="/tmp/maxnet_notif_cooldown.tsv"
+    if [ "$EV_TYPE" = "new_device" ] || [ "$EV_TYPE" = "data_usage" ]; then
+        DEV_IDENTITY=$(printf '%s' "$TITLE" | sed -E 's/^(New Device Connected:|Data Quota Alert:)[[:space:]]*//I' | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_.:-')
+        if [ -z "$DEV_IDENTITY" ] || [ "$DEV_IDENTITY" = "device" ] || [ "$DEV_IDENTITY" = "unknown" ]; then
+            DEV_IDENTITY=$(printf '%s' "$MSG" | sed -n 's/.*MAC: \([0-9a-fA-F:]*\).*/\1/p' | tr '[:upper:]' '[:lower:]')
+        fi
+        COOLDOWN_KEY="${EV_TYPE}|${DEV_IDENTITY}"
+        NOW_EPOCH=$(date +%s)
+        COOLDOWN_SEC=900
+        IS_DUP=0
+        if [ -n "$DEV_IDENTITY" ] && [ -f "$COOLDOWN_FILE" ]; then
+            LAST_EPOCH=$(awk -F '\t' -v k="$COOLDOWN_KEY" '$1==k {v=$2} END{print v+0}' "$COOLDOWN_FILE" 2>/dev/null)
+            if [ "$LAST_EPOCH" -gt 0 ] 2>/dev/null && [ $((NOW_EPOCH - LAST_EPOCH)) -lt "$COOLDOWN_SEC" ]; then
+                IS_DUP=1
+            fi
+        fi
+        if [ "$IS_DUP" -eq 1 ]; then
+            CUR_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+            send_json_str "{\"status\":\"ok\",\"deduplicated\":true,\"count\":${CUR_COUNT:-0},\"message\":\"Alert suppressed within cooldown window.\"}"
+            exit 0
+        fi
+        if [ -n "$DEV_IDENTITY" ]; then
+            TMP_CD="${COOLDOWN_FILE}.tmp.$$"
+            awk -F '\t' -v k="$COOLDOWN_KEY" -v now="$NOW_EPOCH" -v win="$COOLDOWN_SEC" '
+                $1 != k && ($2 + 0) > (now - win * 4) { print }
+                END { printf "%s\t%s\n", k, now }
+            ' "$COOLDOWN_FILE" 2>/dev/null > "$TMP_CD" && mv -f "$TMP_CD" "$COOLDOWN_FILE" || true
+            rm -f "$TMP_CD"
+        fi
+    fi
+
     init_local_config
 
     # Check local alert triggers (independent from webhooks)
@@ -525,7 +570,8 @@ if [ "$ACTION" = "dispatch" ]; then
         fi
     fi
 
-    send_json_str '{"status":"ok","id":"'"$ID"'","message":"Alert dispatched successfully."}'
+    REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+    send_json_str "{\"status\":\"ok\",\"id\":\"${ID}\",\"count\":${REM_COUNT:-0},\"message\":\"Alert dispatched successfully.\"}"
     exit 0
 fi
 
@@ -549,9 +595,11 @@ if [ "$ACTION" = "delete_notification" ]; then
             rm -f "$NOTIF_TMP"
         }
         with_notif_lock del_notif_entry
-        send_json_str '{"status":"ok","message":"Notification deleted."}'
+        REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+        send_json_str "{\"status\":\"ok\",\"count\":${REM_COUNT:-0},\"message\":\"Notification deleted.\"}"
     else
-        send_json_str '{"status":"error","message":"No notification ID specified."}'
+        REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+        send_json_str "{\"status\":\"error\",\"count\":${REM_COUNT:-0},\"message\":\"No notification ID specified.\"}"
     fi
     exit 0
 fi
@@ -564,7 +612,7 @@ if [ "$ACTION" = "clear_notifications" ]; then
         rm -f "$NOTIF_TMP"
     }
     with_notif_lock clear_notif_file
-    send_json_str '{"status":"ok","message":"All notifications cleared."}'
+    send_json_str '{"status":"ok","count":0,"message":"All notifications cleared."}'
     exit 0
 fi
 

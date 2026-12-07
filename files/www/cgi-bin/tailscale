@@ -146,8 +146,8 @@ if [ "$ACTION" = "restart" ]; then
     exit 0
 fi
 
-if ! command -v tailscale >/dev/null 2>&1; then
-    echo '{"status":"error","message":"Tailscale is not installed"}'
+if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /usr/sbin/tailscaled ]; then
+    jq -cn '{status:"ok",installed:false,running:false,backend_state:"NotInstalled",online:false,tailscale_ip:"",hostname:"MAXNET",share_lan:false,exit_node:false,accept_routes:true,auth_url:"",user:{},tailnet:"",devices_total:0,devices_online:0,peers:[]}'
     exit 0
 fi
 
@@ -161,16 +161,24 @@ else
     ACCEPT_R="true"
 fi
 
-TS_STATUS=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null)
-[ -z "$TS_STATUS" ] && TS_STATUS=$(timeout 2 tailscale status --json 2>/dev/null)
+TS_STATUS=""
+if [ -S /var/run/tailscale/tailscaled.sock ] || pgrep -x tailscaled >/dev/null 2>&1; then
+    TS_STATUS=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
+    if [ -z "$TS_STATUS" ] && command -v tailscale >/dev/null 2>&1; then
+        TS_STATUS=$(timeout 2 tailscale status --json </dev/null 2>/dev/null || true)
+    fi
+fi
+
 AUTH_URL=""
 if [ -f "/tmp/ts_up.log" ]; then
     AUTH_URL=$(grep -o 'https://login\.tailscale\.com/a/[^ "]*' /tmp/ts_up.log | head -n1)
 fi
 
-if [ -n "$TS_STATUS" ]; then
+if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1; then
   echo "$TS_STATUS" | jq --arg has_lan "$HAS_LAN" --arg has_exit "$HAS_EXIT" --arg accept_r "$ACCEPT_R" --arg file_auth "$AUTH_URL" '{
     status: "ok",
+    installed: true,
+    running: ((.BackendState // "Stopped") == "Running"),
     backend_state: (.BackendState // "Stopped"),
     online: (if .BackendState == "Running" then (.Self.Online // false) else false end),
     tailscale_ip: (if .BackendState == "Running" then (.Self.TailscaleIPs[0] // "") else "" end),
@@ -192,5 +200,5 @@ if [ -n "$TS_STATUS" ]; then
     })) else [] end)
   }'
 else
-  jq -cn --arg auth_url "$AUTH_URL" '{status:"ok",backend_state:"Stopped",online:false,tailscale_ip:"",hostname:"MAXNET",share_lan:false,exit_node:false,accept_routes:true,auth_url:$auth_url,user:{},tailnet:"",devices_total:0,devices_online:0,peers:[]}'
+  jq -cn --arg auth_url "$AUTH_URL" --arg has_lan "$HAS_LAN" --arg has_exit "$HAS_EXIT" --arg accept_r "$ACCEPT_R" '{status:"ok",installed:true,running:false,backend_state:"Stopped",online:false,tailscale_ip:"",hostname:"MAXNET",share_lan:($has_lan=="true"),exit_node:($has_exit=="true"),accept_routes:($accept_r=="true"),auth_url:$auth_url,user:{},tailnet:"",devices_total:0,devices_online:0,peers:[]}'
 fi

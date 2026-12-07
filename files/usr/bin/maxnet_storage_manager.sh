@@ -196,7 +196,12 @@ while true; do
         [ -z "$tot_sp" ] && tot_sp="--"
         [ -z "$free_sp" ] && free_sp="--"
 
-        LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
+        LAN_IP=""
+        if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+            LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "")
+        fi
+        [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
         [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
         share_unc="\\\\${LAN_IP}\\$label"
         safe_unc=$(echo "$share_unc" | sed 's/\\/\\\\/g')

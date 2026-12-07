@@ -64,14 +64,16 @@ start_service() {
 
     mkdir -p "$PATH_DIR"
     if [ -z "$(ls -A "$PATH_DIR" 2>/dev/null)" ]; then
-        cat << 'INFO' > "$PATH_DIR/README_USB_STORAGE.txt"
+        LAN_IP="10.0.0.1"
+        [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null && LAN_IP=$(get_runtime_lan_ip 2>/dev/null || echo "10.0.0.1")
+        cat << INFO > "$PATH_DIR/README_USB_STORAGE.txt"
 MAXNET ENTERPRISE ROUTER - USB STORAGE & WEBDAV
 ================================================
 Status: Fallback local storage active (No external USB drive mounted).
 
 To use high-speed network storage:
 1. Plug any USB 3.0 Pendrive, Hard Disk, or SSD into the router USB port.
-2. The router will automatically mount it and display your files here and over SMB (\\10.0.0.1\Pendrive).
+2. The router will automatically mount it and display your files here and over SMB (\\\\${LAN_IP}\\Pendrive).
 INFO
     fi
     procd_open_instance

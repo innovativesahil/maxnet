@@ -32,7 +32,7 @@
           </g>
         </svg>
         <div style="display:flex; flex-direction:column; gap:2px;">
-          <span id="loginDeviceHostTitle" style="font-size:15px; font-weight:900; letter-spacing:1.5px; font-family:var(--font-mono); color:var(--text-main); text-transform:uppercase;">MAXNET-GATEWAY</span>
+          <span id="loginDeviceHostTitle" style="font-size:15px; font-weight:900; letter-spacing:1.5px; font-family:var(--font-mono); color:var(--text-main); text-transform:uppercase;">MAXNET</span>
         </div>
       </div>
       <button onclick="toggleTheme()" class="btn-header-action" title="Toggle Theme">
@@ -41,7 +41,7 @@
     </div>
 
     <!-- CENTER LOGIN MODULE -->
-    <div style="width:100%; max-width:340px; margin:auto; padding:20px 0; display:flex; flex-direction:column; gap:16px;">
+    <div class="mn-login-card">
       <div style="text-align:center; margin-bottom:8px; display:flex; flex-direction:column; align-items:center; gap:12px;">
         <div style="width:64px; height:auto; filter:drop-shadow(0 8px 20px rgba(0,0,0,0.45));">
           <svg class="maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET Gateway">
@@ -71,7 +71,7 @@
         <h2 style="font-size:20px; font-weight:900; font-family:var(--font-mono); color:var(--text-main); margin:0; letter-spacing:1px; text-transform:uppercase;">Login</h2>
       </div>
 
-      <div id="loginErrMsg" style="background:rgba(239,68,68,0.1); border:1px solid #ef4444; color:#ef4444; font-size:11px; padding:9px 12px; border-radius:6px; text-align:center; display:none; font-family:var(--font-mono);"></div>
+      <div id="loginErrMsg" class="mn-alert-danger" style="display:none; text-align:center;"></div>
 
       <div style="display:flex; flex-direction:column; gap:12px;">
         <div class="mh-form-group" style="margin:0;">
@@ -79,14 +79,19 @@
           <input type="text" class="mh-input" id="loginUser" value="root" autocomplete="username" style="width:100%; box-sizing:border-box;">
         </div>
         <div class="mh-form-group" style="margin:0;">
-          <label class="mh-label" style="font-size:10px; text-transform:uppercase; letter-spacing:0.8px;">Password</label>
-          <input type="password" class="mh-input" id="loginPass" placeholder="Enter administrator password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitLogin()" style="width:100%; box-sizing:border-box;">
-          <div id="loginRootPassHint" style="display:none; color:#f59e0b; font-size:10.5px; line-height:1.45; font-family:var(--font-mono);">No router password is set. Leave this field blank and log in as root.</div>
+          <label class="mh-label" for="loginPass" style="font-size:11px; text-transform:uppercase; letter-spacing:0.7px;">Password</label>
+          <div class="pppoe-password-input-wrap">
+            <input type="password" class="mh-input" id="loginPass" placeholder="Enter password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitLogin()" style="width:100%; box-sizing:border-box;">
+            <button type="button" class="pppoe-password-reveal" onclick="const i=document.getElementById('loginPass'); if(i){i.type=i.type==='password'?'text':'password';}" title="Show password" aria-label="Show password">
+              <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div id="loginRootPassHint" style="display:none; color:var(--mn-warn); font-size:11px; line-height:1.45; margin-top:6px;">No router password is set. Leave this field blank and sign in as root.</div>
         </div>
       </div>
 
-      <button class="login-submit-btn" onclick="submitLogin()" style="margin-top:4px;">
-        LOGIN
+      <button class="login-submit-btn" id="btnLogin" onclick="submitLogin()" style="margin-top:4px;">
+        Sign In
       </button>
     </div>
 
@@ -149,7 +154,7 @@
             </button>
             <button class="topo-tool-btn" onclick="toggleNotificationCenter()" id="btnTopoNotifications" title="Notifications" aria-label="Notifications" style="position:relative;">
               <svg viewBox="0 0 24 24" class="topo-tool-icon"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-              <span id="topoNotificationBadge" class="topo-badge-count" style="display:none; position:absolute; top:-2px; right:-2px; min-width:16px; height:16px; padding:0 3px; background:#ef4444; color:#ffffff; font-family:var(--font-mono, monospace); font-size:9.5px; font-weight:800; line-height:16px; text-align:center; border-radius:8px; box-shadow:0 0 8px rgba(239, 68, 68, 0.7); pointer-events:none; box-sizing:border-box;">0</span>
+              <span id="topoNotificationBadge" class="topo-badge-count" style="display:none;">0</span>
             </button>
             <button class="topo-tool-btn topo-menu-btn" onclick="toggleSettingsMenu()" id="btnTopoMenu" title="Settings" aria-label="Settings">
               <svg viewBox="0 0 24 24" class="topo-tool-icon"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -159,6 +164,17 @@
 
         <div class="bw-box">
           <svg id="usbBwSvg" role="img" aria-label="End-to-End Multi-Link Bandwidth Pipeline"></svg>
+        </div>
+
+        <!-- FLOATING ZOOM / FIT QUICK CONTROLS -->
+        <div class="topo-zoom-pill" id="topoZoomControls" role="toolbar" aria-label="Canvas Zoom Controls">
+          <button type="button" class="topo-zoom-btn" onclick="zoomTopology(-0.2)" title="Zoom Out" aria-label="Zoom Out">
+            <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button type="button" class="topo-zoom-val" id="topoZoomResetBtn" onclick="resetTopologyZoom()" title="Reset Zoom">100%</button>
+          <button type="button" class="topo-zoom-btn" onclick="zoomTopology(0.2)" title="Zoom In" aria-label="Zoom In">
+            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
         </div>
 
         <!-- REAL-TIME ROUTER TELEMETRY DOCK (0 CPU LOAD, REAL-TIME CPU %, PURE RAM %, ZRAM, AVG TEMP) -->
@@ -230,10 +246,11 @@
         </div>
 
         <!-- SETTINGS NAV TILES GRID -->
-        <div class="settings-grid" id="settingsGrid">
-
-          <!-- 0. Operation Mode -->
-          <div class="settings-nav-card" id="card-operation-mode" onclick="openSettingPage('acc-operation-mode')" data-search="operation mode router role main mesh node access point ap bridge vlan wisp repeater wireless uplink wifi scan dhcp static">
+        <div class="settings-grid mn-hub-grid" id="settingsGrid">
+          <div class="mn-hub-section" data-group="Connectivity & Modes">
+            <div class="setting-section-header">Connectivity & Modes</div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-operation-mode" onclick="openSettingPage('acc-operation-mode')" data-search="operation mode router role main mesh node access point ap bridge vlan wisp repeater wireless uplink wifi scan dhcp static">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#10b981;">
                 <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="8.5" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 10v2.5h11V10M12 12.5V14"/></svg>
@@ -247,9 +264,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 0b. Mesh Network (List Only) -->
-          <div class="settings-nav-card" id="card-access-points" onclick="openSettingPage('acc-mesh-network')" data-search="mesh network nodes roaming backhaul pairing clients telemetry">
+              <div class="settings-nav-card" id="card-access-points" onclick="openSettingPage('acc-mesh-network')" data-search="mesh network nodes roaming backhaul pairing clients telemetry">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#a855f7;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
@@ -263,9 +278,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 1. Network -->
-          <div class="settings-nav-card" id="card-network" onclick="openSettingPage('acc-network')" data-search="network dhcp gateway ip subnet mask dns nameservers lease pool lan interface ipv6 slaac dhcpv6 ula flow offloading acceleration ppe mss mtu wan as lan use wan port as lan 5th lan">
+              <div class="settings-nav-card" id="card-network" onclick="openSettingPage('acc-network')" data-search="network dhcp gateway ip subnet mask dns nameservers lease pool lan interface ipv6 slaac dhcpv6 ula flow offloading acceleration ppe mss mtu wan as lan use wan port as lan 5th lan">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -279,9 +292,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Interfaces (Physical WAN, LAN Bridge, Custom MAC) -->
-          <div class="settings-nav-card" id="card-interfaces" onclick="openSettingPage('acc-interfaces')" data-search="interfaces wan lan dhcp static custom mac clone mtu link physical ethernet usb0 br-lan">
+              <div class="settings-nav-card" id="card-interfaces" onclick="openSettingPage('acc-interfaces')" data-search="interfaces wan lan dhcp static custom mac clone mtu link physical ethernet usb0 br-lan">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#0ea5e9;">
                 <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
@@ -295,9 +306,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 3. USB WAN (Dedicated Multi-Device USB Tethering & Load Balancing) -->
-          <div class="settings-nav-card" id="card-usb-wan" onclick="openSettingPage('acc-usb-wan')" data-search="usb wan tethering multi-device load balancing rndis ncm ecm 4g 5g modem failover watchdog dongle usb0 usb1">
+              <div class="settings-nav-card" id="card-usb-wan" onclick="openSettingPage('acc-usb-wan')" data-search="usb wan tethering multi-device load balancing rndis ncm ecm 4g 5g modem failover watchdog dongle usb0 usb1">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#0ea5e9;">
                 <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/><path d="M10 12h4"/></svg>
@@ -311,9 +320,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- PPPoE Broadband Dialer & Server -->
-          <div class="settings-nav-card" id="card-pppoe" onclick="openSettingPage('acc-pppoe')" data-search="pppoe broadband wan isp dialer client server credentials access concentrator ac chap pap pppd">
+              <div class="settings-nav-card" id="card-pppoe" onclick="openSettingPage('acc-pppoe')" data-search="pppoe broadband wan isp dialer client server credentials access concentrator ac chap pap pppd">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3v3H7v-3H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><line x1="8" y1="10" x2="8" y2="13"/><line x1="12" y1="10" x2="12" y2="13"/><line x1="16" y1="10" x2="16" y2="13"/></svg>
@@ -327,9 +334,12 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Wi-Fi & Wireless Hotspot -->
-          <div class="settings-nav-card" id="card-wifi" onclick="openSettingPage('acc-wifi')" data-search="wifi wireless hotspot 2.4ghz 5ghz ssid password wpa2 wpa3 channel txpower bandwidth clients devices ap radio">
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Wireless & Clients">
+            <div class="setting-section-header">Wireless & Clients</div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-wifi" onclick="openSettingPage('acc-wifi')" data-search="wifi wireless hotspot 2.4ghz 5ghz ssid password wpa2 wpa3 channel txpower bandwidth clients devices ap radio">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#10b981;">
                 <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
@@ -343,9 +353,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Wi-Fi Clients -->
-          <div class="settings-nav-card" id="card-wifi-clients" onclick="openSettingPage('acc-wifi-clients')" data-search="wifi wireless clients connected stations devices kick disconnect block unblock mac address 2.4ghz 5ghz">
+              <div class="settings-nav-card" id="card-wifi-clients" onclick="openSettingPage('acc-wifi-clients')" data-search="wifi wireless clients connected stations devices kick disconnect block unblock mac address 2.4ghz 5ghz">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
@@ -359,9 +367,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 3. DHCP Clients -->
-          <div class="settings-nav-card" id="card-lan-clients" onclick="openSettingPage('acc-lan-clients')" data-search="dhcp clients connected devices leases ip mac hostname allocation">
+              <div class="settings-nav-card" id="card-lan-clients" onclick="openSettingPage('acc-lan-clients')" data-search="dhcp clients connected devices leases ip mac hostname allocation">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#10b981;">
                 <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -375,9 +381,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 2. Network Topology -->
-          <div class="settings-nav-card" id="card-topo-layers" onclick="openSettingPage('acc-topo-layers')" data-search="topology layers port layer 2 layer 3 access point switch router ap hierarchy mapping lan1 lan2 lan3 lan4">
+              <div class="settings-nav-card" id="card-topo-layers" onclick="openSettingPage('acc-topo-layers')" data-search="topology layers port layer 2 layer 3 access point switch router ap hierarchy mapping lan1 lan2 lan3 lan4">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
@@ -391,9 +395,12 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 9. Security -->
-          <div class="settings-nav-card" id="card-security" onclick="openSettingPage('acc-security')" data-search="security firewall syn flood wan ping icmp protection drop isolation">
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Security & Services">
+            <div class="setting-section-header">Security & Services</div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-security" onclick="openSettingPage('acc-security')" data-search="security firewall syn flood wan ping icmp protection drop isolation">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#f59e0b;">
                 <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -407,9 +414,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 6. Tailscale VPN -->
-          <div class="settings-nav-card" id="card-tailscale" onclick="openSettingPage('acc-tailscale')" data-search="tailscale vpn wireguard remote access mesh exit node subnet router auth key">
+              <div class="settings-nav-card" id="card-tailscale" onclick="openSettingPage('acc-tailscale')" data-search="tailscale vpn wireguard remote access mesh exit node subnet router auth key">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -423,9 +428,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 4. Gaming Mode -->
-          <div class="settings-nav-card" id="card-gaming" onclick="openSettingPage('acc-gaming')" data-search="gaming qos bufferbloat low ping latency dscp fastopen interrupt steering esports acceleration">
+              <div class="settings-nav-card" id="card-gaming" onclick="openSettingPage('acc-gaming')" data-search="gaming qos bufferbloat low ping latency dscp fastopen interrupt steering esports acceleration">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#ec4899;">
                 <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -439,9 +442,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 7. ADB Devices -->
-          <div class="settings-nav-card" id="card-adb-device" onclick="openSettingPage('acc-adb-device')" data-search="adb devices android debugging phone handset hardware controls usb tethering tcpip wireless port forwarding">
+              <div class="settings-nav-card" id="card-adb-device" onclick="openSettingPage('acc-adb-device')" data-search="adb devices android debugging phone handset hardware controls usb tethering tcpip wireless port forwarding">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
@@ -455,9 +456,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 8. Network Storage -->
-          <div class="settings-nav-card" id="card-smb-storage" onclick="openSettingPage('acc-smb-storage')" data-search="samba smb storage nas share usb drive disk mount file sharing windows mac">
+              <div class="settings-nav-card" id="card-smb-storage" onclick="openSettingPage('acc-smb-storage')" data-search="samba smb storage nas share usb drive disk mount file sharing windows mac">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#c084fc;">
                 <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
@@ -471,9 +470,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Webhooks & Alert Forwarding -->
-          <div class="settings-nav-card" id="card-webhooks" onclick="openSettingPage('acc-webhooks')" data-search="webhooks alerts push telegram discord ntfy forward bot token chat id notifications">
+              <div class="settings-nav-card" id="card-webhooks" onclick="openSettingPage('acc-webhooks')" data-search="webhooks alerts push telegram discord ntfy forward bot token chat id notifications">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#0ea5e9;">
                 <svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
@@ -487,9 +484,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Notifications & Alerts -->
-          <div class="settings-nav-card" id="card-notifications" onclick="openSettingPage('acc-notifications')" data-search="notifications alerts logs events errors cpu spike pppoe dhcp new devices firmware updates">
+              <div class="settings-nav-card" id="card-notifications" onclick="openSettingPage('acc-notifications')" data-search="notifications alerts logs events errors cpu spike pppoe dhcp new devices firmware updates">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#f59e0b;">
                 <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -503,9 +498,12 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 10. Diagnostics -->
-          <div class="settings-nav-card" id="card-diagnostics" onclick="openSettingPage('acc-diagnostics')" data-search="diagnostics tools ping traceroute nslookup reachability packet loss latency">
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Tools & System">
+            <div class="setting-section-header">Tools & System</div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-diagnostics" onclick="openSettingPage('acc-diagnostics')" data-search="diagnostics tools ping traceroute nslookup reachability packet loss latency">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 14 15 20 9"/><line x1="20" y1="14" x2="20" y2="9"/><line x1="15" y1="9" x2="20" y2="9"/></svg>
@@ -519,9 +517,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 13. Terminal -->
-          <div class="settings-nav-card" id="card-terminal-cli" onclick="openSettingPage('acc-terminal-cli')" data-search="terminal cli console bash shell root command ssh ttyd execute">
+              <div class="settings-nav-card" id="card-terminal-cli" onclick="openSettingPage('acc-terminal-cli')" data-search="terminal cli console bash shell root command ssh ttyd execute">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#10b981;">
                 <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -535,9 +531,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 12. System Logs (DEDICATED MENU) -->
-          <div class="settings-nav-card" id="card-logs" onclick="openSettingPage('acc-logs')" data-search="logs system log kernel dmesg logread buffer events daemon syslog real-time">
+              <div class="settings-nav-card" id="card-logs" onclick="openSettingPage('acc-logs')" data-search="logs system log kernel dmesg logread buffer events daemon syslog real-time">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
@@ -551,9 +545,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 13. Packages -->
-          <div class="settings-nav-card" id="card-packages" onclick="openSettingPage('acc-packages')" data-search="packages software opkg apk install uninstall update repository plugins modules">
+              <div class="settings-nav-card" id="card-packages" onclick="openSettingPage('acc-packages')" data-search="packages software opkg apk install uninstall update repository plugins modules">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
@@ -567,9 +559,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Device Info -->
-          <div class="settings-nav-card" id="card-sys-info" onclick="openSettingPage('acc-sys-info')" data-search="device info system hardware cpu ram memory temperature sensors thermals storage flash partitions wan ports interfaces uptime kernel model">
+              <div class="settings-nav-card" id="card-sys-info" onclick="openSettingPage('acc-sys-info')" data-search="device info system hardware cpu ram memory temperature sensors thermals storage flash partitions wan ports interfaces uptime kernel model">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
@@ -583,9 +573,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Hardware & LED Gestures -->
-          <div class="settings-nav-card" id="card-led-hardware" onclick="openSettingPage('acc-led-hardware')" data-search="led button reset gesture trigger light red green blue blink internet factory history dhcp hardware">
+              <div class="settings-nav-card" id="card-led-hardware" onclick="openSettingPage('acc-led-hardware')" data-search="led button reset gesture trigger light red green blue blink internet factory history dhcp hardware">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#ec4899;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -599,9 +587,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Firmware & OS Updates -->
-          <div class="settings-nav-card" id="card-firmware" onclick="openSettingPage('acc-firmware')" data-search="firmware os updates sysupgrade ota ram boot itb flash changelog sha256 version build check update release">
+              <div class="settings-nav-card" id="card-firmware" onclick="openSettingPage('acc-firmware')" data-search="firmware os updates sysupgrade ota ram boot itb flash changelog sha256 version build check update release">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -615,9 +601,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- Date & Time -->
-          <div class="settings-nav-card" id="card-system-time" onclick="openSettingPage('acc-system-time')" data-search="date time clock timezone ntp synchronize router">
+              <div class="settings-nav-card" id="card-system-time" onclick="openSettingPage('acc-system-time')" data-search="date time clock timezone ntp synchronize router">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -631,9 +615,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 11. Maintenance -->
-          <div class="settings-nav-card" id="card-maintenance" onclick="openSettingPage('acc-maintenance')" data-search="maintenance reboot restart shutdown backup restore factory reset logcat dmesg logs">
+              <div class="settings-nav-card" id="card-maintenance" onclick="openSettingPage('acc-maintenance')" data-search="maintenance reboot restart shutdown backup restore factory reset logcat dmesg logs">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#ef4444;">
                 <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
@@ -648,9 +630,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- 12. Web UI -->
-          <div class="settings-nav-card" id="card-webui" onclick="openSettingPage('acc-webui')" data-search="webui theme dark light appearance refresh rate poll interval display customization font">
+              <div class="settings-nav-card" id="card-webui" onclick="openSettingPage('acc-webui')" data-search="webui theme dark light appearance refresh rate poll interval display customization font">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#a855f7;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="12" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -664,9 +644,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-          <!-- About Developer -->
-          <div class="settings-nav-card" id="card-device-info" onclick="openSettingPage('acc-device-info')" data-search="about developer max mahendra mali firmware architecture maxnet kernel ohhmax website telegram">
+              <div class="settings-nav-card" id="card-device-info" onclick="openSettingPage('acc-device-info')" data-search="about developer max mahendra mali firmware architecture maxnet kernel ohhmax website telegram">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#8b5cf6;">
                 <svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -680,23 +658,25 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-
-        </div>
-
-        <!-- Log Out Standalone Danger Surface -->
-        <div class="om-surface om-danger-surface" id="settingsLogoutWrap">
-          <div class="settings-nav-card om-logout-card" id="card-logout" onclick="showLogoutConfirm()" data-search="logout log out sign out exit session terminate disconnect">
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Session">
+            <div style="height:14px;"></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card snc-logout" id="card-logout" onclick="showLogoutConfirm()" data-search="logout log out sign out exit session terminate disconnect">
             <div class="snc-left">
-              <div class="snc-icon-box om-logout-icon">
+              <div class="snc-icon-box" style="color:var(--mn-danger);">
                 <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
               </div>
               <div class="snc-info">
-                <span class="snc-title om-logout-title">Log Out</span>
+                <span class="snc-title" style="color:var(--mn-danger);">Log Out</span>
                 <span class="snc-desc">Terminate administrator session and return to secure login screen</span>
               </div>
             </div>
             <div class="snc-right">
-              <svg class="snc-arrow om-logout-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+              <svg class="snc-arrow" viewBox="0 0 24 24" style="color:var(--mn-danger);"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
             </div>
           </div>
         </div>
@@ -720,6 +700,7 @@
       <!-- VIEW 2: DEDICATED SETTING DETAIL PAGE VIEW -->
       <div id="settingsDetailPageView" style="display:none;">
         <!-- STICKY SUB-NAV BAR (CURVED BORDER, TRANSPARENT BG, ICON + TITLE) -->
+        <div class="settings-subnav-wrap">
         <div class="settings-subnav-bar">
           <button class="settings-back-btn" onclick="handleSettingsBack()" title="Back">
             <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
@@ -747,17 +728,13 @@
                 <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               </button>
             </div>
-            <button type="button" class="round-action-btn" id="subnavNotifSettingsBtn" onclick="openNotificationSettingsModal()" style="display:none;" title="Notification Settings" aria-label="Notification Settings">
-              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
-            <button type="button" class="round-action-btn btn-danger-action" id="subnavNotifClearBtn" onclick="clearAllNotifications()" style="display:none;" title="Clear All Notifications" aria-label="Clear All Notifications">
-              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-            </button>
+
           </div>
           <div id="settingsSaveStatusPill" class="setting-save-pill" style="display:none;">
             <svg class="spin-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke-dasharray="32" stroke-dashoffset="12"/></svg>
             <span id="settingsSaveStatusText">Applying changes...</span>
           </div>
+        </div>
         </div>
 
         <!-- SETTINGS DETAIL PANELS CONTAINER -->
@@ -792,155 +769,152 @@
             </div>
           </div>
           <div class="accordion-content">
-            <div class="settings-card-body om-opmode-root">
-              <!-- Router Role Surface (Folded by default, expands to radio options + Switch Mode footer) -->
-              <section class="om-surface" id="opModeRoleSection">
-                <button type="button" class="om-row-item clickable" id="opModeRoleToggleRow" onclick="toggleOpModeRoleSelector()" aria-expanded="false" aria-controls="opModeRoleGroupWrap">
-                  <div class="om-row-main">
-                    <div class="om-row-title">Router Role</div>
-                    <div class="om-row-sub" id="disp_opmode_role_summary">Main Router</div>
+            <div class="settings-card-body">
+              <div class="mn-surface-group">
+                <div class="setting-row-item setting-clickable-row" id="opModeRoleToggleRow" onclick="toggleOpModeRoleSelector()" aria-expanded="false">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Router Role</span>
+                    <span class="setting-label-sub" id="disp_opmode_role_summary">Main Router &middot; Tap to change</span>
                   </div>
-                  <span class="om-chevron" aria-hidden="true">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                  </span>
-                </button>
-                <div class="om-role-panel" id="opModeRoleGroupWrap" role="radiogroup" aria-label="Select router role">
-                  <div id="opModeRoleList"></div>
-                  <div class="om-role-action-footer" id="opModeRoleActionFooter">
-                    <span class="om-role-warning-note">Network restarts on mode switch.</span>
-                    <button type="button" class="om-btn om-btn-primary" id="btnConfirmOpModeRole" onclick="confirmPendingRouterRole()">Switch Mode</button>
+                  <div class="setting-arrow-col">
+                    <svg class="opmode-fold-chevron" id="opModeRoleChevron" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                   </div>
                 </div>
-              </section>
-
-              <!-- Unified Wi-Fi Uplink Section (Visible in Repeater / WISP) -->
-              <div id="opModeWifiUplinkPanel" style="display:none;">
-                <div class="om-section-label">Active Wi-Fi Uplink</div>
-                <section class="om-surface" id="repeaterActiveCard">
-                  <div class="om-uplink-body">
-                    <div class="om-uplink-head">
-                      <div class="om-row-title" style="min-width:0; flex:1;">
-                        <span class="om-status-dot down" id="repeaterActiveDot"></span>
-                        <span class="om-uplink-ssid" id="repeaterConnectedSsid">No Uplink Selected</span>
+                <div class="opmode-role-wrap" id="opModeRoleGroupWrap">
+                  <div class="opmode-radio-group" role="radiogroup" aria-label="Router Role">
+                    <button type="button" class="opmode-radio-row active" id="opModeBtnRouter" role="radio" aria-checked="true" onclick="stageRouterRole('router')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">Main Router <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">WAN, LAN, DHCP Server, NAT, Firewall, DNS, QoS</span>
                       </div>
-                      <span class="om-pill neutral om-mono" id="uplinkSignalPill">Offline</span>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+
+                    <button type="button" class="opmode-radio-row" id="opModeBtnMeshNode" role="radio" aria-checked="false" onclick="stageRouterRole('mesh_node')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">Mesh Node <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">Pairing, SSID Sync, Roaming, Backhaul, Node Status</span>
+                      </div>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+
+                    <button type="button" class="opmode-radio-row" id="opModeBtnAp" role="radio" aria-checked="false" onclick="stageRouterRole('ap')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">Access Point <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">LAN, Static/DHCP Client, Wi-Fi, Ethernet Backhaul</span>
+                      </div>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+
+                    <button type="button" class="opmode-radio-row" id="opModeBtnRepeater" role="radio" aria-checked="false" onclick="stageRouterRole('repeater')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">Wi-Fi Repeater <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">Wi-Fi Uplink, Relay Pseudo-Bridge, Repeated AP</span>
+                      </div>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+
+                    <button type="button" class="opmode-radio-row" id="opModeBtnBridge" role="radio" aria-checked="false" onclick="stageRouterRole('bridge')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">Bridge <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">Transparent L2 Bridge, WAN/LAN, VLAN</span>
+                      </div>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+
+                    <button type="button" class="opmode-radio-row" id="opModeBtnWisp" role="radio" aria-checked="false" onclick="stageRouterRole('wisp')">
+                      <div class="opmode-radio-copy">
+                        <span class="setting-label-bold">WISP <span class="mn-pill mn-pill-good opmode-active-badge" style="display:none;">Active</span></span>
+                        <span class="setting-label-sub">Wi-Fi WAN, NAT, Local DHCP Server, Local LAN/Wi-Fi</span>
+                      </div>
+                      <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                    </button>
+                  </div>
+                  <div class="opmode-role-footer" id="opModeRoleFooter">
+                    <span class="setting-label-sub">Network restarts on mode switch.</span>
+                    <button type="button" class="mn-btn mn-btn-primary" id="btnConfirmRouterRole" onclick="confirmStagedRouterRole()">Switch Mode</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- UNIFIED WI-FI UPLINK CARD + ON-DEMAND SCANNER (SHOWN IN REPEATER / WISP MODES) -->
+              <div id="opModeWifiUplinkPanel" style="display:none;">
+                <div class="setting-section-header">Active Wi-Fi Uplink</div>
+                <div class="mn-surface-group">
+                  <div id="repeaterActiveCard" class="mn-uplink-card">
+                    <div class="mn-uplink-head" id="repeaterActiveBox">
+                      <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                        <span class="opmode-status-dot" id="repeaterActiveDot"></span>
+                        <span class="setting-label-bold" id="repeaterConnectedSsid" style="font-size:15.5px !important; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No Uplink Selected</span>
+                      </div>
+                      <span class="mn-pill mn-pill-mono mn-pill-neutral" id="repeaterSignalPill">Offline</span>
                     </div>
 
-                    <div class="om-telemetry-line" id="repeaterConnectedInfo">
-                      Tap Switch Network to connect to an upstream access point.
-                    </div>
+                    <div class="mn-telemetry-line" id="repeaterConnectedInfo">Tap Switch Network to connect to an upstream access point.</div>
 
-                    <div id="repeaterConnectProgressWrap" class="om-uplink-progress" style="display:none;">
-                      <div class="om-uplink-progress-meta">
-                        <span id="repeaterConnectStageText">Connecting to upstream router...</span>
-                        <span id="repeaterConnectStagePct" class="om-mono">25%</span>
+                    <div id="repeaterConnectProgressWrap" style="display:none; margin-top:10px;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; margin-bottom:4px;">
+                        <span id="repeaterConnectStageText" style="color:var(--text-muted); font-weight:600;">Connecting to upstream router...</span>
+                        <span id="repeaterConnectStagePct" style="color:var(--mn-accent); font-family:var(--font-mono); font-weight:700;">25%</span>
                       </div>
                       <div class="repeater-progress-track"><div class="repeater-progress-bar" id="repeaterConnectProgressBar" style="width:25%;"></div></div>
                     </div>
-                    <div id="repeaterAuthErrorBanner" class="repeater-auth-error-banner" style="display:none;"></div>
 
-                    <div class="om-action-strip" id="repeaterActionStrip">
-                      <button type="button" class="om-btn" id="btnOpModeEditPass" onclick="openOpModePasswordSheet()" disabled>
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <div id="repeaterAuthErrorBanner" class="repeater-auth-error-banner" style="display:none; margin-top:8px;"></div>
+
+                    <div class="mn-action-strip">
+                      <button type="button" class="mn-btn" id="btnRepeaterPass" onclick="openSettingModal('repeater_password')">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                         Password
                       </button>
-                      <button type="button" class="om-btn" id="btnOpModeSwitchNet" onclick="openOpModeScannerSheet()">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+                      <button type="button" class="mn-btn" id="btnRepeaterSwitchNet" onclick="toggleRepeaterScannerPanel(true)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
                         Switch Network
                       </button>
-                      <button type="button" class="om-btn" id="btnRepeaterRetryAuth" onclick="retryLastRepeaterConnect()" style="display:none;">Retry Password</button>
-                      <button type="button" class="om-btn om-btn-danger" id="btnOpModeDisconnect" onclick="openOpModeDisconnectSheet()" disabled>Disconnect</button>
+                      <button type="button" class="mn-btn" id="btnRepeaterRetryAuth" onclick="retryLastRepeaterConnect()" style="display:none;">
+                        Retry Password
+                      </button>
+                      <button type="button" class="mn-btn mn-btn-danger" id="btnRepeaterDisconnect" onclick="disconnectRepeaterWifi()">
+                        Disconnect
+                      </button>
                     </div>
                   </div>
-                </section>
+                </div>
 
-                <div class="om-section-label">Local Broadcast</div>
-                <section class="om-surface">
-                  <button type="button" class="om-row-item clickable" id="btnOpModeLocalWifi" onclick="openSettingPage('acc-wifi')">
-                    <div class="om-row-main">
-                      <div class="om-row-title">Repeated Wi-Fi AP</div>
-                      <div class="om-row-sub" id="localApSub">2.4 GHz &amp; 5 GHz &middot; Manage local SSID &amp; security</div>
+                <!-- ON-DEMAND NEARBY NETWORKS SCANNER -->
+                <div id="repeaterScanControls" style="display:none;">
+                  <div class="setting-section-header">Nearby Wi-Fi Networks</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Available Access Points</span>
+                        <span class="setting-label-sub" id="repeaterScanSub">Scan and pick an upstream 2.4 GHz or 5 GHz Wi-Fi network</span>
+                      </div>
+                      <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                        <button type="button" class="mn-btn" id="btnScanRepeater" onclick="scanRepeaterWifi()" title="Search nearby Wi-Fi networks" aria-label="Search Wi-Fi networks">Rescan</button>
+                        <button type="button" class="mn-btn mn-btn-ghost" onclick="toggleRepeaterScannerPanel(false)" aria-label="Close scanner">Close</button>
+                      </div>
                     </div>
-                    <span class="om-chevron" aria-hidden="true">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                    </span>
-                  </button>
-                </section>
+                    <div id="repeaterScanResultsList" style="display:flex; flex-direction:column;">
+                      <div style="font-size:12px; color:var(--text-dim); padding:14px 16px;">Tap Rescan to list nearby 2.4 GHz and 5 GHz access points.</div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openRepeaterHiddenNetworkModal()">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Connect to Hidden Network</span>
+                        <span class="setting-label-sub">Manually enter a non-broadcast SSID and password</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <!-- Dynamic Per-Role Settings Panel (Mesh Node / AP / Bridge & VLAN / WISP details) -->
+              <!-- DYNAMIC PER-ROLE SETTINGS PANEL + ATOMIC LAN IP PANEL -->
               <div id="opModeRolePanel" style="display:flex; flex-direction:column;"></div>
 
-              <!-- LAN & Management IP Section (Visible in Repeater / AP / Bridge / Mesh Node) -->
-              <div id="opModeLanSection" style="display:none;">
-                <div class="om-section-label" id="lanSectionLabel">LAN &amp; Management IP</div>
-                <section class="om-surface">
-                  <div class="om-row-item static om-lan-head-row">
-                    <div class="om-row-main">
-                      <div class="om-row-title">IP Assignment</div>
-                      <div class="om-row-sub" id="lanModeDesc">IP obtained automatically from upstream router</div>
-                    </div>
-                    <div class="om-segmented" role="tablist" aria-label="LAN IP Assignment Mode">
-                      <button type="button" class="om-seg-btn active" id="segLanDhcp" role="tab" aria-selected="true" onclick="setOpModeLanDraftMode('dhcp')">DHCP</button>
-                      <button type="button" class="om-seg-btn" id="segLanStatic" role="tab" aria-selected="false" onclick="setOpModeLanDraftMode('static')">Static</button>
-                    </div>
-                  </div>
 
-                  <div class="om-form-fields hidden" id="opModeStaticForm">
-                    <div class="om-field">
-                      <div class="om-field-header">
-                        <label class="om-field-label" for="inpLanIp">Static IP Address</label>
-                      </div>
-                      <input class="om-input" id="inpLanIp" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="e.g. 10.0.0.228" oninput="onOpModeLanInputChange('ip', this.value)">
-                      <div class="om-field-error" id="errLanIp">Enter a valid IPv4 address (e.g. 10.0.0.228).</div>
-                    </div>
-
-                    <div class="om-field">
-                      <div class="om-field-header">
-                        <label class="om-field-label" for="inpLanMask">Subnet Mask</label>
-                      </div>
-                      <input class="om-input" id="inpLanMask" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="255.255.255.0" oninput="onOpModeLanInputChange('mask', this.value)">
-                      <div class="om-field-error" id="errLanMask">Enter a valid contiguous subnet mask (e.g. 255.255.255.0).</div>
-                    </div>
-
-                    <div class="om-field">
-                      <div class="om-field-header">
-                        <label class="om-field-label" for="inpLanGw">Gateway IP</label>
-                      </div>
-                      <input class="om-input" id="inpLanGw" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="e.g. 10.0.0.1" oninput="onOpModeLanInputChange('gw', this.value)">
-                      <div class="om-field-error" id="errLanGw">Enter a valid gateway IPv4 address.</div>
-                    </div>
-
-                    <div class="om-field">
-                      <div class="om-field-header">
-                        <label class="om-field-label" for="inpLanDns">DNS Servers</label>
-                        <span class="om-field-hint" id="lanDnsAutoHint">Blank uses Gateway</span>
-                      </div>
-                      <input class="om-input" id="inpLanDns" type="text" autocomplete="off" spellcheck="false" placeholder="Auto (Gateway)" oninput="onOpModeLanInputChange('dns', this.value)">
-                      <div class="om-field-error" id="errLanDns">Use comma-separated IPv4 addresses or leave blank for auto.</div>
-                    </div>
-                  </div>
-
-                  <div class="om-dhcp-summary" id="opModeDhcpSummary">
-                    <div>
-                      <div class="om-kv-label">Leased IP</div>
-                      <div class="om-kv-val" id="leaseLanIp">--</div>
-                    </div>
-                    <div>
-                      <div class="om-kv-label">Subnet Mask</div>
-                      <div class="om-kv-val" id="leaseLanMask">--</div>
-                    </div>
-                    <div>
-                      <div class="om-kv-label">Gateway</div>
-                      <div class="om-kv-val" id="leaseLanGw">--</div>
-                    </div>
-                    <div>
-                      <div class="om-kv-label">Resolved DNS</div>
-                      <div class="om-kv-val" id="leaseLanDns">--</div>
-                    </div>
-                  </div>
-                </section>
-              </div>
             </div>
           </div>
         </div>
@@ -974,7 +948,7 @@
                     <button type="button" class="dns-preset-pill" id="apFilterBtnOffline" onclick="setApListFilter('offline')">Offline</button>
                   </div>
                 </div>
-                <div id="pairedApRoutersList" style="display:flex; flex-direction:column;">
+                <div id="pairedApRoutersList" class="mn-surface-group">
                   <div style="padding:14px; text-align:center; color:var(--text-dim); font-size:12px;">Loading Mesh Nodes...</div>
                 </div>
               </div>
@@ -1036,7 +1010,7 @@
 
                 <div class="setting-section-divider"></div>
                 <div class="setting-section-header">Connected Wi-Fi Clients</div>
-                <div id="remApClientsList" style="display:flex; flex-direction:column;">
+                <div id="remApClientsList" class="mn-surface-group">
                   <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">No Wi-Fi clients connected</span></div></div>
                 </div>
 
@@ -1395,7 +1369,7 @@
                 </div>
 
                 <!-- USE WAN PORT AS LAN TOGGLE -->
-                <div class="setting-row-item" id="rowNetWanAsLan" style="border-left: 3px solid #0ea5e9; padding-left: 14px; background: rgba(14, 165, 233, 0.03); margin-bottom: 8px; border-radius: 6px;">
+                <div class="setting-row-item" id="rowNetWanAsLan">
                   <div class="setting-label-col">
                     <div style="display:flex; align-items:center; gap:8px;">
                       <span class="setting-label-bold">Use WAN Port as LAN</span>
@@ -1430,7 +1404,7 @@
                 <div class="setting-section-header">DHCP &amp; Lease Retention</div>
 
                 <!-- CLIENT LEASE HISTORY RETENTION (CONFIGURABLE POPUP ROW) -->
-                <div class="setting-row-item setting-clickable-row" id="rowNetClientHistory" onclick="openSettingModal('client_history_days')">
+                <div class="setting-row-item setting-clickable-row" id="rowNetClientHistory" style="display:none;" onclick="openSettingModal('client_history_days')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Client History Retention</span>
                     <span class="setting-label-sub" id="disp_client_history_days">15 Days Retention &bull; Click to change duration</span>
@@ -1827,7 +1801,7 @@
               </div>
 
               <!-- Static Leases Container -->
-              <div id="staticLeasesListContainer" style="display:flex; flex-direction:column; gap:8px;">
+              <div id="staticLeasesListContainer" class="mn-surface-group">
                 <div style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono); padding:16px; background:var(--card-inner); border:1px solid var(--border-sub); border-radius:8px; text-align:center;">
                   No static DHCP leases registered. Click Add Reservation to create one.
                 </div>
@@ -1854,7 +1828,7 @@
           <div class="accordion-content">
             <div class="settings-card-body">
               <div class="setting-section-header">Connected USB Modems</div>
-              <div id="usbWanDeviceListContainer" style="display:flex; flex-direction:column; gap:0;">
+              <div id="usbWanDeviceListContainer" class="mn-surface-group">
                 <!-- Populated dynamically via renderUsbWanDevices as standard setting-row-items -->
               </div>
 
@@ -1988,7 +1962,7 @@
                   <span class="setting-label-sub" id="pppoeClientIpText">Disconnected &bull; Gateway: -- &bull; DNS: --</span>
                 </div>
                 <div class="setting-control-col">
-                  <span id="pppoeClientUptime" style="font-size:11px; font-weight:700; font-family:var(--font-mono); color:var(--text-dim);">Offline</span>
+                  <span id="pppoeClientUptime" class="mn-pill mn-pill-neutral mn-pill-mono">Offline</span>
                 </div>
               </div>
 
@@ -2091,7 +2065,7 @@
             </div>
           </div>
           <div class="settings-card-body">
-            <div id="pppoeSubscribersList" class="pppoe-subscribers-list">
+            <div id="pppoeSubscribersList" class="pppoe-subscribers-list mn-surface-group">
               <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">Loading subscribers…</span></div></div>
             </div>
           </div>
@@ -2423,17 +2397,19 @@
             </div>
           </div>
           <div class="accordion-content"><div class="settings-card-body">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 14px 8px;">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">Connected Wi-Fi Clients</span>
-                <span class="setting-label-sub" id="wifiClientsSubtitle">Shows connected devices across router and mesh nodes</span>
-              </div>
-              <div class="setting-control-col">
-                <button type="button" class="round-action-btn" onclick="fetchWifiClients()" title="Refresh Wi-Fi Clients" aria-label="Refresh Wi-Fi Clients"><svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg></button>
+            <div class="mn-surface-group" style="margin-bottom:10px;">
+              <div class="setting-row-item" style="justify-content:space-between; gap:10px;">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Connected Wi-Fi Clients</span>
+                  <span class="setting-label-sub" id="wifiClientsSubtitle">Shows connected devices across router and mesh nodes</span>
+                </div>
+                <div class="setting-control-col">
+                  <button type="button" class="round-action-btn" onclick="fetchWifiClients()" title="Refresh Wi-Fi Clients" aria-label="Refresh Wi-Fi Clients"><svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg></button>
+                </div>
               </div>
             </div>
             <div id="wifiApFilterBar" class="wifi-ap-filter-bar" style="display:none;"></div>
-            <div id="wifiClientsContainer" style="display:flex; flex-direction:column; gap:6px;"><div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">Loading Wi-Fi stations...</div></div>
+            <div id="wifiClientsContainer" class="mn-surface-group"><div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">Loading Wi-Fi stations...</div></div>
           </div></div>
         </div>
 
@@ -2447,17 +2423,15 @@
               <span class="acc-main-title">Notifications</span>
             </div>
             <div class="acc-right-action" style="display:flex; align-items:center; gap:8px;">
-              <button type="button" class="round-action-btn" onclick="event.stopPropagation(); openNotificationSettingsModal();" title="Notification Settings" aria-label="Notification Settings">
-                <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-              </button>
+
               <span class="card-badge amber" id="notifActiveBadge">0 ALERTS</span>
               <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
             </div>
           </div>
           <div class="accordion-content">
-            <div class="settings-card-body" style="padding: 10px 14px;">
+            <div class="settings-card-body">
               <!-- NOTIFICATIONS LIST (PURE NOTIFICATIONS ONLY) -->
-              <div id="notificationsListPageContainer" style="display:flex; flex-direction:column; gap:0; border:1px solid var(--border-sub); border-radius:10px; overflow:hidden;">
+              <div id="notificationsListPageContainer" class="mn-surface-group">
                 <!-- Rendered dynamically via loadNotificationsPage -->
               </div>
             </div>
@@ -2836,15 +2810,15 @@
               </div>
 
               <!-- Inline validation notification bar (Shown ONLY on warning/invalid, NEVER valid green box) -->
-              <div id="topoValidationNotice" class="topo-validation-box invalid" style="display:none; margin:10px 14px;"></div>
+              <div id="topoValidationNotice" class="topo-validation-box invalid" style="display:none; margin:6px 14px;"></div>
 
               <!-- TOPOLOGY DISPLAY & ANIMATION PREFERENCES (CLEAN, NATIVE SECTION) -->
-              <div id="topoPreferencesSection" style="display:flex; flex-direction:column; gap:8px; margin:10px 0;">
+              <div id="topoPreferencesSection" style="display:flex; flex-direction:column; gap:6px; margin:4px 0 0 0;">
                 <!-- Dynamically populated via renderTopologyPreferencesUI -->
               </div>
 
               <!-- RECURSIVE TOPOLOGY TREE CONTAINER -->
-              <div id="topoLayerPortsContainer" style="display:flex; flex-direction:column; gap:14px;">
+              <div id="topoLayerPortsContainer" style="display:flex; flex-direction:column; gap:10px;">
                 <!-- Dynamically populated via renderTopologyLayersUI -->
               </div>
             </div>
@@ -2879,13 +2853,13 @@
                 </div>
 
                 <!-- Simple Clean Clients Cards Container -->
-                <div id="fullClientsCards" style="display:flex; flex-direction:column; gap:6px;">
+                <div id="fullClientsCards" class="mn-surface-group">
                   <!-- Populated dynamically via renderClientsCards -->
                 </div>
               </div>
 
               <!-- 2. DEDICATED DEVICE DETAIL PAGE VIEW -->
-              <div id="dhcpClientDetailView" style="display:none; flex-direction:column; gap:6px;">
+              <div id="dhcpClientDetailView" style="display:none; flex-direction:column;">
                 <!-- Populated dynamically via renderDhcpClientDetail -->
               </div>
             </div>
@@ -2908,7 +2882,7 @@
           </div>
           <div class="accordion-content">
             <div class="settings-card-body">
-              <div style="display:flex; flex-direction:column; gap:8px;">
+              <div style="display:flex; flex-direction:column;">
                 <!-- 1. Master Low Ping Toggle -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
@@ -2986,7 +2960,7 @@
                     <span class="setting-label-sub">Hardware packet interrupt steering across all 4 CPU cores</span>
                   </div>
                   <div class="toggle-wrap-cell">
-                    <span style="font-size:11px; font-weight:800; font-family:var(--font-mono); color:#10b981; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); padding:3px 8px; border-radius:6px;">4 CORES</span>
+                    <span class="mn-pill mn-pill-good mn-pill-mono">4 CORES</span>
                   </div>
                 </div>
               </div>
@@ -3071,21 +3045,21 @@
                 <span>Hardware Thermal Sensors</span>
                 <span id="sysThermalCount" style="font-size:11px; color:var(--text-dim); font-family:var(--font-mono); font-weight:normal;">13 Zones</span>
               </div>
-              <div id="sysThermalsContainer" style="display:flex; flex-direction:column; gap:4px;">
+              <div id="sysThermalsContainer" class="mn-surface-group">
                 <!-- Populated dynamically via renderDeviceInfoThermals -->
               </div>
 
               <!-- SECTION 4: STORAGE & FLASH PARTITIONS -->
               <div class="setting-section-divider"></div>
               <div class="setting-section-header">Storage Partitions &amp; Flash</div>
-              <div id="sysStorageContainer" style="display:flex; flex-direction:column; gap:4px;">
+              <div id="sysStorageContainer" class="mn-surface-group">
                 <!-- Populated dynamically via renderDeviceInfoStorage -->
               </div>
 
               <!-- SECTION 5: NETWORK INTERFACES & PHYSICAL PORTS -->
               <div class="setting-section-divider"></div>
               <div class="setting-section-header">Network Interfaces &amp; Physical Ports</div>
-              <div id="sysPortsContainer" style="display:flex; flex-direction:column; gap:4px;">
+              <div id="sysPortsContainer" class="mn-surface-group">
                 <!-- Populated dynamically via renderDeviceInfoPorts -->
               </div>
 
@@ -3133,7 +3107,7 @@
           </div>
           <div class="accordion-content">
             <div class="settings-card-body">
-              <div style="display:flex; flex-direction:column; gap:4px;">
+              <div style="display:flex; flex-direction:column;">
                 <!-- 1. Lead Developer Profile -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
@@ -3141,7 +3115,7 @@
                     <span class="setting-label-sub">Mahendra Mali (Max) &bull; Primary Firmware Author</span>
                   </div>
                   <div class="setting-control-col">
-                    <div style="width:36px; height:36px; border-radius:50%; background:linear-gradient(135deg, #8b5cf6, #3b82f6); display:flex; align-items:center; justify-content:center; color:#ffffff; font-weight:800; font-size:15px;">M</div>
+                    <div class="mn-dev-avatar" style="width:36px; height:36px; border-radius:50%; background:var(--mn-accent-soft); color:var(--mn-accent); border:1px solid var(--mn-accent); display:flex; align-items:center; justify-content:center; font-weight:800; font-size:15px;">M</div>
                   </div>
                 </div>
 
@@ -3179,7 +3153,7 @@
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Official Website</span>
-                    <a href="https://ohhmax.github.io/maxnet" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">https://ohhmax.github.io/maxnet</a>
+                    <a href="https://ohhmax.github.io/maxnet" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">https://ohhmax.github.io/maxnet</a>
                   </div>
                   <div class="setting-control-col">
                     <a href="https://ohhmax.github.io/maxnet" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Website" aria-label="Open Website" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
@@ -3192,7 +3166,7 @@
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Telegram Channel</span>
-                    <a href="https://t.me/the_max_lab" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">t.me/the_max_lab</a>
+                    <a href="https://t.me/the_max_lab" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">t.me/the_max_lab</a>
                   </div>
                   <div class="setting-control-col">
                     <a href="https://t.me/the_max_lab" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Telegram Channel" aria-label="Open Telegram Channel" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
@@ -3228,28 +3202,29 @@
               </div>
 
               <!-- NOT INSTALLED OR OFFLINE NOTICE (HIDDEN BY DEFAULT) -->
-              <div id="tsNotInstalledNotice" class="setting-row-item" style="display:none; background:rgba(239,68,68,0.06); border:1px solid rgba(239,68,68,0.2); border-radius:10px;">
+              <div id="tsNotInstalledNotice" class="setting-row-item" style="display:none; background:rgba(239,68,68,0.06); border:1px solid rgba(239,68,68,0.2); border-radius:12px;">
                 <div class="setting-label-col">
                   <span class="setting-label-bold" style="color:#ef4444;">Tailscale Not Installed</span>
                   <span class="setting-label-sub">Kernel daemon &lsquo;tailscaled&rsquo; was not found. Install from Package Manager.</span>
                 </div>
                 <div class="setting-control-col">
-                  <button type="button" class="round-action-btn" onclick="openSettingPage('acc-packages')" title="Open Packages">
-                    <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                  <button type="button" class="mn-btn mn-btn-primary" onclick="openSettingPage('acc-packages')" style="white-space:nowrap; font-size:11.5px; padding:6px 13px; border-radius:999px;">
+                    Open Packages
                   </button>
                 </div>
               </div>
 
+              <div id="tsControlsSection" style="display:flex; flex-direction:column;">
               <!-- MASTER SERVICE SWITCH (ALWAYS VISIBLE) -->
               <div class="setting-section-header">Mesh Service</div>
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Tailscale Service</span>
-                  <span class="setting-label-sub">Encrypted WireGuard zero-trust mesh network overlay</span>
+                  <span class="setting-label-sub" id="tsServiceSub">Encrypted WireGuard zero-trust mesh network overlay</span>
                 </div>
                 <div class="toggle-wrap-cell">
                   <label class="toggle-switch">
-                    <input type="checkbox" id="tsMasterToggle" checked onchange="toggleTailscaleService(this.checked)">
+                    <input type="checkbox" id="tsMasterToggle" onchange="toggleTailscaleService(this.checked)">
                     <span class="toggle-slider"></span>
                   </label>
                 </div>
@@ -3347,7 +3322,7 @@
                     <svg viewBox="0 0 24 24" style="width:14px; height:14px;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                   </button>
                 </div>
-                <div id="tsDevicesContainer" style="display:flex; flex-direction:column; gap:4px;">
+                <div id="tsDevicesContainer" class="mn-surface-group">
                   <!-- Populated dynamically via renderTailscaleDevices as .setting-row-item -->
                 </div>
 
@@ -3424,6 +3399,11 @@
                     <span class="setting-label-sub" id="disp_ts_ip" style="font-family:var(--font-mono); color:var(--text-main); font-weight:700;">--</span>
                     <input type="hidden" id="tsIpAddress" value="">
                   </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn" title="Copy Tailscale IP" aria-label="Copy Tailscale IP" onclick="const v=(document.getElementById('disp_ts_ip')?.textContent||'').trim(); if(v&&v!=='--'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
                 </div>
 
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_authkey')">
@@ -3464,6 +3444,7 @@
                   </div>
                 </div>
               </div>
+              </div>
             </div></div>
         </div>
 
@@ -3488,17 +3469,17 @@
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px;">
                   <span style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; letter-spacing:0.5px;">Attached Handsets</span>
                   <div style="display:flex; gap:6px;">
-                    <button type="button" class="mh-btn btn-ghost" onclick="exportAdbKeys()" style="font-size:10.5px; padding:4px 9px;" title="Export Router ADB Keys">EXPORT KEYS</button>
-                    <button type="button" class="mh-btn" onclick="openImportAdbKeysModal()" style="font-size:10.5px; padding:4px 9px; background:rgba(56,189,248,0.15); color:#38bdf8; border:1px solid rgba(56,189,248,0.3); font-weight:700;" title="Import Trusted Keys">IMPORT KEYS</button>
+                    <button type="button" class="mn-btn" onclick="exportAdbKeys()" style="height:30px; padding:0 12px; font-size:11.5px;" title="Export Router ADB Keys">Export Keys</button>
+                    <button type="button" class="mn-btn mn-btn-primary" onclick="openImportAdbKeysModal()" style="height:30px; padding:0 12px; font-size:11.5px;" title="Import Trusted Keys">Import Keys</button>
                   </div>
                 </div>
-                <div id="adbDevicesCardsContainer" style="display:flex; flex-direction:column; gap:6px;">
+                <div id="adbDevicesCardsContainer" class="mn-surface-group">
                   <!-- Populated dynamically via renderAdbDevicesCards -->
                 </div>
               </div>
 
               <!-- 2. ADB SELECTED DEVICE CONTROLS VIEW (NO SECOND BACK BUTTON, GROUPWISE CONTROLS) -->
-              <div id="adbDetailView" style="display:none; flex-direction:column; gap:6px;">
+              <div id="adbDetailView" style="display:none; flex-direction:column;">
                 <!-- UNAUTHORIZED DEVICE ALERT BANNER -->
                 <div id="adbUnauthorizedBanner" style="display:none; padding:12px 14px; border-radius:10px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); margin-bottom:10px;">
                   <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
@@ -3577,7 +3558,7 @@
                 </div>
 
                 <!-- AUTHORIZED ADB CONTROLS WRAPPER (HIDDEN WHEN UNAUTHORIZED) -->
-                <div id="adbAuthorizedControls" style="display:flex; flex-direction:column; gap:6px;">
+                <div id="adbAuthorizedControls" style="display:flex; flex-direction:column;">
                   <!-- 4. CELLULAR MODEM & 5G -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
@@ -3803,7 +3784,7 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Network Share Access</span>
-                  <span class="setting-label-sub" id="smbShareAddressText">smb://10.0.0.1/Pendrive</span>
+                  <span class="setting-label-sub" id="smbShareAddressText">smb://router/Pendrive</span>
                 </div>
                 <div class="setting-control-col">
                   <button type="button" class="round-action-btn" onclick="copySmbPath()" title="Copy Share Path">
@@ -3885,7 +3866,7 @@
                   <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Local WebDAV storage server &amp; browser file manager</span>
                 </div>
                 <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
-                  <a href="http://10.0.0.1:5000/" id="dufsOpenBtn" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open in Web Browser">
+                  <a href="#dufs" id="dufsOpenBtn" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open in Web Browser">
                     <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                   </a>
                   <div class="toggle-wrap-cell">
@@ -3901,7 +3882,7 @@
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_url')">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">WebDAV Network Share URL</span>
-                  <span class="setting-label-sub" id="dufsWebdavUrlText">http://10.0.0.1:5000/ &bull; Tap to copy or view connection instructions</span>
+                  <span class="setting-label-sub" id="dufsWebdavUrlText">Loading WebDAV URL...</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -4115,29 +4096,28 @@
           <div class="accordion-content">
             <div class="settings-card-body">
 
-              <!-- TOP ROW: START BUTTON ON RIGHT -->
-              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-                <div style="display:flex; flex-direction:column; gap:2px;">
-                  <span style="font-size:12px; font-weight:800; color:var(--text-main);">Diagnostic Suite</span>
-                  <span style="font-size:11px; color:var(--text-dim);">Live packet probe, path tracing, port auditing, whois &amp; DNS inspection</span>
+              <div class="mn-surface-group mn-diag-hero">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px;">
+                  <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+                    <span class="setting-label-bold">Diagnostic Suite</span>
+                    <span class="setting-label-sub">Ping probe, route trace, port audit, whois &amp; DNS</span>
+                  </div>
+                  <button type="button" id="btnDiagStart" class="mn-btn mn-btn-primary" onclick="toggleDiagExecution()" style="padding:0 20px;">
+                    Start
+                  </button>
                 </div>
-                <button type="button" id="btnDiagStart" class="mh-btn" onclick="toggleDiagExecution()" style="padding:8px 22px; font-weight:800; font-size:12px; letter-spacing:0.5px; background:transparent; border:1px solid #0284c7; color:#38bdf8; border-radius:8px; box-shadow:0 0 10px rgba(2,132,199,0.25); cursor:pointer;">
-                  START
-                </button>
-              </div>
 
-              <!-- TARGET INPUT BOX -->
-              <div style="margin-bottom:12px;">
-                <input type="text" class="mh-input" id="diagTargetInput" value="1.1.1.1" placeholder="Domain Name / IP Address" style="width:100%; padding:9px 14px; font-size:13px; font-family:var(--font-mono);">
-              </div>
+                <div style="margin-bottom:12px;">
+                  <input type="text" class="mh-input" id="diagTargetInput" value="1.1.1.1" placeholder="Domain Name / IP Address">
+                </div>
 
-              <!-- 5-SEGMENT TOGGLE BAR [ Ping | Route | Ports | Whois | DNS ] -->
-              <div class="diag-tool-nav" style="display:flex; gap:4px; background:var(--card-inner); padding:4px; border-radius:10px; border:1px solid var(--border-main); margin-bottom:14px;">
-                <button type="button" class="diag-nav-tab active" data-tool="ping" onclick="switchDiagTool('ping')" style="flex:1; padding:7px 0; border:none; border-radius:7px; font-size:11.5px; font-weight:700; cursor:pointer; background:#38bdf8; color:#0f172a; transition:all 0.15s ease;">Ping</button>
-                <button type="button" class="diag-nav-tab" data-tool="route" onclick="switchDiagTool('route')" style="flex:1; padding:7px 0; border:none; border-radius:7px; font-size:11.5px; font-weight:700; cursor:pointer; background:transparent; color:var(--text-dim); transition:all 0.15s ease;">Route</button>
-                <button type="button" class="diag-nav-tab" data-tool="ports" onclick="switchDiagTool('ports')" style="flex:1; padding:7px 0; border:none; border-radius:7px; font-size:11.5px; font-weight:700; cursor:pointer; background:transparent; color:var(--text-dim); transition:all 0.15s ease;">Ports</button>
-                <button type="button" class="diag-nav-tab" data-tool="whois" onclick="switchDiagTool('whois')" style="flex:1; padding:7px 0; border:none; border-radius:7px; font-size:11.5px; font-weight:700; cursor:pointer; background:transparent; color:var(--text-dim); transition:all 0.15s ease;">Whois</button>
-                <button type="button" class="diag-nav-tab" data-tool="dns" onclick="switchDiagTool('dns')" style="flex:1; padding:7px 0; border:none; border-radius:7px; font-size:11.5px; font-weight:700; cursor:pointer; background:transparent; color:var(--text-dim); transition:all 0.15s ease;">DNS</button>
+                <div class="diag-tool-nav mn-diag-tabs" style="margin-bottom:0;">
+                  <button type="button" class="diag-nav-tab active" data-tool="ping" onclick="switchDiagTool('ping')">Ping</button>
+                  <button type="button" class="diag-nav-tab" data-tool="route" onclick="switchDiagTool('route')">Route</button>
+                  <button type="button" class="diag-nav-tab" data-tool="ports" onclick="switchDiagTool('ports')">Ports</button>
+                  <button type="button" class="diag-nav-tab" data-tool="whois" onclick="switchDiagTool('whois')">Whois</button>
+                  <button type="button" class="diag-nav-tab" data-tool="dns" onclick="switchDiagTool('dns')">DNS</button>
+                </div>
               </div>
 
               <!-- TOOL CONFIGURATION SUB-PANELS -->
@@ -4241,9 +4221,9 @@
                     <span class="setting-label-sub">Select between standard common service ports or complete 1-65535 sweep</span>
                   </div>
                   <div class="setting-control-col">
-                    <div style="display:flex; background:var(--card-inner); border:1px solid var(--border-main); padding:3px; border-radius:7px; gap:2px;">
-                      <button type="button" id="btnPortModeCommon" onclick="setPortScanMode('common')" style="padding:4px 12px; font-size:11px; font-weight:700; border:none; border-radius:5px; background:#38bdf8; color:#0f172a; cursor:pointer;">Common</button>
-                      <button type="button" id="btnPortModeAll" onclick="setPortScanMode('all')" style="padding:4px 12px; font-size:11px; font-weight:700; border:none; border-radius:5px; background:transparent; color:var(--text-dim); cursor:pointer;">All</button>
+                    <div class="mn-segmented" style="min-width:136px;">
+                      <button type="button" class="mn-seg-btn active" id="btnPortModeCommon" onclick="setPortScanMode('common')">Common</button>
+                      <button type="button" class="mn-seg-btn" id="btnPortModeAll" onclick="setPortScanMode('all')">All</button>
                     </div>
                   </div>
                 </div>
@@ -4493,7 +4473,7 @@
                   <span class="setting-label-sub" id="disp_led_online_sub">Green LED (Solid On when uplink verified)</span>
                 </div>
                 <div class="setting-control-col">
-                  <span class="card-badge emerald">SOLID GREEN</span>
+                  <span class="mn-pill mn-pill-good"><span class="mn-dot" style="background:#10b981;"></span>Solid Green</span>
                 </div>
               </div>
 
@@ -4503,7 +4483,7 @@
                   <span class="setting-label-sub" id="disp_led_waiting_sub">Blue LED (1Hz Blinking Timer)</span>
                 </div>
                 <div class="setting-control-col">
-                  <span class="card-badge sky">BLUE BLINK</span>
+                  <span class="mn-pill mn-pill-info"><span class="mn-dot" style="background:#38bdf8;"></span>Blue Blink</span>
                 </div>
               </div>
 
@@ -4513,7 +4493,7 @@
                   <span class="setting-label-sub" id="disp_led_boot_sub">Red LED (Solid On during boot or gateway lost)</span>
                 </div>
                 <div class="setting-control-col">
-                  <span class="card-badge ruby">SOLID RED</span>
+                  <span class="mn-pill mn-pill-poor"><span class="mn-dot" style="background:#ef4444;"></span>Solid Red</span>
                 </div>
               </div>
 
@@ -4580,10 +4560,10 @@
             </div>
           </div>
           <div class="accordion-content">
-            <div class="settings-card-body" style="padding:14px 18px; display:flex; flex-direction:column; gap:0;">
+            <div class="settings-card-body">
               
               <!-- 1. AUTO UPDATE TOGGLE (ON TOP, DEFAULT ENABLED) -->
-              <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub); padding:12px 0;">
+              <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Auto Update</span>
                   <span class="setting-label-sub">Automatically check and install verified firmware updates</span>
@@ -4597,7 +4577,7 @@
               </div>
 
               <!-- 2. ONLINE FIRMWARE UPDATE STATUS WITH ROUND BUTTON -->
-              <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub); padding:12px 0;">
+              <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold" id="fwStatusMainLabel">Firmware Update</span>
                   <span class="setting-label-sub" id="fwStatusSubtitle">
@@ -4612,7 +4592,7 @@
               </div>
 
               <!-- NOTIFICATION ROW WHEN ONLINE UPDATE IS READY -->
-              <div id="rowFwUpgradeAction" style="display:none; padding:12px 14px; margin:10px 0 6px 0; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25); border-radius:10px; align-items:center; justify-content:space-between; gap:12px;">
+              <div id="rowFwUpgradeAction" class="mn-banner-info" style="display:none;">
                 <div style="display:flex; flex-direction:column; gap:3px;">
                   <div style="display:flex; align-items:center; gap:6px;">
                     <span class="card-badge" style="background:#0284c7; color:#fff; font-weight:800; font-size:10px; padding:2px 7px;">NEW RELEASE</span>
@@ -4630,7 +4610,7 @@
               <!-- 3. CHOOSE FIRMWARE ROW (CLICK TO SELECT FILE) -->
               <input type="file" id="manualFwFileInput" accept=".bin" style="display:none;" onchange="onManualFirmwareSelected(event)">
 
-              <div class="setting-row-item setting-clickable-row" id="rowChooseFirmware" onclick="document.getElementById('manualFwFileInput').click()" style="padding:12px 0; cursor:pointer;">
+              <div class="setting-row-item setting-clickable-row" id="rowChooseFirmware" onclick="document.getElementById('manualFwFileInput').click()">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Choose Firmware</span>
                   <span class="setting-label-sub" id="dispFwFileSub">Select local .bin firmware file</span>
@@ -4646,7 +4626,7 @@
 
               <!-- 4. UPDATE NOW BUTTON (VISIBLE ONLY AFTER VERIFICATION GREEN TICK) -->
               <div id="manualFwActionBox" style="display:none; padding-top:6px; padding-bottom:6px;">
-                <button type="button" id="btnManualUpdateNow" onclick="openManualFlashModal()" class="mh-btn btn-primary" style="width:100%; justify-content:center; padding:10px 16px; font-size:13px; font-weight:800; background:#10b981; border-color:#10b981;">
+                <button type="button" id="btnManualUpdateNow" onclick="openManualFlashModal()" class="mn-btn mn-btn-primary" style="width:100%; height:42px; margin-top:10px;">
                   <svg viewBox="0 0 24 24" style="width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2.3; margin-right:6px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   UPDATE NOW
                 </button>
@@ -4697,7 +4677,7 @@
                   </div>
                   <div class="setting-control-col">
                     <button class="round-action-btn btn-warning-action" title="Reboot Router" onclick="confirmRebootRouter()">
-                      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
                     </button>
                   </div>
                 </div>
@@ -4709,7 +4689,7 @@
                   </div>
                   <div class="setting-control-col">
                     <button class="round-action-btn" title="Power Cycle USB Hub (VBUS Reset)" onclick="powerCycleUsbHub()">
-                      <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                      <svg viewBox="0 0 24 24"><path d="M12 2v7"/><path d="M8 7v3a4 4 0 0 0 8 0V7"/><path d="M6 7h12"/><path d="M10 17l2 5 2-5"/><circle cx="12" cy="14" r="1"/></svg>
                     </button>
                   </div>
                 </div>
@@ -4779,8 +4759,8 @@
                     <span class="setting-label-sub">Reset system to factory defaults</span>
                   </div>
                   <div class="setting-control-col">
-                    <button class="round-action-btn btn-danger-action" title="Factory Reset Defaults" onclick="showFactoryResetModal()">
-                      <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    <button class="round-action-btn btn-danger-action" title="Factory Reset Defaults" onclick="showFactoryResetModal()" style="background:rgba(239,68,68,0.12); border-color:rgba(239,68,68,0.4); color:#ef4444;">
+                      <svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                     </button>
                   </div>
                 </div>
@@ -4883,7 +4863,7 @@
               </div>
 
               <!-- PLAIN LOG OUTPUT AREA (NO HEAVY BOX, TRANSPARENT) -->
-              <div id="logConsoleOutput" style="height:calc(100vh - 200px); min-height:550px; overflow-y:auto; padding:14px; background:transparent !important; color:#d4d4d8; font-family:var(--font-mono, monospace); font-size:11.5px; line-height:1.55; white-space:pre-wrap; word-break:break-all;">Connecting to log stream...</div>
+              <div id="logConsoleOutput" class="mn-log-console">Connecting to log stream...</div>
             </div>
           </div>
         </div>
@@ -4905,7 +4885,7 @@
           <div class="accordion-content">
             <div class="settings-card-body">
               <!-- SINGLE FLAT SESSIONS LIST (DIRECT SHOW) -->
-              <div id="activeSessionsFlatList" style="display:flex; flex-direction:column; gap:4px;">
+              <div id="activeSessionsFlatList" class="mn-surface-group">
                 <!-- Populated dynamically via fetchActiveSessions with active device on top -->
               </div>
             </div>
@@ -4932,11 +4912,11 @@
               <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
                 <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
                   <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:220px;">
-                    <input type="text" id="pkgSearchInput" class="mh-input" placeholder="Search installed &amp; available packages..." oninput="handlePackageSearchInput(this.value)" style="width:100%; padding:7px 12px; font-size:12px; font-family:var(--font-mono);">
+                    <input type="text" id="pkgSearchInput" class="mh-input mn-pill-input" placeholder="Search installed &amp; available packages..." oninput="handlePackageSearchInput(this.value)">
                   </div>
                   <div style="display:flex; align-items:center; gap:8px;">
-                    <button class="mh-btn btn-secondary" id="btnUpdatePkgs" onclick="updatePackageRepositories()" style="padding:7px 14px; font-size:11px;">
-                      UPDATE REPOSITORIES
+                    <button class="mh-btn btn-secondary" id="btnUpdatePkgs" onclick="updatePackageRepositories()" style="padding:7px 14px; font-size:12px;">
+                      Update Repos
                     </button>
                     <div class="log-tabs-group" style="padding:2px;">
                       <button class="log-tab-btn active" id="pkgTabInstalled" onclick="switchPackageTab('installed')">Installed</button>
@@ -4948,7 +4928,7 @@
               </div>
 
               <!-- Packages List Container -->
-              <div id="pkgListContainer" style="display:flex; flex-direction:column; gap:4px;">
+              <div id="pkgListContainer" class="mn-surface-group">
                 <div style="text-align:center; padding:20px; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);">Loading package database...</div>
               </div>
             </div>
@@ -4974,12 +4954,9 @@
                 <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 <span>Back</span>
               </button>
-              <span class="term-header-title">ROOT SHELL // ttyd</span>
+              <span class="term-header-title">Root Shell</span>
               <div class="term-quick-keys">
                 <button class="term-key-btn" onclick="sendTerminalKey('ESC')">ESC</button>
-                <button class="term-key-btn" onclick="sendTerminalKey('TAB')">TAB</button>
-                <button class="term-key-btn" onclick="sendTerminalKey('CTRL_C')">^C</button>
-                <button class="term-key-btn" onclick="clearTerminalScreen()">CLS</button>
               </div>
             </div>
             <div class="settings-card-body" style="padding:0; background:transparent !important; border:none !important; flex:1 1 auto; min-height:0; display:flex; flex-direction:column;">
@@ -4996,7 +4973,7 @@
               </div>
               <div class="term-cmd-input-row">
                 <input type="text" id="termQuickInput" class="term-cmd-input" placeholder="Type shell command..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-                <button type="submit" class="term-cmd-send-btn">RUN</button>
+                <button type="submit" class="term-cmd-send-btn">Run</button>
               </div>
             </form>
           </div>
@@ -5018,7 +4995,7 @@
           </div>
           <div class="accordion-content">
             <div class="settings-card-body">
-              <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; flex-direction:column;">
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Interface Theme</span>
@@ -5059,19 +5036,6 @@
 
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Ambient Cyber Glow</span>
-                    <span class="setting-label-sub">High-tech neon aura and drop shadow accents</span>
-                  </div>
-                  <div class="toggle-wrap-cell">
-                    <label class="toggle-switch">
-                      <input type="checkbox" id="toggleCyberGlow" checked onchange="toggleCyberGlow(this.checked)">
-                      <span class="toggle-slider"></span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="setting-row-item">
-                  <div class="setting-label-col">
                     <span class="setting-label-bold">Compact Dense Mode</span>
                     <span class="setting-label-sub">Condensed margins and spacing for multi-display monitoring</span>
                   </div>
@@ -5083,7 +5047,7 @@
                   </div>
                 </div>
 
-                <div class="setting-row-item">
+                <div class="setting-row-item" id="rowHapticFeedback">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Haptic UI Feedback</span>
                     <span class="setting-label-sub">Vibrate mobile device on button clicks, switches, and modal actions</span>
@@ -5262,6 +5226,15 @@
         </div> <!-- /settingsDetailContainer -->
       </div> <!-- /settingsDetailPageView -->
     </div> <!-- /tabSettings -->
+
+    <!-- STICKY ATOMIC LAN IP SAVE BAR (VIEWPORT-FIXED OUTSIDE TRANSFORMED PANELS) -->
+    <div class="mn-save-bar" id="opModeLanSaveBar" role="region" aria-live="polite">
+      <span class="mn-save-bar-text">Unsaved IP changes</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button type="button" class="mn-btn mn-btn-ghost" id="btnDiscardOpModeLan" onclick="discardOpModeLanDraft()">Discard</button>
+        <button type="button" class="mn-btn mn-btn-primary" id="btnSaveOpModeLan" onclick="saveOpModeLanDraft()">Save &amp; Apply</button>
+      </div>
+    </div>
   </div> <!-- /dashboardContainer -->
 
       <!-- ==================== ANDROID SETTINGS EDIT POPUP MODAL (SCOPED) ==================== -->
@@ -5269,14 +5242,14 @@
   <!-- ==================== REBOOT REQUIRED CONFIRMATION MODAL (REBOOT NOW / LATER) ==================== -->
   <div id="rebootRequiredModalOverlay" class="android-modal-overlay" style="display:none;" onclick="if(event.target===this)closeRebootRequiredModal(false)">
     <div class="android-modal-card" style="max-width:440px; border:1px solid rgba(239,68,68,0.35); box-shadow:0 12px 48px rgba(239,68,68,0.3);">
-      <div class="android-modal-header" style="border-bottom:1px solid rgba(239,68,68,0.15);">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <div style="width:34px; height:34px; border-radius:50%; background:rgba(239,68,68,0.15); color:#ef4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+      <div class="android-modal-header" style="border-bottom:1px solid rgba(239,68,68,0.15); align-items:flex-start;">
+        <div style="display:flex; align-items:center; gap:12px; width:100%;">
+          <div style="width:36px; height:36px; border-radius:50%; background:rgba(239,68,68,0.15); color:#ef4444; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
             <svg viewBox="0 0 24 24" style="width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2.2;"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
           </div>
-          <div>
-            <span class="android-modal-title" style="color:#ef4444; font-size:15px; font-weight:800;">Reboot Required</span>
-            <span class="android-modal-desc" style="font-size:11.5px; color:var(--text-muted);">Hardware and network changes require a gateway restart</span>
+          <div style="display:flex; flex-direction:column; gap:3px; min-width:0; flex:1;">
+            <span class="android-modal-title" style="color:#ef4444; font-size:15.5px; font-weight:800; line-height:1.25;">Reboot Required</span>
+            <span class="android-modal-desc" style="font-size:12px; color:var(--text-muted); line-height:1.4;">Hardware and network changes require a gateway restart</span>
           </div>
         </div>
       </div>
@@ -5284,18 +5257,18 @@
         <div id="rebootModalReason" style="margin-bottom:14px; padding:10px 14px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444; border-radius:4px; font-size:12px; color:var(--text-main);">
           Some settings were changed that need a system restart to take effect.
         </div>
-        <p style="margin:0 0 14px 0; color:var(--text-muted); font-size:12px;">
+        <p style="margin:0 0 16px 0; color:var(--text-muted); font-size:12px;">
           You can choose to restart MAXNET Gateway immediately, or continue configuring other settings and reboot later. A reboot notice will remain in Settings until restarted.
         </p>
         <div style="display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
-          <button type="button" class="mh-btn btn-ghost" onclick="closeRebootRequiredModal(true)" style="padding:7px 12px; font-size:11.5px; color:var(--text-dim);" title="Clear reboot warning if already restarted">
+          <button type="button" class="mn-btn" onclick="closeRebootRequiredModal(true)" style="padding:7px 14px; font-size:11.5px; color:var(--text-main); border:1px solid var(--border-main); background:var(--card-inner);" title="Clear reboot warning if already restarted">
             Dismiss Warning
           </button>
           <div style="display:flex; gap:8px;">
-            <button type="button" class="mh-btn btn-ghost" onclick="closeRebootRequiredModal(false)" style="padding:8px 16px; font-size:12px; font-weight:700;">
+            <button type="button" class="mn-btn" onclick="closeRebootRequiredModal(false)" style="padding:8px 16px; font-size:12px; font-weight:600; color:var(--text-main); border:1px solid var(--border-main); background:var(--card-inner);">
               Later
             </button>
-            <button type="button" class="mh-btn btn-primary" onclick="confirmRebootNow()" style="padding:8px 18px; font-size:12px; font-weight:700; background:#ef4444; border-color:#ef4444; color:#fff; box-shadow:0 2px 10px rgba(239,68,68,0.4);">
+            <button type="button" class="mn-btn mn-btn-danger" onclick="confirmRebootNow()" style="padding:8px 18px; font-size:12px; font-weight:700; background:#ef4444 !important; border-color:#ef4444 !important; color:#ffffff !important; box-shadow:0 2px 10px rgba(239,68,68,0.35);">
               Reboot Now
             </button>
           </div>
@@ -5318,7 +5291,7 @@
       </div>
       <div class="android-modal-body" style="padding:16px 20px; font-size:12px; line-height:1.6; color:var(--text-main);">
         <p style="margin:0 0 12px 0;">All custom settings, administrator passwords, static IP leases, firewall rules, and installed packages will be permanently destroyed. The gateway will restore original factory defaults and reboot.</p>
-        <div style="padding:10px 12px; background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.25); border-radius:8px; color:#fca5a5; font-size:11.5px; font-family:var(--font-mono);">
+        <div class="mn-alert-danger" style="font-family:var(--font-mono);">
           This destructive operation cannot be cancelled once triggered.
         </div>
       </div>
@@ -5502,8 +5475,8 @@
         <!-- Image loaded dynamically -->
       </div>
       <div class="android-modal-footer" style="width:100%; flex-shrink:0; justify-content:flex-end; gap:8px;">
-        <button type="button" class="mh-btn btn-ghost" onclick="closeAdbScreenshotModal()" style="padding:6px 16px; font-size:12px; font-weight:700;">CLOSE</button>
-        <a id="btnDownloadAdbScreenshot" href="#" download="handset_screenshot.png" class="mh-btn" style="padding:6px 18px; font-size:12px; font-weight:800; background:#38bdf8; color:#0f172a; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">DOWNLOAD</a>
+        <button type="button" class="mn-btn mn-btn-ghost" onclick="closeAdbScreenshotModal()">Close</button>
+        <a id="btnDownloadAdbScreenshot" href="#" download="handset_screenshot.png" class="mn-btn mn-btn-primary" style="text-decoration:none;">Download</a>
       </div>
     </div>
   </div>
@@ -5604,167 +5577,28 @@
     </div>
   </div>
 
-  <!-- NOTIFICATION SETTINGS MODAL (STORAGE RETENTION, ALERT TRIGGERS & CLEAR ALL) -->
-  <div id="notifSettingsModalOverlay" class="android-modal-overlay" style="display:none;" onclick="if(event.target===this)closeNotificationSettingsModal()">
-    <div class="android-modal-card" style="max-width:480px; width:92%; max-height:85vh; display:flex; flex-direction:column; overflow:hidden;">
-      <div class="android-modal-header" style="flex-shrink:0;">
-        <div style="display:flex; align-items:center; justify-content:space-between; width:100%;">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <div style="width:28px; height:28px; border-radius:50%; background:rgba(245,158,11,0.15); color:#f59e0b; display:flex; align-items:center; justify-content:center;">
-              <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </div>
-            <span class="android-modal-title">Notification Settings</span>
-          </div>
-          <button type="button" class="btn-ghost" onclick="closeNotificationSettingsModal()" style="background:transparent; border:none; color:var(--text-dim); cursor:pointer; padding:4px;" aria-label="Close">
-            <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-      </div>
-      <div class="android-modal-body" style="padding:14px 16px; overflow-y:auto; flex:1 1 auto; display:flex; flex-direction:column; gap:12px;">
-        <!-- CLEAR ALL NOTIFICATIONS BUTTON ROW -->
-        <div class="setting-row-item" style="padding:10px 14px; border:1px solid rgba(239,68,68,0.25); border-radius:10px; background:rgba(239,68,68,0.04);">
-          <div class="setting-label-col">
-            <span class="setting-label-bold" style="color:#ef4444;">Clear All Notifications</span>
-            <span class="setting-label-sub" id="notifModalStorageSummary">Permanently delete all stored alert records</span>
-          </div>
-          <div class="setting-control-col">
-            <button type="button" class="round-action-btn btn-danger-action" id="btnClearAllNotifsModal" onclick="clearAllNotifications(); closeNotificationSettingsModal();" title="Clear All" aria-label="Clear All">
-              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <!-- NOTIFICATION STORAGE & RETENTION ROW -->
-        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('notif_retention')" style="border:1px solid var(--border-sub); border-radius:10px; padding:10px 14px;">
-          <div class="setting-label-col">
-            <span class="setting-label-bold">Storage Retention &amp; Pruning</span>
-            <span class="setting-label-sub" id="disp_notif_retention">Capped at 50 records • Auto-pruned to protect flash</span>
-          </div>
-          <div class="setting-control-col">
-            <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-          </div>
-        </div>
-
-        <!-- ALERT TRIGGER PREFERENCES -->
-        <div style="border:1px solid var(--border-sub); border-radius:10px; overflow:hidden;">
-          <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; letter-spacing:0.05em; padding:8px 12px; background:var(--card-inner); border-bottom:1px solid var(--border-sub);">Alert Trigger Rules</div>
-          <div style="display:flex; flex-direction:column; gap:0;">
-            <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub);">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">Device Connect &amp; Disconnect</span>
-                <span class="setting-label-sub">Alert when network clients join or leave WiFi &amp; LAN</span>
-              </div>
-              <div class="toggle-wrap-cell">
-                <label class="toggle-switch">
-                  <input type="checkbox" id="notifTriggerDevice" checked onchange="toggleNotificationTrigger('device', this.checked)">
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub);">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">Internet WAN Uplink</span>
-                <span class="setting-label-sub">Alert immediately when WAN link drops or recovers</span>
-              </div>
-              <div class="toggle-wrap-cell">
-                <label class="toggle-switch">
-                  <input type="checkbox" id="notifTriggerWan" checked onchange="toggleNotificationTrigger('wan', this.checked)">
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub);">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">Security &amp; WebUI Logins</span>
-                <span class="setting-label-sub">Alert on administrator logins and invalid password attempts</span>
-              </div>
-              <div class="toggle-wrap-cell">
-                <label class="toggle-switch">
-                  <input type="checkbox" id="notifTriggerSecurity" checked onchange="toggleNotificationTrigger('security', this.checked)">
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="setting-row-item" style="border-bottom:1px solid var(--border-sub);">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">System Health &amp; Thermal</span>
-                <span class="setting-label-sub">Alert when router reboots or CPU temperature exceeds 75&deg;C</span>
-              </div>
-              <div class="toggle-wrap-cell">
-                <label class="toggle-switch">
-                  <input type="checkbox" id="notifTriggerHealth" checked onchange="toggleNotificationTrigger('health', this.checked)">
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="setting-row-item">
-              <div class="setting-label-col">
-                <span class="setting-label-bold">Firmware &amp; OS Updates</span>
-                <span class="setting-label-sub">Alert when new official MAXNET releases are available</span>
-              </div>
-              <div class="toggle-wrap-cell">
-                <label class="toggle-switch">
-                  <input type="checkbox" id="notifTriggerUpdate" checked onchange="toggleNotificationTrigger('update', this.checked)">
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div class="android-modal-actions" style="padding:10px 16px; border-top:1px solid var(--border-sub); display:flex; justify-content:flex-end;">
-        <button type="button" class="mh-btn" onclick="closeNotificationSettingsModal()" style="padding:7px 18px; font-weight:700;">DONE</button>
-      </div>
-    </div>
-  </div>
-
   <div id="settingEditModalOverlay" class="android-modal-overlay" onclick="onModalOverlayClick(event)">
     <div class="android-modal-card setting-edit-modal-card" id="settingEditModalCard">
       <div class="android-modal-header setting-edit-modal-header">
         <div class="setting-edit-modal-topline">
-          <span class="android-modal-title" id="settingModalTitle">Edit Setting</span>
-          <div class="setting-edit-modal-actions">
-            <button type="button" class="android-modal-close-round setting-edit-modal-save" id="btnModalSave" onclick="saveSettingModal()" aria-label="Save setting" title="Save">
-              <svg viewBox="0 0 24 24"><path d="M5 3h12l4 4v14H3V3z"/><path d="M7 3v6h10V3M7 21v-7h10v7"/></svg><span>SAVE</span>
-            </button>
-            <button type="button" class="android-modal-close-round setting-edit-modal-close" onclick="closeSettingModal()" aria-label="Close setting editor" title="Close">
-              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
+          <div style="min-width:0; flex:1;">
+            <span class="android-modal-title" id="settingModalTitle">Edit Setting</span>
+            <span class="android-modal-desc" id="settingModalDesc"></span>
           </div>
+          <button type="button" class="android-modal-close-round setting-edit-modal-close" onclick="closeSettingModal()" aria-label="Close setting editor" title="Close">
+            <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
         </div>
-        <span class="android-modal-desc" id="settingModalDesc" hidden>Adjust configuration parameters</span>
       </div>
       <div class="android-modal-body" id="settingModalBody">
         <!-- Dynamically injected edit controls -->
       </div>
-
-    </div>
-  </div>
-
-  <!-- Operation Mode Sticky Save Bar (LAN & Management IP changes) -->
-  <div class="om-save-bar" id="opModeSaveBar" role="region" aria-live="polite">
-    <span class="om-save-bar-text">Unsaved IP changes</span>
-    <div class="om-save-bar-actions">
-      <button type="button" class="om-btn om-btn-ghost" id="btnDiscardLan" onclick="discardOpModeLanDraft()">Discard</button>
-      <button type="button" class="om-btn om-btn-primary" id="btnSaveLan" onclick="saveOpModeLanDraft()">Save &amp; Apply</button>
-    </div>
-  </div>
-
-  <!-- Operation Mode Bottom Sheet / Modal -->
-  <div class="om-overlay" id="opModeSheetOverlay" role="dialog" aria-modal="true" aria-labelledby="opModeSheetTitle" onclick="onOpModeOverlayClick(event)">
-    <div class="om-sheet">
-      <div class="om-sheet-head">
-        <span class="om-sheet-title" id="opModeSheetTitle">Modal</span>
-        <button type="button" class="om-icon-btn" id="btnCloseOpModeSheet" aria-label="Close" onclick="closeOpModeSheet()">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+      <div class="android-modal-footer mn-setting-modal-footer">
+        <button type="button" class="mn-btn mn-btn-ghost" onclick="closeSettingModal()">Cancel</button>
+        <button type="button" class="mn-btn mn-btn-primary" id="btnModalSave" onclick="saveSettingModal()" aria-label="Save setting" title="Save">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Save</span>
         </button>
       </div>
-      <div class="om-sheet-body" id="opModeSheetBody"></div>
-      <div class="om-sheet-footer" id="opModeSheetFooter"></div>
     </div>
   </div>
 
@@ -5792,20 +5626,21 @@
 
   <!-- TOPOLOGY RICH NODE DETAILS MODAL SHEET -->
   <div id="topoNodeDetailOverlay" class="android-modal-overlay" style="display:none;" onclick="if(event.target===this)closeTopoNodeDetail()">
-    <div id="topoNodeDetailCard">
-      <div class="android-modal-header">
-        <div style="display:flex; align-items:center; justify-content:space-between; width:100%; gap:8px;">
-          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+    <div id="topoNodeDetailCard" class="mn-topo-detail-sheet">
+      <div class="mn-sheet-handle" aria-hidden="true"></div>
+      <div class="android-modal-header mn-topo-detail-header">
+        <div class="mn-topo-detail-head-row">
+          <div class="mn-topo-detail-ident">
             <div id="topoNodeDetailIconBox"></div>
-            <div style="min-width:0;">
-              <div class="android-modal-title" id="topoNodeDetailTitle" style="font-size:12.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Node Details</div>
-              <div class="android-modal-desc" id="topoNodeDetailSub" style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">--</div>
+            <div style="min-width:0; flex:1;">
+              <div class="android-modal-title" id="topoNodeDetailTitle">Node Details</div>
+              <div class="android-modal-desc" id="topoNodeDetailSub">--</div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:6px; flex:0 0 auto;">
-            <span class="card-badge emerald" id="topoNodeDetailStatusBadge" style="font-size:9px; font-weight:800; padding:1.5px 6px;">ONLINE</span>
-            <button type="button" class="android-modal-close-round" onclick="closeTopoNodeDetail()" aria-label="Close device details" title="Close" style="width:24px; height:24px; min-width:24px; min-height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; padding:0; background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.18); cursor:pointer;">
-              <svg viewBox="0 0 24 24" style="width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <div class="mn-topo-detail-head-right">
+            <span class="mn-pill mn-pill-good" id="topoNodeDetailStatusBadge">ONLINE</span>
+            <button type="button" class="android-modal-close-round" onclick="closeTopoNodeDetail()" aria-label="Close device details" title="Close">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           </div>
         </div>
@@ -5813,6 +5648,7 @@
       <div class="android-modal-body" id="topoNodeDetailBody">
         <!-- Dynamically populated parameters rows -->
       </div>
+      <div class="android-modal-footer mn-topo-detail-footer" id="topoNodeDetailFooter" style="display:none;"></div>
     </div>
   </div>
 

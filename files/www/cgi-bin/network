@@ -223,6 +223,7 @@ if [ "$ACTION" = "set" ]; then
         uci -q set system.@system[0].hostname="$DEV_HOST"
         uci commit system
         echo "$DEV_HOST" > /proc/sys/kernel/hostname 2>/dev/null
+        /etc/init.d/system reload >/dev/null 2>&1 || true
         type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
     fi
 
@@ -402,7 +403,7 @@ if [ "$ACTION" = "set" ]; then
         touch /var/run/maxnet_reboot_required 2>/dev/null || true
         printf "%s" "$REBOOT_REASONS" > /var/run/maxnet_reboot_reason 2>/dev/null || true
         cat /proc/sys/kernel/random/boot_id > /var/run/maxnet_reboot_boot_id 2>/dev/null || true
-    elif [ "$reload_lan" -eq 1 ] || [ -n "$DEV_HOST" ] && [ "$DEV_HOST" != "$OLD_DEV_HOST" ]; then
+    elif [ "$reload_lan" -eq 1 ] || [ -n "$DEV_HOST" ] || grep -qi "hostname changed" /var/run/maxnet_reboot_reason 2>/dev/null; then
         # Live-applied LAN IP, netmask, and hostname take effect immediately; clear stale reboot flag
         type clear_reboot_required_flags >/dev/null 2>&1 && clear_reboot_required_flags || \
             rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
@@ -437,6 +438,12 @@ if [ "$ACTION" = "set" ]; then
 fi
 
 # DEFAULT: GET NETWORK CONFIG
+OP_ROLE=$(uci -q get maxnet_mesh.local.mode || echo 'router')
+case "$OP_ROLE" in
+    router|mesh_node|ap|repeater|bridge|wisp) ;;
+    mesh) OP_ROLE="mesh_node" ;;
+    *) OP_ROLE="router" ;;
+esac
 LAN_PROTO=$(uci -q get network.lan.proto || echo 'static')
 [ -n "$LAN_PROTO" ] || LAN_PROTO="static"
 LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
@@ -457,6 +464,29 @@ DHCP_RA=$(uci -q get dhcp.lan.ra || echo 'disabled')
 DHCP_V6=$(uci -q get dhcp.lan.dhcpv6 || echo 'disabled')
 IPV6_EN=0
 [ "$DHCP_RA" = "server" ] && IPV6_EN=1
+UPSTREAM_MANAGED=false
+if [ "$OP_ROLE" = "repeater" ] || [ "$OP_ROLE" = "mesh_node" ] || [ "$OP_ROLE" = "ap" ] || [ "$OP_ROLE" = "bridge" ]; then
+    UPSTREAM_MANAGED=true
+    RT_GW=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}')
+    [ -n "$RT_GW" ] && GATEWAY="$RT_GW"
+    RT_PFX=$(ip -4 -o addr show 2>/dev/null | awk -v ip="$LAN_IP" '$4 ~ ("^" ip "/") {split($4,a,"/"); print a[2]; exit}')
+    if [ -n "$RT_PFX" ] && type prefix_to_mask >/dev/null 2>&1; then
+        NETMASK=$(prefix_to_mask "$RT_PFX")
+    else
+        REP_MASK=$(uci -q get network.repeater_bridge.netmask || true)
+        [ -n "$REP_MASK" ] && NETMASK="$REP_MASK"
+    fi
+    if [ "$OP_ROLE" = "repeater" ]; then
+        DHCP_IGN="1"
+        if [ "$DHCP_RA" != "server" ] && [ "$DHCP_V6" != "server" ]; then
+            IPV6_EN=0
+        elif ! grep -qE "dhcp-range=|enable-ra" /var/etc/dnsmasq.conf* /etc/config/dhcp 2>/dev/null; then
+            IPV6_EN=0
+        fi
+        # Repeater relays upstream IPv6 rather than hosting a separate downstream RA/DHCPv6 server
+        [ "$(uci -q get dhcp.lan.ignore || echo 0)" = "1" ] && IPV6_EN=0
+    fi
+fi
 IPV6_ULA=$(uci -q get network.globals.ula_prefix || echo 'fd00::/48')
 IPV6_WAN_MODE=$(uci -q get network.wan6.proto || echo 'auto')
 IPV6_PRIV=$(cat /proc/sys/net/ipv6/conf/all/use_tempaddr 2>/dev/null || echo '0')
@@ -536,6 +566,8 @@ cat << JSON
   "dhcp_limit": $DHCP_LIMIT,
   "dhcp_leasetime": "$DHCP_LEASE",
   "dhcp_ignore": $DHCP_IGN,
+  "dhcp_enabled": $([ "$DHCP_IGN" = "1" ] && echo false || echo true),
+  "upstream_managed": $UPSTREAM_MANAGED,
   "mtu": "$MTU_VAL",
   "ipv6_enabled": $IPV6_EN,
   "ipv6_wan_mode": "$IPV6_WAN_MODE",

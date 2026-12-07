@@ -61,6 +61,15 @@ function is_ignored_ip(nip) {
   return 0;
 }
 
+function is_unicast_mac(m,   parts, c2) {
+  m = tolower(m);
+  if (m == "" || m == "00:00:00:00:00:00" || m == "ff:ff:ff:ff:ff:ff") return 0;
+  if (split(m, parts, ":") != 6) return 0;
+  c2 = tolower(substr(parts[1], 2, 1));
+  if (c2 == "1" || c2 == "3" || c2 == "5" || c2 == "7" || c2 == "9" || c2 == "b" || c2 == "d" || c2 == "f") return 0;
+  return 1;
+}
+
 function load_self_ips(self_ips, lan_ip,   line, p, nip) {
   delete self_ips;
   self_ips["127.0.0.1"] = 1;
