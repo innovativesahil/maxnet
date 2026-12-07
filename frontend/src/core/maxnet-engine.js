@@ -7650,7 +7650,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const isTsOnline = ts.online || ts.backend_state === 'Running';
       if (isTsOnline) {
         if (tsBadge) { tsBadge.className = 'card-badge emerald'; tsBadge.innerText = 'RUNNING'; }
-        if (tsIp) tsIp.innerText = ts.ip || '100.107.94.6';
+        if (tsIp) tsIp.innerText = ts.ip || '--';
       } else {
         if (tsBadge) { tsBadge.className = 'card-badge'; tsBadge.innerText = (ts.backend_state || 'STOPPED').toUpperCase(); }
         if (tsIp) tsIp.innerText = 'Offline';
@@ -12155,7 +12155,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const saveBtn = document.getElementById('btnModalSave');
       if (!overlay || !bodyEl) return;
 
-      if (saveBtn) { saveBtn.disabled = false; setModalSaveLabel(saveBtn, 'SAVE'); }
+      if (saveBtn) { saveBtn.style.display = ''; saveBtn.disabled = false; setModalSaveLabel(saveBtn, 'SAVE'); }
 
       if (key === 'topology_add_node') {
         titleEl.textContent = 'Add Network Device';
@@ -12542,20 +12542,152 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'ts_hostname') {
         titleEl.textContent = 'Tailscale Node Hostname';
         descEl.textContent = 'Set device hostname advertised to your private Tailscale network nodes and MagicDNS.';
-        const curHost = document.getElementById('tsHostname') ? document.getElementById('tsHostname').value : 'Maxnet-Gateway';
+        const curHost = document.getElementById('tsHostname') ? document.getElementById('tsHostname').value : 'MAXNET';
         bodyEl.innerHTML = `
           <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Node Hostname</label>
-            <input type="text" id="modalInput_ts_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="Maxnet-Gateway" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <label class="mh-label" for="modalInput_ts_hostname">Node Hostname</label>
+            <input type="text" id="modalInput_ts_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="MAXNET" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+          <div style="font-size:11px; color:var(--text-dim); margin-top:6px;">Allowed characters: letters, numbers, hyphens (-), and dots (max 63 chars).</div>
+        `;
+      } else if (key === 'ts_subnet') {
+        const tsData = window._lastTailscaleData || {};
+        const lanIp = tsData.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+        const lanPfx = Number(tsData.lan_prefix) || 24;
+        const curPrefix = (document.getElementById('tsSubnetPrefix')?.value || tsData.subnet_prefix || 'auto').trim();
+        const curCustom = (document.getElementById('tsCustomRoutes')?.value || tsData.custom_routes || '').trim();
+        const isShared = document.getElementById('tsShareLan') ? document.getElementById('tsShareLan').checked : !!tsData.share_lan;
+        window._tsModalSubnetState = { lanIp, lanPfx, prefix: curPrefix, custom: curCustom };
+        const initialRoute = curPrefix === 'custom'
+          ? (curCustom || calcIpv4NetworkCidr(lanIp, lanPfx))
+          : calcIpv4NetworkCidr(lanIp, curPrefix === 'auto' ? lanPfx : Number(curPrefix));
+
+        const presets = [
+          { val: 'auto', label: `Auto (/${lanPfx})` },
+          { val: '24', label: '/24' },
+          { val: '22', label: '/22' },
+          { val: '20', label: '/20' },
+          { val: '16', label: '/16' },
+          { val: '8', label: '/8' },
+          { val: '25', label: '/25' },
+          { val: '26', label: '/26' },
+          { val: '28', label: '/28' },
+          { val: 'custom', label: 'Custom CIDRs' }
+        ];
+        const pillsHtml = presets.map(p =>
+          `<button type="button" class="dns-preset-pill${curPrefix === p.val ? ' active' : ''}" data-ts-prefix="${p.val}" onclick="selectTsSubnetPrefixPreset('${p.val}')">${escapeHtml(p.label)}</button>`
+        ).join('');
+
+        titleEl.textContent = 'Subnet Prefix & Advertised Routes';
+        descEl.textContent = 'Choose subnet mask depth (/8, /16, /24, etc.) computed from live router LAN IP, or enter custom CIDRs.';
+        bodyEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 12px; border-radius:10px; background:var(--surface-sub, rgba(148,163,184,0.08)); border:1px solid var(--border-color, rgba(148,163,184,0.2)); flex-wrap:wrap;">
+            <div>
+              <div style="font-size:10.5px; color:var(--text-dim); font-weight:600; text-transform:uppercase; letter-spacing:0.4px;">Active Router LAN</div>
+              <div style="font-size:13px; font-weight:700; font-family:var(--font-mono); color:var(--text-main);">${escapeHtml(lanIp)}/${lanPfx}</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:10.5px; color:var(--text-dim); font-weight:600; text-transform:uppercase; letter-spacing:0.4px;">Advertised CIDR</div>
+              <div id="tsSubnetPreviewText" style="font-size:13px; font-weight:700; font-family:var(--font-mono); color:#10b981;">${escapeHtml(initialRoute)}</div>
+            </div>
+          </div>
+          <div>
+            <label class="mh-label" style="margin-bottom:6px; display:block;">Select Prefix Mask or Custom</label>
+            <div id="tsSubnetPresetGroup" style="display:flex; flex-wrap:wrap; gap:6px;">${pillsHtml}</div>
+          </div>
+          <div>
+            <label class="mh-label" for="modalInput_ts_custom_routes">Subnet Route(s) (CIDR)</label>
+            <input type="text" id="modalInput_ts_custom_routes" class="mh-input" value="${escapeHtml(initialRoute)}" placeholder="192.168.1.0/24, 10.0.0.0/16" oninput="onTsCustomRoutesInput(this.value)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <div id="tsSubnetHostSummary" style="font-size:11px; color:var(--text-dim); margin-top:5px; font-family:var(--font-mono);">${escapeHtml(formatTsPrefixSummary(curPrefix === 'auto' ? lanPfx : curPrefix, initialRoute))}</div>
+          </div>
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-radius:10px; border:1px solid var(--border-color, rgba(148,163,184,0.2)); cursor:pointer;">
+            <span style="font-size:12px; font-weight:600; color:var(--text-main);">Advertise routes now (Enable Share LAN Subnet)</span>
+            <input type="checkbox" id="modalInput_ts_share_enable" ${isShared ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary, #10b981);">
+          </label>
+        `;
+      } else if (key === 'ts_exit_node') {
+        const tsData = window._lastTailscaleData || {};
+        const curExit = (document.getElementById('tsExitNodeIp')?.value || tsData.exit_node_ip || '').trim();
+        const nodes = Array.isArray(tsData.exit_nodes) ? tsData.exit_nodes : [];
+        window._tsModalExitChoice = curExit;
+        const knownIps = ['', 'auto:any', ...nodes.map(n => n.ip).filter(Boolean)];
+        const isCustomExit = curExit && !knownIps.includes(curExit);
+
+        const peerRows = nodes.map(n => {
+          const active = curExit && (curExit === n.ip || curExit === n.name || curExit === n.id);
+          return `
+            <button type="button" class="opmode-radio-row${active ? ' active' : ''}" data-ts-exit="${escapeHtml(n.ip)}" onclick="selectTsExitNodeChoice('${escapeHtml(n.ip)}')" style="padding:10px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">${escapeHtml(n.name || n.ip)} <span class="mn-pill ${n.online ? 'mn-pill-good' : 'mn-pill-neutral'}" style="margin-left:4px;">${n.online ? 'Online' : 'Offline'}</span></span>
+                <span class="setting-label-sub">${escapeHtml(n.ip)} &bull; ${escapeHtml((n.os || 'linux').toUpperCase())}</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+          `;
+        }).join('');
+
+        titleEl.textContent = 'Select Tailnet Exit Node';
+        descEl.textContent = 'Route this router\'s outbound internet traffic through a Tailscale peer exit node, or use direct WAN.';
+        bodyEl.innerHTML = `
+          <div id="tsExitNodeRadioGroup" class="opmode-radio-group" role="radiogroup" style="margin-bottom:4px;">
+            <button type="button" class="opmode-radio-row${curExit === '' ? ' active' : ''}" data-ts-exit="" onclick="selectTsExitNodeChoice('')" style="padding:10px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Direct WAN (No Exit Node)</span>
+                <span class="setting-label-sub">Normal local ISP routing without remote tunnel</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+            <button type="button" class="opmode-radio-row${curExit === 'auto:any' ? ' active' : ''}" data-ts-exit="auto:any" onclick="selectTsExitNodeChoice('auto:any')" style="padding:10px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Auto Select Nearest (auto:any)</span>
+                <span class="setting-label-sub">Let Tailscale pick the fastest available tailnet exit node</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+            ${peerRows}
+          </div>
+          ${nodes.length === 0 ? '<div style="font-size:11px; color:var(--text-dim); margin:4px 0 8px;">No connected peers are currently advertising Exit Node capability.</div>' : ''}
+          <div>
+            <label class="mh-label" for="modalInput_ts_exit_node_custom">Custom Exit Node IP / MagicDNS Name (optional)</label>
+            <input type="text" id="modalInput_ts_exit_node_custom" class="mh-input" value="${escapeHtml(isCustomExit ? curExit : '')}" placeholder="100.x.y.z or peer-name" oninput="window._tsModalExitChoice=this.value.trim(); if(this.value.trim()) document.querySelectorAll('#tsExitNodeRadioGroup .opmode-radio-row').forEach(r=>r.classList.remove('active'));" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
+      } else if (key === 'ts_netfilter') {
+        const curNf = (document.getElementById('tsNetfilterMode')?.value || 'on').trim();
+        window._tsModalNetfilterChoice = curNf;
+        const modes = [
+          { val: 'on', title: 'on (Managed Rules · Default)', sub: 'Tailscale automatically configures nftables/iptables forwarding & NAT' },
+          { val: 'nodivert', title: 'nodivert (Preserve Router Chains)', sub: 'Add Tailscale rules without diverting existing OpenWrt firewall chains' },
+          { val: 'off', title: 'off (Disabled)', sub: 'Skip automatic firewall modification (manual fw4 rules required)' }
+        ];
+        titleEl.textContent = 'Firewall Netfilter Mode';
+        descEl.textContent = 'Control how Tailscale interacts with OpenWrt nftables/iptables rules.';
+        bodyEl.innerHTML = `
+          <div id="tsNetfilterRadioGroup" class="opmode-radio-group" role="radiogroup">
+            ${modes.map(m => `
+              <button type="button" class="opmode-radio-row${curNf === m.val ? ' active' : ''}" data-ts-nf="${m.val}" onclick="selectTsNetfilterChoice('${m.val}')" style="padding:10px 13px;">
+                <div class="opmode-radio-copy">
+                  <span class="setting-label-bold">${escapeHtml(m.title)}</span>
+                  <span class="setting-label-sub">${escapeHtml(m.sub)}</span>
+                </div>
+                <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      } else if (key === 'ts_netcheck') {
+        titleEl.textContent = 'Tailscale DERP & NAT Diagnostics';
+        descEl.textContent = 'Live UDP, IPv4/IPv6 reachability, NAT mapping behavior, and nearest DERP relay latencies.';
+        if (saveBtn) setModalSaveLabel(saveBtn, 'RE-RUN');
+        bodyEl.innerHTML = '<div id="tsNetcheckModalBody" style="padding:14px; text-align:center; color:var(--text-dim); font-family:var(--font-mono); font-size:12px;">Running live tailscale netcheck...</div>';
+        setTimeout(() => runTailscaleNetcheck(true), 20);
       } else if (key === 'ts_authkey') {
         titleEl.textContent = 'Tailscale Auth Key';
         descEl.textContent = 'Pre-authenticated auth key (tskey-auth-...) from your Tailscale admin console to connect this router.';
         if (saveBtn) setModalSaveLabel(saveBtn, 'CONNECT');
         bodyEl.innerHTML = `
           <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Auth Key</label>
+            <label class="mh-label" for="modalInput_ts_authkey">Auth Key</label>
             <input type="password" id="modalInput_ts_authkey" class="mh-input" placeholder="tskey-auth-..." style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
@@ -14431,11 +14563,47 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           console.error(e);
         }
       } else if (currentModalKey === 'ts_hostname') {
-        const newHost = (document.getElementById('modalInput_ts_hostname').value || 'Maxnet-Gateway').trim();
+        const newHost = (document.getElementById('modalInput_ts_hostname').value || '').trim();
+        if (!newHost || /[^A-Za-z0-9.-]/.test(newHost) || newHost.length > 63) {
+          showToast('Hostname can only use letters, numbers, hyphens, dots (max 63 chars)', 'error');
+          return;
+        }
         if (document.getElementById('tsHostname')) document.getElementById('tsHostname').value = newHost;
         const disp = document.getElementById('disp_ts_hostname');
         if (disp) disp.textContent = newHost;
-        if (typeof applyTailscalePrefs === 'function') applyTailscalePrefs();
+        if (typeof applyTailscalePrefs === 'function') await applyTailscalePrefs();
+      } else if (currentModalKey === 'ts_subnet') {
+        const st = window._tsModalSubnetState || {};
+        const pfxMode = st.prefix || 'auto';
+        const rawRoutes = (document.getElementById('modalInput_ts_custom_routes')?.value || '').trim();
+        let customRoutes = '';
+        if (pfxMode === 'custom') {
+          const parsed = normalizeTsRoutesCsv(rawRoutes);
+          if (!parsed.ok) {
+            showToast(parsed.error || 'Enter valid comma-separated CIDRs (e.g. 192.168.10.0/24)', 'error');
+            return;
+          }
+          customRoutes = parsed.csv;
+        }
+        if (document.getElementById('tsSubnetPrefix')) document.getElementById('tsSubnetPrefix').value = pfxMode;
+        if (document.getElementById('tsCustomRoutes')) document.getElementById('tsCustomRoutes').value = customRoutes;
+        const shareEnable = document.getElementById('modalInput_ts_share_enable');
+        if (shareEnable && document.getElementById('tsShareLan')) {
+          document.getElementById('tsShareLan').checked = !!shareEnable.checked;
+        }
+        if (typeof applyTailscalePrefs === 'function') await applyTailscalePrefs();
+      } else if (currentModalKey === 'ts_exit_node') {
+        const customInput = (document.getElementById('modalInput_ts_exit_node_custom')?.value || '').trim();
+        const chosen = customInput || window._tsModalExitChoice || '';
+        if (document.getElementById('tsExitNodeIp')) document.getElementById('tsExitNodeIp').value = chosen;
+        if (typeof applyTailscalePrefs === 'function') await applyTailscalePrefs();
+      } else if (currentModalKey === 'ts_netfilter') {
+        const nf = window._tsModalNetfilterChoice || 'on';
+        if (document.getElementById('tsNetfilterMode')) document.getElementById('tsNetfilterMode').value = nf;
+        if (typeof applyTailscalePrefs === 'function') await applyTailscalePrefs();
+      } else if (currentModalKey === 'ts_netcheck') {
+        runTailscaleNetcheck(true);
+        return;
       } else if (currentModalKey === 'ts_authkey') {
         const keyVal = (document.getElementById('modalInput_ts_authkey').value || '').trim();
         if (document.getElementById('tsAuthKeyInput')) document.getElementById('tsAuthKeyInput').value = keyVal;
@@ -19446,11 +19614,139 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     // TAILSCALE STATE & UI HELPERS
     let _currentTsAuthUrl = '';
 
+    function calcIpv4NetworkCidr(ip, prefix) {
+      const pfx = Math.min(32, Math.max(1, parseInt(prefix, 10) || 24));
+      const parts = String(ip || '').trim().split('.');
+      if (parts.length !== 4 || parts.some(x => !/^\d+$/.test(x) || Number(x) < 0 || Number(x) > 255)) {
+        return `10.0.0.0/${pfx}`;
+      }
+      const ipInt = (((Number(parts[0]) << 24) >>> 0) + (Number(parts[1]) << 16) + (Number(parts[2]) << 8) + Number(parts[3])) >>> 0;
+      const mask = pfx === 32 ? 0xffffffff : ((0xffffffff << (32 - pfx)) >>> 0);
+      const net = (ipInt & mask) >>> 0;
+      return `${(net >>> 24) & 255}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${pfx}`;
+    }
+
+    function formatTsPrefixSummary(pfxOrMode, routeStr) {
+      const pfx = parseInt(pfxOrMode, 10);
+      if (pfxOrMode === 'custom' || String(routeStr || '').includes(',')) {
+        const count = String(routeStr || '').split(',').map(s => s.trim()).filter(Boolean).length;
+        return `${count || 0} custom route${count === 1 ? '' : 's'} will be advertised via Tailscale`;
+      }
+      if (!Number.isFinite(pfx) || pfx < 1 || pfx > 32) return '';
+      const total = Math.pow(2, 32 - pfx);
+      const hosts = pfx >= 31 ? total : Math.max(0, total - 2);
+      const fmtHosts = hosts >= 1000000 ? `${(hosts / 1000000).toFixed(2)}M` : hosts.toLocaleString();
+      return `Mask /${pfx} covers ${fmtHosts} usable LAN addresses (${routeStr})`;
+    }
+
+    function normalizeTsRoutesCsv(raw) {
+      const tokens = String(raw || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+      if (tokens.length === 0) return { ok: false, error: 'Enter at least one CIDR subnet (e.g. 192.168.10.0/24).' };
+      const out = [];
+      const seen = new Set();
+      for (const item of tokens) {
+        if (item === '0.0.0.0/0' || item === '::/0') {
+          return { ok: false, error: 'Use "Advertise as Exit Node" toggle instead of 0.0.0.0/0 or ::/0.' };
+        }
+        const slashIdx = item.lastIndexOf('/');
+        if (slashIdx <= 0) return { ok: false, error: `Missing /prefix in "${item}".` };
+        const addr = item.slice(0, slashIdx);
+        const pfxStr = item.slice(slashIdx + 1);
+        if (!/^\d+$/.test(pfxStr)) return { ok: false, error: `Invalid prefix "/${pfxStr}" in "${item}".` };
+        const pfx = Number(pfxStr);
+        let canon = item;
+        if (addr.includes('.')) {
+          const octets = addr.split('.');
+          if (octets.length !== 4 || octets.some(o => !/^\d+$/.test(o) || Number(o) > 255) || pfx < 1 || pfx > 32) {
+            return { ok: false, error: `Invalid IPv4 CIDR "${item}".` };
+          }
+          canon = calcIpv4NetworkCidr(addr, pfx);
+        } else if (addr.includes(':')) {
+          if (pfx < 1 || pfx > 128) return { ok: false, error: `Invalid IPv6 CIDR "${item}".` };
+        } else {
+          return { ok: false, error: `Invalid CIDR "${item}".` };
+        }
+        if (!seen.has(canon)) { seen.add(canon); out.push(canon); }
+      }
+      return { ok: true, csv: out.join(',') };
+    }
+
+    function selectTsSubnetPrefixPreset(preset) {
+      const st = window._tsModalSubnetState || {};
+      st.prefix = preset;
+      window._tsModalSubnetState = st;
+      document.querySelectorAll('#tsSubnetPresetGroup .dns-preset-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tsPrefix === preset);
+      });
+      const inp = document.getElementById('modalInput_ts_custom_routes');
+      const preview = document.getElementById('tsSubnetPreviewText');
+      const summary = document.getElementById('tsSubnetHostSummary');
+      if (preset !== 'custom') {
+        const effPfx = preset === 'auto' ? (st.lanPfx || 24) : Number(preset);
+        const cidr = calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', effPfx);
+        if (inp) inp.value = cidr;
+        if (preview) preview.textContent = cidr;
+        if (summary) summary.textContent = formatTsPrefixSummary(effPfx, cidr);
+      } else {
+        const cur = (st.custom || (inp ? inp.value : '') || '').trim();
+        if (inp && cur) inp.value = cur;
+        if (preview) preview.textContent = cur || '--';
+        if (summary) summary.textContent = formatTsPrefixSummary('custom', cur);
+      }
+    }
+
+    function onTsCustomRoutesInput(val) {
+      const st = window._tsModalSubnetState || {};
+      const trimmed = String(val || '').trim();
+      const autoCidr = calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', st.lanPfx || 24);
+      const matchingPreset = ['24', '22', '20', '16', '8', '25', '26', '28'].find(
+        p => calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', Number(p)) === trimmed
+      );
+      let nextPreset = 'custom';
+      if (trimmed === autoCidr) nextPreset = 'auto';
+      else if (matchingPreset) nextPreset = matchingPreset;
+
+      st.prefix = nextPreset;
+      if (nextPreset === 'custom') st.custom = trimmed;
+      window._tsModalSubnetState = st;
+      document.querySelectorAll('#tsSubnetPresetGroup .dns-preset-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tsPrefix === nextPreset);
+      });
+      const parsed = normalizeTsRoutesCsv(trimmed);
+      const preview = document.getElementById('tsSubnetPreviewText');
+      const summary = document.getElementById('tsSubnetHostSummary');
+      if (preview) {
+        preview.textContent = parsed.ok ? parsed.csv : (trimmed || '--');
+        preview.style.color = parsed.ok ? '#10b981' : '#ef4444';
+      }
+      if (summary) {
+        summary.textContent = parsed.ok ? formatTsPrefixSummary(nextPreset === 'auto' ? st.lanPfx : nextPreset, parsed.csv) : (parsed.error || '');
+      }
+    }
+
+    function selectTsExitNodeChoice(choice) {
+      window._tsModalExitChoice = choice || '';
+      document.querySelectorAll('#tsExitNodeRadioGroup .opmode-radio-row').forEach(btn => {
+        btn.classList.toggle('active', (btn.dataset.tsExit || '') === (choice || ''));
+      });
+      const customInp = document.getElementById('modalInput_ts_exit_node_custom');
+      if (customInp) customInp.value = '';
+    }
+
+    function selectTsNetfilterChoice(mode) {
+      window._tsModalNetfilterChoice = mode || 'on';
+      document.querySelectorAll('#tsNetfilterRadioGroup .opmode-radio-row').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tsNf === (mode || 'on'));
+      });
+    }
+
     function setTailscaleLoginState(isLoggedIn) {
       const loggedOutSec = document.getElementById('tsLoggedOutSettings');
       const connectedSec = document.getElementById('tsConnectedSettings');
+      const connActionsSec = document.getElementById('tsConnectedServiceActions');
       if (loggedOutSec) loggedOutSec.style.display = isLoggedIn ? 'none' : 'block';
       if (connectedSec) connectedSec.style.display = isLoggedIn ? 'block' : 'none';
+      if (connActionsSec) connActionsSec.style.display = isLoggedIn ? 'block' : 'none';
     }
 
     function updateTailscaleWebLoginUrl(url) {
@@ -19485,7 +19781,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const avatarImg = document.getElementById('tsUserAvatarImg');
       const avatarBlank = document.getElementById('tsUserAvatarBlank');
 
-      const isRunning = (data.backend_state === 'Running' && data.online !== false);
+      const isRunning = (data.backend_state === 'Running');
       const hasUser = isRunning && user && (user.DisplayName || user.LoginName);
       const isLoggedIn = isRunning && (hasUser || !!data.tailscale_ip);
 
@@ -19531,7 +19827,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       const isRunning = (data && data.backend_state === 'Running');
       if (!isRunning) {
-        container.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-size:11px; font-family:var(--font-mono); background:rgba(255,255,255,0.02); border-radius:8px;">No active mesh devices. Router is not signed in to a tailnet.</div>';
+        container.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-size:11.5px; font-family:var(--font-mono); border-radius:8px;">No active mesh devices. Router is not signed in to a tailnet.</div>';
         return;
       }
 
@@ -19552,15 +19848,27 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const pOs = (p.os || 'linux').toUpperCase();
         const isOnline = !!p.online;
         const lastSeen = p.last_seen && p.last_seen !== '0001-01-01T00:00:00Z' ? p.last_seen.split('T')[0] : '';
-        const descText = `${escapeHtml(pIp)} &bull; ${escapeHtml(pOs)}${lastSeen && !isOnline ? ` &bull; Seen ${lastSeen}` : ''}`;
+        const pathLabel = p.cur_addr ? `Direct (${p.cur_addr})` : (p.relay ? `Relay: ${p.relay}` : '');
+        const routesList = Array.isArray(p.routes) && p.routes.length > 0 ? p.routes.join(', ') : '';
+        const badges = [];
+        if (p.exit_node) badges.push('<span class="mn-pill mn-pill-info" style="margin-left:5px;">Active Exit</span>');
+        else if (p.exit_node_option) badges.push('<span class="mn-pill mn-pill-neutral" style="margin-left:5px;">Exit Node</span>');
+
+        const metaParts = [escapeHtml(pIp), escapeHtml(pOs)];
+        if (isOnline && pathLabel) metaParts.push(escapeHtml(pathLabel));
+        if (!isOnline && lastSeen) metaParts.push(`Seen ${escapeHtml(lastSeen)}`);
+        const routeLine = routesList ? `<div style="font-size:10.5px; color:var(--text-dim); font-family:var(--font-mono); margin-top:2px;">Subnets: ${escapeHtml(routesList)}</div>` : '';
 
         html += `
           <div class="setting-row-item">
             <div class="setting-label-col">
-              <span class="setting-label-bold">${escapeHtml(pName)}</span>
-              <span class="setting-label-sub">${descText}</span>
+              <span class="setting-label-bold">${escapeHtml(pName)}${badges.join('')}</span>
+              <span class="setting-label-sub">${metaParts.join(' &bull; ')}</span>
+              ${routeLine}
             </div>
-            <div class="setting-control-col">
+            <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+              ${isOnline && pIp !== '--' ? `<button type="button" class="round-action-btn" title="Ping peer over Tailscale" onclick="pingTailscalePeer('${escapeHtml(pIp)}', '${escapeHtml(pName)}')" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>` : ''}
+              ${pIp !== '--' ? `<button type="button" class="round-action-btn" title="Copy Peer IP" onclick="navigator.clipboard?.writeText('${escapeHtml(pIp)}'); if(typeof showToast==='function')showToast('Copied ${escapeHtml(pIp)}','success');" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}
               <span class="mn-pill ${isOnline ? 'mn-pill-good' : 'mn-pill-neutral'}">${isOnline ? 'Online' : 'Offline'}</span>
             </div>
           </div>
@@ -19590,14 +19898,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       try {
         const res = await apiFetch('/cgi-bin/tailscale');
         const data = await res.json();
+        window._lastTailscaleData = data;
         const badge = document.getElementById('tsStatusBadge');
         const ipEl = document.getElementById('tsIpAddress');
         const notInstalledEl = document.getElementById('tsNotInstalledNotice');
+        const healthBanner = document.getElementById('tsHealthBanner');
+        const healthText = document.getElementById('tsHealthText');
 
         const rawState = String(data.backend_state || data.BackendState || '');
         const isMissing = data.installed === false || rawState.toLowerCase() === 'notinstalled';
         if (isMissing) {
           if (notInstalledEl) notInstalledEl.style.display = 'flex';
+          if (healthBanner) healthBanner.style.display = 'none';
           if (badge) { badge.className = 'card-badge'; badge.innerText = 'NOT INSTALLED'; }
           if (ipEl) ipEl.value = '';
           const dispIp = document.getElementById('disp_ts_ip');
@@ -19617,36 +19929,140 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         if (notInstalledEl) notInstalledEl.style.display = 'none';
 
+        const lanIp = data.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+        const lanPfx = Number(data.lan_prefix) || 24;
+        const lanMask = data.lan_netmask || '255.255.255.0';
+        const subPrefix = data.subnet_prefix || 'auto';
+        const customRoutes = data.custom_routes || '';
+        const compRoute = data.computed_route || data.auto_lan_cidr || calcIpv4NetworkCidr(lanIp, lanPfx);
+        const activeRoutes = data.share_lan && data.advertise_routes ? data.advertise_routes : compRoute;
+
+        const svcSub = document.getElementById('tsServiceSub');
+        if (svcSub) {
+          const ver = data.version ? `v${String(data.version).split(' ')[0]} · ` : '';
+          svcSub.textContent = `${ver}Router LAN ${lanIp}/${lanPfx} · Encrypted WireGuard mesh`;
+        }
+
         const dispIp = document.getElementById('disp_ts_ip');
+        const dispIpv6 = document.getElementById('disp_ts_ipv6');
+        const derpSub = document.getElementById('tsDerpSub');
         if (isLoggedIn) {
           if (badge) { badge.className = 'card-badge emerald'; badge.innerText = 'RUNNING'; }
           if (ipEl) ipEl.value = tsIp;
           if (dispIp) dispIp.textContent = tsIp;
+          if (dispIpv6) dispIpv6.textContent = data.tailscale_ipv6 || '--';
+          if (derpSub) {
+            const parts = [];
+            if (data.relay) parts.push(`DERP Relay: ${data.relay.toUpperCase()}`);
+            parts.push(data.magic_dns_enabled ? 'MagicDNS Active' : 'MagicDNS Off');
+            if (data.key_expiry && !String(data.key_expiry).startsWith('0001-')) {
+              parts.push(`Key Expires ${String(data.key_expiry).split('T')[0]}`);
+            }
+            derpSub.textContent = parts.join(' • ');
+          }
           setTailscaleLoginState(true);
         } else {
           if (badge) { badge.className = 'card-badge'; badge.innerText = (state === 'NeedsLogin' ? 'NEEDS LOGIN' : (state === 'Stopped' ? 'STOPPED' : 'NOT CONNECTED')); }
           if (ipEl) ipEl.value = '';
           if (dispIp) dispIp.textContent = 'Not Connected';
+          if (dispIpv6) dispIpv6.textContent = '--';
+          if (derpSub) derpSub.textContent = '--';
           setTailscaleLoginState(false);
         }
 
-        if (document.getElementById('tsMasterToggle')) {
-          document.getElementById('tsMasterToggle').checked = isDaemonUp;
+        const healthArr = Array.isArray(data.health) ? data.health.filter(Boolean) : [];
+        if (healthBanner && healthText) {
+          if (isLoggedIn && healthArr.length > 0) {
+            healthText.textContent = healthArr.join(' · ');
+            healthBanner.style.display = 'flex';
+          } else {
+            healthBanner.style.display = 'none';
+          }
         }
-        if (document.getElementById('tsShareLan') && data.share_lan !== undefined) {
-          document.getElementById('tsShareLan').checked = !!data.share_lan;
+
+        const setChk = (id, val, defVal) => {
+          const el = document.getElementById(id);
+          if (el) el.checked = (val === undefined ? !!defVal : !!val);
+        };
+        setChk('tsMasterToggle', isDaemonUp, false);
+        setChk('tsShareLan', data.share_lan, false);
+        setChk('tsSnatRoutes', data.snat_subnet_routes, true);
+        setChk('tsAcceptRoutes', data.accept_routes, false);
+        setChk('tsStatefulFilt', data.stateful_filtering, false);
+        setChk('tsExitNode', data.exit_node, false);
+        setChk('tsExitAllowLan', data.exit_node_allow_lan, false);
+        setChk('tsAdvertiseConnector', data.advertise_connector, false);
+        setChk('tsSshMode', data.ssh, false);
+        setChk('tsAcceptDns', data.accept_dns, true);
+        setChk('tsShieldsUp', data.shields_up, false);
+        setChk('tsWebclient', data.webclient, false);
+        const wcSub = document.getElementById('tsWebclientSub');
+        if (wcSub) {
+          wcSub.textContent = (data.webclient && isLoggedIn && tsIp)
+            ? `Active at http://${tsIp}:5252 over your Tailscale interface`
+            : 'Serve Tailscale management interface over Tailnet IP port 5252';
         }
-        if (document.getElementById('tsExitNode') && data.exit_node !== undefined) {
-          document.getElementById('tsExitNode').checked = !!data.exit_node;
-        }
-        if (document.getElementById('tsAcceptRoutes') && data.accept_routes !== undefined) {
-          document.getElementById('tsAcceptRoutes').checked = !!data.accept_routes;
-        }
-        if (document.getElementById('tsSshMode') && data.ssh !== undefined) {
-          document.getElementById('tsSshMode').checked = !!data.ssh;
-        }
+
         if (document.getElementById('tsHostname') && data.hostname) {
           document.getElementById('tsHostname').value = data.hostname;
+        }
+        if (document.getElementById('disp_ts_hostname')) {
+          document.getElementById('disp_ts_hostname').textContent = data.hostname || 'MAXNET';
+        }
+        if (document.getElementById('tsSubnetPrefix')) document.getElementById('tsSubnetPrefix').value = subPrefix;
+        if (document.getElementById('tsCustomRoutes')) document.getElementById('tsCustomRoutes').value = customRoutes;
+        if (document.getElementById('tsExitNodeIp')) document.getElementById('tsExitNodeIp').value = data.exit_node_ip || '';
+        if (document.getElementById('tsNetfilterMode')) document.getElementById('tsNetfilterMode').value = data.netfilter_mode || 'on';
+
+        const shareTitle = document.getElementById('tsShareLanTitle');
+        const shareSub = document.getElementById('tsShareLanSub');
+        const dispSubnet = document.getElementById('disp_ts_subnet');
+        const subnetBadgePill = document.getElementById('tsSubnetBadgePill');
+        const subnetStatePill = document.getElementById('tsSubnetStatePill');
+
+        if (shareTitle) shareTitle.textContent = `Share LAN Subnet (${activeRoutes})`;
+        if (shareSub) {
+          shareSub.textContent = `Router LAN: ${lanIp} (${lanMask}) • Prefix: ${subPrefix === 'auto' ? `Auto /${lanPfx}` : (subPrefix === 'custom' ? 'Custom' : '/' + subPrefix)}`;
+        }
+        if (dispSubnet) {
+          const modeLabel = subPrefix === 'auto' ? `Auto LAN (/${lanPfx})` : (subPrefix === 'custom' ? 'Custom CIDRs' : `Override /${subPrefix}`);
+          dispSubnet.textContent = `${modeLabel} → ${activeRoutes}`;
+        }
+        if (subnetBadgePill) {
+          subnetBadgePill.textContent = subPrefix === 'custom' ? 'Custom' : `/${subPrefix === 'auto' ? lanPfx : subPrefix}`;
+        }
+        if (subnetStatePill) {
+          if (isLoggedIn) {
+            subnetStatePill.className = `mn-pill mn-pill-mono ${data.share_lan ? 'mn-pill-good' : 'mn-pill-neutral'}`;
+            subnetStatePill.textContent = data.share_lan ? 'Advertising' : 'Idle';
+          } else {
+            subnetStatePill.className = 'mn-pill mn-pill-mono mn-pill-info';
+            subnetStatePill.textContent = 'Pre-config';
+          }
+        }
+
+        const dispExitIp = document.getElementById('disp_ts_exit_node_ip');
+        if (dispExitIp) {
+          const ex = data.exit_node_ip || '';
+          if (!ex) {
+            dispExitIp.textContent = 'Direct WAN (No remote exit node)';
+          } else if (ex === 'auto:any') {
+            dispExitIp.textContent = 'Auto Select Nearest Exit Node (auto:any)';
+          } else {
+            const matched = (data.exit_nodes || []).find(n => n.ip === ex || n.id === ex || n.name === ex);
+            dispExitIp.textContent = matched ? `${matched.name} (${matched.ip})` : ex;
+          }
+        }
+
+        const dispNf = document.getElementById('disp_ts_netfilter');
+        if (dispNf) {
+          const nf = data.netfilter_mode || 'on';
+          const nfMap = {
+            on: 'on • Managed Tailscale firewall rules',
+            nodivert: 'nodivert • Keep OpenWrt firewall chains',
+            off: 'off • Disabled (manual routing rules)'
+          };
+          dispNf.textContent = nfMap[nf] || nf;
         }
 
         renderTailscaleAccount(data);
@@ -19727,6 +20143,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const url = data.auth_url || '';
 
         if (url) {
+          setTailscaleLoginState(false);
           updateTailscaleWebLoginUrl(url);
           showToast('Login URL generated! Click icon to open.', 'success');
           return;
@@ -19820,28 +20237,137 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function applyTailscalePrefs() {
-      const shareLan = document.getElementById('tsShareLan') ? document.getElementById('tsShareLan').checked : true;
-      const exitNode = document.getElementById('tsExitNode') ? document.getElementById('tsExitNode').checked : false;
-      const acceptRoutes = document.getElementById('tsAcceptRoutes') ? document.getElementById('tsAcceptRoutes').checked : true;
-      const sshMode = document.getElementById('tsSshMode') ? document.getElementById('tsSshMode').checked : false;
-      const hostname = document.getElementById('tsHostname') ? (document.getElementById('tsHostname').value || 'Maxnet-Gateway') : 'Maxnet-Gateway';
+      const getChk = (id, def) => document.getElementById(id) ? !!document.getElementById(id).checked : def;
+      const getVal = (id, def) => document.getElementById(id) ? (document.getElementById(id).value || def) : def;
+      const payload = {
+        action: 'set_prefs',
+        share_lan: getChk('tsShareLan', false),
+        subnet_prefix: getVal('tsSubnetPrefix', 'auto'),
+        custom_routes: document.getElementById('tsCustomRoutes') ? (document.getElementById('tsCustomRoutes').value || '') : '',
+        snat_subnet_routes: getChk('tsSnatRoutes', true),
+        stateful_filtering: getChk('tsStatefulFilt', false),
+        exit_node: getChk('tsExitNode', false),
+        exit_node_ip: document.getElementById('tsExitNodeIp') ? (document.getElementById('tsExitNodeIp').value || '') : '',
+        exit_node_allow_lan: getChk('tsExitAllowLan', false),
+        accept_routes: getChk('tsAcceptRoutes', false),
+        accept_dns: getChk('tsAcceptDns', true),
+        ssh: getChk('tsSshMode', false),
+        shields_up: getChk('tsShieldsUp', false),
+        advertise_connector: getChk('tsAdvertiseConnector', false),
+        webclient: getChk('tsWebclient', false),
+        netfilter_mode: getVal('tsNetfilterMode', 'on'),
+        hostname: getVal('tsHostname', 'MAXNET')
+      };
 
       try {
-        await apiFetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'set_prefs',
-            share_lan: shareLan,
-            exit_node: exitNode,
-            accept_routes: acceptRoutes,
-            ssh: sshMode,
-            hostname: hostname
-          })
+          body: JSON.stringify(payload)
         });
-        fetchTailscale();
+        const data = await res.json().catch(() => null);
+        if (!res.ok || (data && data.status === 'error')) {
+          showToast((data && data.message) || 'Failed to apply Tailscale preferences', 'error');
+        } else if (data && data.message) {
+          showToast(data.message, data.deferred ? 'info' : 'success');
+        }
+        await fetchTailscale();
       } catch (e) {
         console.error("applyTailscalePrefs error", e);
+        showToast('Failed to save Tailscale settings', 'error');
+      }
+    }
+
+    async function runTailscaleNetcheck(alreadyOpen = false) {
+      if (!alreadyOpen) {
+        openSettingModal('ts_netcheck');
+        return;
+      }
+      const box = document.getElementById('tsNetcheckModalBody');
+      if (box) box.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-family:var(--font-mono); font-size:12px;">Probing Tailscale DERP relays &amp; STUN NAT traversal...</div>';
+      try {
+        const res = await apiFetch('/cgi-bin/tailscale', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'netcheck' })
+        });
+        const d = await res.json();
+        if (!res.ok || d.status !== 'ok') {
+          if (box) box.innerHTML = `<div style="color:#ef4444; font-size:12px; font-family:var(--font-mono); padding:10px;">${escapeHtml(d.message || 'Netcheck failed')}</div>`;
+          return;
+        }
+        const pref = d.preferred_region;
+        const prefStr = pref ? `${(pref.code || '').toUpperCase()} (${pref.name}) · ${pref.latency_ms ?? '--'} ms` : `Region ${d.preferred_derp || '--'}`;
+        const pill = (ok, yesLbl, noLbl) => `<span class="mn-pill ${ok ? 'mn-pill-good' : 'mn-pill-neutral'}">${escapeHtml(ok ? yesLbl : noLbl)}</span>`;
+        const regs = Array.isArray(d.regions) ? d.regions : [];
+        if (box) {
+          box.innerHTML = `
+            <div style="text-align:left; display:flex; flex-direction:column; gap:10px;">
+              <div style="padding:10px 12px; border-radius:10px; background:var(--surface-sub, rgba(148,163,184,0.08)); border:1px solid var(--border-color, rgba(148,163,184,0.2));">
+                <div style="font-size:10.5px; color:var(--text-dim); font-weight:700; text-transform:uppercase;">Nearest DERP Relay</div>
+                <div style="font-size:14px; font-weight:800; color:var(--text-main); margin-top:2px;">${escapeHtml(prefStr)}</div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+                  ${pill(d.udp, 'UDP OK', 'No UDP')}
+                  ${pill(d.ipv4, 'IPv4 Direct', 'No IPv4')}
+                  ${pill(d.ipv6, 'IPv6 Direct', 'No IPv6')}
+                  ${pill(!d.mapping_varies, 'Easy NAT', 'Hard NAT')}
+                </div>
+                ${d.global_v4 || d.global_v6 ? `<div style="font-size:11px; color:var(--text-dim); font-family:var(--font-mono); margin-top:8px;">${d.global_v4 ? 'v4: ' + escapeHtml(d.global_v4) : ''}${d.global_v4 && d.global_v6 ? ' • ' : ''}${d.global_v6 ? 'v6: ' + escapeHtml(d.global_v6) : ''}</div>` : ''}
+              </div>
+              <div style="font-size:10.5px; color:var(--text-dim); font-weight:700; text-transform:uppercase;">Lowest Latency Relays</div>
+              <div style="max-height:200px; overflow-y:auto; display:flex; flex-direction:column; gap:4px;">
+                ${regs.map(r => `
+                  <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-radius:8px; border:1px solid var(--border-color, rgba(148,163,184,0.16)); font-size:12px;">
+                    <span style="font-weight:600; color:var(--text-main);">${escapeHtml((r.code || '').toUpperCase())} <span style="color:var(--text-dim); font-weight:400;">· ${escapeHtml(r.name)}</span></span>
+                    <span class="mn-pill mn-pill-mono ${r.latency_ms < 80 ? 'mn-pill-good' : (r.latency_ms < 180 ? 'mn-pill-fair' : 'mn-pill-neutral')}">${r.latency_ms} ms</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+      } catch (e) {
+        if (box) box.innerHTML = `<div style="color:#ef4444; font-size:12px;">Netcheck error: ${escapeHtml(e.message)}</div>`;
+      }
+    }
+
+    async function pingTailscalePeer(target, name) {
+      if (!target) return;
+      showToast(`Pinging ${name || target} via Tailscale...`, 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/tailscale', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ping', target })
+        });
+        const d = await res.json();
+        const firstLine = String(d.output || '').split('\n').map(s => s.trim()).filter(Boolean).pop() || d.message || 'No response';
+        showToast(`${name || target}: ${firstLine}`, d.status === 'ok' ? 'success' : 'error', 5000);
+      } catch (e) {
+        showToast(`Ping failed: ${e.message}`, 'error');
+      }
+    }
+
+    async function reauthTailscale() {
+      if (!(await customConfirm('Generate a fresh authentication link to switch Tailscale account or refresh node key?', 'Re-Authenticate Tailscale', 'Continue', false))) return;
+      try {
+        const res = await apiFetch('/cgi-bin/tailscale', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reauth' })
+        });
+        const d = await res.json();
+        if (d.status !== 'ok') {
+          showToast(d.message || 'Re-auth failed', 'error');
+          return;
+        }
+        showToast('Generating fresh login link...', 'info');
+        const token = ++tailscaleLoginPollToken;
+        tailscaleLoginPollCount = 0;
+        clearTimeout(tailscaleLoginPollTimer);
+        tailscaleLoginPollTimer = setTimeout(() => checkTailscaleAuthUrl(token), 1200);
+      } catch (e) {
+        showToast(`Re-auth failed: ${e.message}`, 'error');
       }
     }
 
@@ -26295,6 +26821,13 @@ if (typeof window !== 'undefined') {
     loginTailscaleWithKey,
     restartTailscale,
     applyTailscalePrefs,
+    selectTsSubnetPrefixPreset,
+    onTsCustomRoutesInput,
+    selectTsExitNodeChoice,
+    selectTsNetfilterChoice,
+    runTailscaleNetcheck,
+    pingTailscalePeer,
+    reauthTailscale,
     fetchSmbConfig,
     toggleSmbService,
     saveSmbCredentials,
@@ -26861,6 +27394,13 @@ export {
   loginTailscaleWithKey,
   restartTailscale,
   applyTailscalePrefs,
+  selectTsSubnetPrefixPreset,
+  onTsCustomRoutesInput,
+  selectTsExitNodeChoice,
+  selectTsNetfilterChoice,
+  runTailscaleNetcheck,
+  pingTailscalePeer,
+  reauthTailscale,
   fetchSmbConfig,
   toggleSmbService,
   saveSmbCredentials,

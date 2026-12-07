@@ -414,7 +414,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-              <div class="settings-nav-card" id="card-tailscale" onclick="openSettingPage('acc-tailscale')" data-search="tailscale vpn wireguard remote access mesh exit node subnet router auth key">
+              <div class="settings-nav-card" id="card-tailscale" onclick="openSettingPage('acc-tailscale')" data-search="tailscale vpn wireguard remote access mesh exit node subnet router auth key cidr /24 /16 /8 ssh magicdns derp netcheck snat">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -3197,12 +3197,16 @@
             <div class="settings-card-body">
               <!-- HIDDEN FORM BINDINGS -->
               <div style="display:none;">
-                <input type="text" id="tsHostname" value="Maxnet-Gateway">
+                <input type="text" id="tsHostname" value="MAXNET">
                 <input type="password" id="tsAuthKeyInput" placeholder="tskey-auth-...">
+                <input type="text" id="tsSubnetPrefix" value="auto">
+                <input type="text" id="tsCustomRoutes" value="">
+                <input type="text" id="tsExitNodeIp" value="">
+                <input type="text" id="tsNetfilterMode" value="on">
               </div>
 
-              <!-- NOT INSTALLED OR OFFLINE NOTICE (HIDDEN BY DEFAULT) -->
-              <div id="tsNotInstalledNotice" class="setting-row-item" style="display:none; background:rgba(239,68,68,0.06); border:1px solid rgba(239,68,68,0.2); border-radius:12px;">
+              <!-- NOT INSTALLED NOTICE (HIDDEN BY DEFAULT) -->
+              <div id="tsNotInstalledNotice" class="setting-row-item" style="display:none; background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.24); border-radius:12px;">
                 <div class="setting-label-col">
                   <span class="setting-label-bold" style="color:#ef4444;">Tailscale Not Installed</span>
                   <span class="setting-label-sub">Kernel daemon &lsquo;tailscaled&rsquo; was not found. Install from Package Manager.</span>
@@ -3211,6 +3215,14 @@
                   <button type="button" class="mn-btn mn-btn-primary" onclick="openSettingPage('acc-packages')" style="white-space:nowrap; font-size:11.5px; padding:6px 13px; border-radius:999px;">
                     Open Packages
                   </button>
+                </div>
+              </div>
+
+              <!-- LIVE HEALTH WARNING NOTICE (HIDDEN BY DEFAULT) -->
+              <div id="tsHealthBanner" class="setting-row-item" style="display:none; background:rgba(245,158,11,0.09); border:1px solid rgba(245,158,11,0.28); border-radius:12px; margin-bottom:8px;">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold" style="color:#d97706;">Tailscale Health Notice</span>
+                  <span class="setting-label-sub" id="tsHealthText">--</span>
                 </div>
               </div>
 
@@ -3237,7 +3249,7 @@
                   <span class="setting-label-sub" id="tsUserLoginName">Not connected to a tailnet</span>
                 </div>
                 <div class="setting-control-col">
-                  <div id="tsUserAvatarWrapper" style="width:36px; height:36px; min-width:36px; border-radius:50%; background:var(--card-inner, #161822); border:1px solid rgba(255,255,255,0.12); display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
+                  <div id="tsUserAvatarWrapper" style="width:36px; height:36px; min-width:36px; border-radius:50%; background:var(--card-inner, #161822); border:1px solid var(--border-color, rgba(148,163,184,0.22)); display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
                     <svg id="tsUserAvatarBlank" viewBox="0 0 24 24" style="width:18px; height:18px; fill:none; stroke:var(--text-dim, #71717a); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;">
                       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
                       <circle cx="12" cy="7" r="4"></circle>
@@ -3247,13 +3259,11 @@
                 </div>
               </div>
 
-              <!-- ==================== LOGGED-OUT ONLY SETTINGS ==================== -->
-              <!-- Shown only when Tailscale is NOT signed in or stopped -->
+              <!-- ==================== LOGGED-OUT ONLY AUTH METHODS ==================== -->
               <div id="tsLoggedOutSettings">
                 <div class="setting-section-divider"></div>
                 <div class="setting-section-header">Sign In Methods</div>
 
-                <!-- 1. BROWSER LOGIN ROW (CLEAN STANDARD SETTING ROW) -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Web Browser Login</span>
@@ -3272,7 +3282,6 @@
                   </div>
                 </div>
 
-                <!-- 2. AUTH KEY ROW (CLEAN STANDARD CLICKABLE ROW) -->
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_authkey')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Tailscale Auth Key</span>
@@ -3284,16 +3293,15 @@
                 </div>
               </div>
 
-              <!-- ==================== CONNECTED-ONLY SETTINGS ==================== -->
-              <!-- Shown only when Tailscale IS logged in and running -->
+              <!-- ==================== CONNECTED IDENTITY & PEERS ==================== -->
               <div id="tsConnectedSettings" style="display:none;">
                 <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Node Identity &amp; Mesh</div>
 
-                <!-- ADMIN CONSOLE ROW -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Admin Console</span>
-                    <span class="setting-label-sub">Open in web</span>
+                    <span class="setting-label-sub">Manage ACLs, subnet approvals &amp; key expiry in web panel</span>
                   </div>
                   <div class="setting-control-col">
                     <a href="https://login.tailscale.com/admin" target="_blank" class="round-action-btn" title="Open Admin Console in Browser" style="text-decoration:none;">
@@ -3302,16 +3310,50 @@
                   </div>
                 </div>
 
-                <!-- TAILNET MESH DOMAIN ROW -->
                 <div class="setting-row-item" id="tsDomainRow">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Tailnet Mesh Domain</span>
-                    <span class="setting-label-sub" id="tsTailnetDomain">--</span>
+                    <span class="setting-label-sub" id="tsTailnetDomain" style="font-family:var(--font-mono);">--</span>
                   </div>
                   <div class="setting-control-col">
                     <span class="setting-status-badge badge-active" id="tsMeshNodesBadge">
-                      <span id="tsOnlineCountBadge">1 Online</span> / <span id="tsTotalCountBadge">1 Total</span>
+                      <span id="tsOnlineCountBadge">0 Online</span> / <span id="tsTotalCountBadge">0 Total</span>
                     </span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale IPv4 Address</span>
+                    <span class="setting-label-sub" id="disp_ts_ip" style="font-family:var(--font-mono); color:var(--text-main); font-weight:700;">--</span>
+                    <input type="hidden" id="tsIpAddress" value="">
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn" title="Copy Tailscale IPv4" aria-label="Copy Tailscale IPv4" onclick="const v=(document.getElementById('disp_ts_ip')?.textContent||'').trim(); if(v&&v!=='--'&&v!=='Not Connected'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsIpv6Row">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale IPv6 Address</span>
+                    <span class="setting-label-sub" id="disp_ts_ipv6" style="font-family:var(--font-mono);">--</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn" title="Copy Tailscale IPv6" aria-label="Copy Tailscale IPv6" onclick="const v=(document.getElementById('disp_ts_ipv6')?.textContent||'').trim(); if(v&&v!=='--'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Relay &amp; Key Lifecycle</span>
+                    <span class="setting-label-sub" id="tsDerpSub">--</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="mn-btn" onclick="runTailscaleNetcheck()" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;" title="Run DERP &amp; NAT diagnostics">Netcheck</button>
                   </div>
                 </div>
 
@@ -3325,27 +3367,86 @@
                 <div id="tsDevicesContainer" class="mn-surface-group">
                   <!-- Populated dynamically via renderTailscaleDevices as .setting-row-item -->
                 </div>
+              </div>
 
+              <!-- ==================== SUBNET ROUTER, EXIT NODE & SECURITY (PRE-CONFIG + LIVE) ==================== -->
+              <div id="tsRoutingConfigSection">
                 <div class="setting-section-divider"></div>
+                <div class="setting-section-header">
+                  <span>Subnet Router &amp; LAN Masking</span>
+                  <span class="mn-pill mn-pill-mono mn-pill-neutral" id="tsSubnetStatePill">--</span>
+                </div>
 
-                <!-- FEATURE TOGGLES -->
-                <div class="setting-section-header">Mesh Routing &amp; Security</div>
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Share LAN Subnet (10.0.0.0/24)</span>
-                    <span class="setting-label-sub">Advertise local subnet routes to other nodes in your mesh</span>
+                    <span class="setting-label-bold" id="tsShareLanTitle">Share LAN Subnet</span>
+                    <span class="setting-label-sub" id="tsShareLanSub">Detecting active router LAN IP &amp; subnet...</span>
                   </div>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
-                      <input type="checkbox" id="tsShareLan" checked onchange="applyTailscalePrefs()">
+                      <input type="checkbox" id="tsShareLan" onchange="applyTailscalePrefs()">
                       <span class="toggle-slider"></span>
                     </label>
                   </div>
                 </div>
+
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_subnet')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Subnet Prefix &amp; Custom Routes</span>
+                    <span class="setting-label-sub" id="disp_ts_subnet">Auto LAN (/24) &bull; Change /8, /16, /22, /24 or custom CIDRs</span>
+                  </div>
+                  <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                    <span class="mn-pill mn-pill-mono mn-pill-info" id="tsSubnetBadgePill">/24</span>
+                    <svg viewBox="0 0 24 24" style="width:16px; height:16px; stroke:var(--text-dim); fill:none; stroke-width:2;"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Advertise Exit Node</span>
-                    <span class="setting-label-sub">Route all remote client internet traffic through this gateway</span>
+                    <span class="setting-label-bold">SNAT Subnet Routes</span>
+                    <span class="setting-label-sub">Source-NAT remote tailnet traffic to router LAN IP (no LAN return routes needed)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsSnatRoutes" checked onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Accept Remote Routes</span>
+                    <span class="setting-label-sub">Accept subnet routes advertised by other routers in your tailnet</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsAcceptRoutes" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Stateful Subnet Filtering</span>
+                    <span class="setting-label-sub">Enforce stateful connection tracking for forwarded subnet &amp; exit traffic</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsStatefulFilt" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Exit Node &amp; App Routing</div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Advertise as Exit Node</span>
+                    <span class="setting-label-sub">Route remote tailnet client internet traffic through this router WAN</span>
                   </div>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
@@ -3354,18 +3455,46 @@
                     </label>
                   </div>
                 </div>
+
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_exit_node')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Use Tailnet Exit Node</span>
+                    <span class="setting-label-sub" id="disp_ts_exit_node_ip">Direct WAN (No remote exit node)</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Accept Remote Routes</span>
-                    <span class="setting-label-sub">Accept advertised routes from other tailscale subnet routers</span>
+                    <span class="setting-label-bold">Allow LAN Access During Exit Node</span>
+                    <span class="setting-label-sub">Keep direct local LAN reachability while routing WAN via a remote exit node</span>
                   </div>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
-                      <input type="checkbox" id="tsAcceptRoutes" checked onchange="applyTailscalePrefs()">
+                      <input type="checkbox" id="tsExitAllowLan" onchange="applyTailscalePrefs()">
                       <span class="toggle-slider"></span>
                     </label>
                   </div>
                 </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">App Connector</span>
+                    <span class="setting-label-sub">Offer this router as a domain-based App Connector inside your tailnet</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsAdvertiseConnector" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Access, DNS &amp; Security</div>
+
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Tailscale SSH</span>
@@ -3379,14 +3508,62 @@
                   </div>
                 </div>
 
-                <div class="setting-section-divider"></div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">MagicDNS &amp; Tailnet DNS</span>
+                    <span class="setting-label-sub">Accept MagicDNS names &amp; tailnet DNS configuration from admin console</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsAcceptDns" checked onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
 
-                <!-- NODE CONFIGURATION -->
-                <div class="setting-section-header">Node Details</div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Shields Up (Block Incoming)</span>
+                    <span class="setting-label-sub">Reject all incoming connections from tailnet peers to this gateway</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsShieldsUp" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale Web Console (:5252)</span>
+                    <span class="setting-label-sub" id="tsWebclientSub">Serve Tailscale management interface over Tailnet IP port 5252</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsWebclient" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_netfilter')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Firewall Netfilter Mode</span>
+                    <span class="setting-label-sub" id="disp_ts_netfilter">on &bull; Managed Tailscale firewall rules</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Node Details &amp; Diagnostics</div>
+
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_hostname')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Node Hostname</span>
-                    <span class="setting-label-sub" id="disp_ts_hostname">Maxnet-Gateway</span>
+                    <span class="setting-label-sub" id="disp_ts_hostname">--</span>
                   </div>
                   <div class="setting-arrow-col">
                     <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -3395,17 +3572,17 @@
 
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Tailscale IPv4 Address</span>
-                    <span class="setting-label-sub" id="disp_ts_ip" style="font-family:var(--font-mono); color:var(--text-main); font-weight:700;">--</span>
-                    <input type="hidden" id="tsIpAddress" value="">
+                    <span class="setting-label-bold">DERP &amp; NAT Netcheck</span>
+                    <span class="setting-label-sub">Measure latency to nearest Tailscale DERP relays &amp; NAT mapping type</span>
                   </div>
                   <div class="setting-control-col">
-                    <button type="button" class="round-action-btn" title="Copy Tailscale IP" aria-label="Copy Tailscale IP" onclick="const v=(document.getElementById('disp_ts_ip')?.textContent||'').trim(); if(v&&v!=='--'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
-                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    </button>
+                    <button type="button" class="mn-btn" onclick="runTailscaleNetcheck()" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;">Run Netcheck</button>
                   </div>
                 </div>
+              </div>
 
+              <!-- ==================== CONNECTED ONLY: AUTHKEY & SERVICE ACTIONS ==================== -->
+              <div id="tsConnectedServiceActions" style="display:none;">
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_authkey')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Change Auth Key</span>
@@ -3417,9 +3594,18 @@
                 </div>
 
                 <div class="setting-section-divider"></div>
-
-                <!-- SERVICE CONTROLS -->
                 <div class="setting-section-header">Service Controls</div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Re-Authenticate Node</span>
+                    <span class="setting-label-sub">Force fresh login link to switch Tailnet account or refresh key expiry</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="mn-btn" onclick="reauthTailscale()" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;">Re-Auth</button>
+                  </div>
+                </div>
+
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Restart Tailscale Service</span>

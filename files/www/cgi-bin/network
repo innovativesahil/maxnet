@@ -425,6 +425,7 @@ if [ "$ACTION" = "set" ]; then
             /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
             /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
             [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+            type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$EFF_IP" "$EFF_MASK" >/dev/null 2>&1 || true
         else
             /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
             [ $reload_v6 -eq 1 ] && { /etc/init.d/network reload >/dev/null 2>&1 || true; /etc/init.d/odhcpd restart >/dev/null 2>&1 || true; }

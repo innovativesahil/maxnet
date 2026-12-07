@@ -15,10 +15,43 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
 PREFS_FILE="/etc/tailscale_prefs.json"
+[ -r /usr/lib/maxnet/net_helpers.sh ] && { type ipv4_calc_cidr >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true; }
+
 LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
-LAN_CIDR=$(get_runtime_lan_cidr 2>/dev/null)
-[ -z "$LAN_CIDR" ] && LAN_CIDR="${LAN_IP%.*}.0/24"
+[ -n "$LAN_IP" ] || LAN_IP="10.0.0.1"
+LAN_PREFIX=$(type get_runtime_lan_prefix >/dev/null 2>&1 && get_runtime_lan_prefix "$LAN_IP" || echo "24")
+case "$LAN_PREFIX" in [1-9]|[12][0-9]|3[0-2]) ;; *) LAN_PREFIX=24 ;; esac
+LAN_NETMASK=$(type prefix_to_mask >/dev/null 2>&1 && prefix_to_mask "$LAN_PREFIX" || echo "255.255.255.0")
+AUTO_LAN_CIDR=$(get_runtime_lan_cidr "$LAN_PREFIX" "$LAN_IP" 2>/dev/null)
+[ -n "$AUTO_LAN_CIDR" ] || AUTO_LAN_CIDR="${LAN_IP%.*}.0/24"
+
+SAVED_PREFS_JSON="{}"
+if [ -f "$PREFS_FILE" ]; then
+    RAW_PREFS=$(cat "$PREFS_FILE" 2>/dev/null)
+    printf '%s' "$RAW_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 && SAVED_PREFS_JSON="$RAW_PREFS"
+fi
+SAVED_PREFIX=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.subnet_prefix // "auto"' 2>/dev/null)
+[ -n "$SAVED_PREFIX" ] || SAVED_PREFIX="auto"
+SAVED_CUSTOM_ROUTES=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.custom_routes // ""' 2>/dev/null)
+LAN_CIDR=$(type resolve_tailscale_routes >/dev/null 2>&1 && resolve_tailscale_routes "$SAVED_PREFIX" "$SAVED_CUSTOM_ROUTES" "$LAN_IP" "$LAN_PREFIX" || printf '%s' "$AUTO_LAN_CIDR")
+[ -n "$LAN_CIDR" ] || LAN_CIDR="$AUTO_LAN_CIDR"
+
+tailscale_local_prefs() {
+    [ -S /var/run/tailscale/tailscaled.sock ] || return 1
+    curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/prefs 2>/dev/null
+}
+
+default_ts_hostname() {
+    local h
+    h=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    h=$(printf '%s' "$h" | tr -cd 'A-Za-z0-9.-')
+    [ -n "$h" ] && [ "${#h}" -le 63 ] || h="MAXNET"
+    printf '%s' "$h"
+}
+
+save_ts_prefs_atomic() {
+    printf '%s\n' "$1" > "${PREFS_FILE}.tmp" && mv -f "${PREFS_FILE}.tmp" "$PREFS_FILE"
+}
 
 ensure_tailscale_daemon() {
     if [ -S /var/run/tailscale/tailscaled.sock ]; then
@@ -37,41 +70,248 @@ ensure_tailscale_daemon() {
     return 1
 }
 
-if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
-    SHARE_LAN=$(echo "$POST_DATA" | jq -r '.share_lan // empty' 2>/dev/null)
-    EXIT_NODE=$(echo "$POST_DATA" | jq -r '.exit_node // empty' 2>/dev/null)
-    ACCEPT_ROUTES=$(echo "$POST_DATA" | jq -r '.accept_routes // empty' 2>/dev/null)
-    SSH_MODE=$(echo "$POST_DATA" | jq -r '.ssh // empty' 2>/dev/null)
-    HOSTNAME=$(echo "$POST_DATA" | jq -r '.hostname // empty' 2>/dev/null)
-    [ -z "$HOSTNAME" ] && HOSTNAME="MAXNET"
-
-    case "$HOSTNAME" in
-        ''|*[!A-Za-z0-9.-]*) HOSTNAME="MAXNET" ;;
-    esac
-    [ "${#HOSTNAME}" -gt 63 ] && HOSTNAME="MAXNET"
-
-    set -- set --snat-subnet-routes=true
-    if [ "$SHARE_LAN" = "true" ]; then
-        set -- "$@" "--advertise-routes=$LAN_CIDR"
-    else
-        set -- "$@" --advertise-routes=
+if [ "$ACTION" = "netcheck" ]; then
+    NC_JSON=$(tailscale netcheck --format=json 2>/dev/null)
+    if [ -z "$NC_JSON" ] || ! printf '%s' "$NC_JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        echo '{"status":"error","message":"Tailscale netcheck failed. Check internet uplink or daemon."}'
+        exit 0
     fi
-    [ "$EXIT_NODE" = "true" ] && set -- "$@" --advertise-exit-node=true || set -- "$@" --advertise-exit-node=false
-    [ "$ACCEPT_ROUTES" = "false" ] && set -- "$@" --accept-routes=false || set -- "$@" --accept-routes=true
-    [ "$SSH_MODE" = "true" ] && set -- "$@" --ssh=true || set -- "$@" --ssh=false
-    set -- "$@" "--hostname=$HOSTNAME"
+    DERP_JSON=$(tailscale debug derp-map 2>/dev/null)
+    [ -n "$DERP_JSON" ] && printf '%s' "$DERP_JSON" | jq -e 'type == "object"' >/dev/null 2>&1 || DERP_JSON="{}"
+    jq -cn --argjson nc "$NC_JSON" --argjson dm "$DERP_JSON" '
+      ($dm.Regions // {}) as $regs |
+      ($nc.RegionLatency // {}) as $rl |
+      ($nc.RegionV6Latency // {}) as $rl6 |
+      ($nc.PreferredDERP // 0 | tostring) as $prefId |
+      ($rl | to_entries | map({
+        id: .key,
+        code: ($regs[.key].RegionCode // ("derp" + .key)),
+        name: ($regs[.key].RegionName // ("Region " + .key)),
+        latency_ms: ((.value / 1000000 * 10 | round) / 10),
+        v6_latency_ms: (if $rl6[.key] then (($rl6[.key] / 1000000 * 10 | round) / 10) else null end)
+      }) | sort_by(.latency_ms)) as $sorted |
+      {
+        status: "ok",
+        udp: ($nc.UDP // false),
+        ipv4: ($nc.IPv4 // false),
+        ipv6: ($nc.IPv6 // false),
+        ipv4_can_send: ($nc.IPv4CanSend // false),
+        ipv6_can_send: ($nc.IPv6CanSend // false),
+        mapping_varies: ($nc.MappingVariesByDestIP // false),
+        upnp: ($nc.UPnP // false),
+        pmp: ($nc.PMP // false),
+        pcp: ($nc.PCP // false),
+        captive_portal: ($nc.CaptivePortal // false),
+        preferred_derp: ($nc.PreferredDERP // 0),
+        preferred_region: (if ($regs[$prefId] // null) != null then {
+          id: $prefId,
+          code: ($regs[$prefId].RegionCode // ("derp" + $prefId)),
+          name: ($regs[$prefId].RegionName // ("Region " + $prefId)),
+          latency_ms: (if $rl[$prefId] then (($rl[$prefId] / 1000000 * 10 | round) / 10) else null end)
+        } else ($sorted[0] // null) end),
+        global_v4: ($nc.GlobalV4 // ""),
+        global_v6: ($nc.GlobalV6 // ""),
+        regions: ($sorted[:10])
+      }'
+    exit 0
+fi
 
-    tailscale "$@" >/tmp/ts_set.log 2>&1
+if [ "$ACTION" = "ping" ]; then
+    TARGET=$(printf '%s' "$POST_DATA" | jq -r '.target // empty' 2>/dev/null)
+    case "$TARGET" in
+        ''|*[!A-Za-z0-9.:_-]*)
+            echo '{"status":"error","message":"Invalid ping target hostname or IP."}'
+            exit 0
+            ;;
+    esac
+    if [ ! -S /var/run/tailscale/tailscaled.sock ]; then
+        echo '{"status":"error","message":"Tailscale daemon is not running."}'
+        exit 0
+    fi
+    PING_OUT=$(tailscale ping --c=3 "$TARGET" 2>&1)
+    PING_RC=$?
+    jq -cn --arg st "$([ $PING_RC -eq 0 ] && echo ok || echo error)" --arg target "$TARGET" --arg out "$PING_OUT" \
+        '{status:$st, target:$target, output:$out, message:(if $st=="ok" then ("Ping completed for " + $target) else $out end)}'
+    exit 0
+fi
 
-    jq -n \
-        --argjson share_lan "$([ "$SHARE_LAN" = "true" ] && echo true || echo false)" \
-        --argjson exit_node "$([ "$EXIT_NODE" = "true" ] && echo true || echo false)" \
-        --argjson accept_routes "$([ "$ACCEPT_ROUTES" = "false" ] && echo false || echo true)" \
-        --argjson ssh "$([ "$SSH_MODE" = "true" ] && echo true || echo false)" \
+if [ "$ACTION" = "sync_routes" ]; then
+    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$LAN_IP" "$LAN_NETMASK"
+    NEW_ROUTE=$(type resolve_tailscale_routes >/dev/null 2>&1 && resolve_tailscale_routes "$SAVED_PREFIX" "$SAVED_CUSTOM_ROUTES" "$LAN_IP" "$LAN_PREFIX" || printf '%s' "$LAN_CIDR")
+    jq -cn --arg cr "$NEW_ROUTE" '{status:"ok", computed_route:$cr, message:("Synchronized subnet route: " + $cr)}'
+    exit 0
+fi
+
+if [ "$ACTION" = "reauth" ]; then
+    if ! ensure_tailscale_daemon; then
+        echo '{"status":"error","message":"Tailscale daemon could not be started."}'
+        exit 0
+    fi
+    : > /tmp/ts_up.log
+    rm -f /tmp/ts_up.exit
+    tailscale up --force-reauth > /tmp/ts_up.log 2>&1 </dev/null &
+    echo $! > /tmp/ts_up.pid
+    echo '{"status":"ok","message":"Re-authentication requested. Generating login link..."}'
+    exit 0
+fi
+
+if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
+    LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || true)
+    printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
+
+    json_bool_pref() {
+        local key="$1" live_expr="$2" def="$3" v=""
+        v=$(printf '%s' "$POST_DATA" | jq -r --arg k "$key" 'if has($k) and (.[$k] != null) then (.[$k] | tostring) else "" end' 2>/dev/null)
+        if [ -z "$v" ]; then
+            v=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r --arg k "$key" 'if has($k) and (.[$k] != null) then (.[$k] | tostring) else "" end' 2>/dev/null)
+        fi
+        if [ -z "$v" ] && [ -n "$live_expr" ]; then
+            v=$(printf '%s' "$LIVE_PREFS" | jq -r "($live_expr) | if . == null then \"\" else tostring end" 2>/dev/null)
+        fi
+        case "$v" in true|1) echo true ;; false|0) echo false ;; *) echo "$def" ;; esac
+    }
+
+    json_str_pref() {
+        local key="$1" live_expr="$2" def="$3" v=""
+        v=$(printf '%s' "$POST_DATA" | jq -r --arg k "$key" 'if has($k) and (.[$k] != null) then (.[$k] | tostring) else "" end' 2>/dev/null)
+        if [ -z "$v" ]; then
+            v=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r --arg k "$key" 'if has($k) and (.[$k] != null) then (.[$k] | tostring) else "" end' 2>/dev/null)
+        fi
+        if [ -z "$v" ] && [ -n "$live_expr" ]; then
+            v=$(printf '%s' "$LIVE_PREFS" | jq -r "($live_expr) | if . == null then \"\" else tostring end" 2>/dev/null)
+        fi
+        [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$def"
+    }
+
+    SHARE_LAN=$(json_bool_pref share_lan '((.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0")) | length) > 0' false)
+    EXIT_NODE=$(json_bool_pref exit_node '((.AdvertiseRoutes // []) | any(. == "0.0.0.0/0" or . == "::/0"))' false)
+    ACCEPT_ROUTES=$(json_bool_pref accept_routes 'if has("RouteAll") then .RouteAll else null end' false)
+    SSH_MODE=$(json_bool_pref ssh 'if has("RunSSH") then .RunSSH else null end' false)
+    ACCEPT_DNS=$(json_bool_pref accept_dns 'if has("CorpDNS") then .CorpDNS else null end' true)
+    SHIELDS_UP=$(json_bool_pref shields_up 'if has("ShieldsUp") then .ShieldsUp else null end' false)
+    SNAT_ROUTES=$(json_bool_pref snat_subnet_routes 'if has("NoSNAT") then (.NoSNAT | not) else null end' true)
+    STATEFUL_FILT=$(json_bool_pref stateful_filtering 'if has("NoStatefulFiltering") then (.NoStatefulFiltering | not) else null end' false)
+    ADV_CONNECTOR=$(json_bool_pref advertise_connector 'if (.AppConnector? | type == "object") and (.AppConnector | has("Advertise")) then .AppConnector.Advertise else null end' false)
+    WEBCLIENT=$(json_bool_pref webclient 'if has("RunWebClient") then .RunWebClient else null end' false)
+    EXIT_ALLOW_LAN=$(json_bool_pref exit_node_allow_lan 'if has("ExitNodeAllowLANAccess") then .ExitNodeAllowLANAccess else null end' false)
+
+    SUBNET_PREFIX=$(json_str_pref subnet_prefix "" "auto")
+    CUSTOM_ROUTES=$(printf '%s' "$POST_DATA" | jq -r 'if has("custom_routes") and (.custom_routes != null) then (.custom_routes | tostring) else "__MISSING__" end' 2>/dev/null)
+    if [ "$CUSTOM_ROUTES" = "__MISSING__" ]; then
+        CUSTOM_ROUTES="$SAVED_CUSTOM_ROUTES"
+    fi
+    EXIT_NODE_IP=$(printf '%s' "$POST_DATA" | jq -r 'if has("exit_node_ip") and (.exit_node_ip != null) then (.exit_node_ip | tostring) else "__MISSING__" end' 2>/dev/null)
+    if [ "$EXIT_NODE_IP" = "__MISSING__" ]; then
+        EXIT_NODE_IP=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.exit_node_ip // "__MISSING__"' 2>/dev/null)
+        [ "$EXIT_NODE_IP" = "__MISSING__" ] && EXIT_NODE_IP=$(printf '%s' "$LIVE_PREFS" | jq -r '.ExitNodeIP // ""' 2>/dev/null)
+    fi
+    NETFILTER_MODE=$(json_str_pref netfilter_mode 'if .NetfilterMode == 0 then "off" elif .NetfilterMode == 1 then "nodivert" elif .NetfilterMode == 2 then "on" else "" end' "on")
+
+    DEF_HOST=$(default_ts_hostname)
+    HOSTNAME=$(printf '%s' "$POST_DATA" | jq -r 'if has("hostname") and (.hostname != null) then (.hostname | tostring) else "" end' 2>/dev/null)
+    if [ -z "$HOSTNAME" ]; then
+        HOSTNAME=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.hostname // ""' 2>/dev/null)
+        [ -z "$HOSTNAME" ] && HOSTNAME=$(printf '%s' "$LIVE_PREFS" | jq -r '.Hostname // ""' 2>/dev/null)
+        [ -z "$HOSTNAME" ] && HOSTNAME="$DEF_HOST"
+    fi
+    case "$HOSTNAME" in
+        ''|*[!A-Za-z0-9.-]*)
+            echo '{"status":"error","message":"Hostname can only contain letters, digits, hyphens, and dots."}'
+            exit 0
+            ;;
+    esac
+    if [ "${#HOSTNAME}" -gt 63 ]; then
+        echo '{"status":"error","message":"Hostname must be 63 characters or fewer."}'
+        exit 0
+    fi
+
+    case "$SUBNET_PREFIX" in
+        auto|custom|8|16|20|22|24|25|26|27|28|29|30) ;;
+        *)
+            echo '{"status":"error","message":"Unsupported subnet prefix preset."}'
+            exit 0
+            ;;
+    esac
+
+    if [ -n "$(printf '%s' "$CUSTOM_ROUTES" | tr -d ' ,\t\r\n')" ]; then
+        CUSTOM_ROUTES=$(normalize_tailscale_routes_csv "$CUSTOM_ROUTES" 2>/dev/null) || {
+            echo '{"status":"error","message":"Invalid CIDR format in custom routes (use comma-separated IPv4/IPv6 CIDRs like 192.168.10.0/24)."}'
+            exit 0
+        }
+    else
+        CUSTOM_ROUTES=""
+        if [ "$SUBNET_PREFIX" = "custom" ]; then
+            echo '{"status":"error","message":"Enter at least one valid CIDR route when using Custom mode."}'
+            exit 0
+        fi
+    fi
+
+    case "$NETFILTER_MODE" in
+        on|nodivert|off) ;;
+        *) NETFILTER_MODE="on" ;;
+    esac
+
+    case "$EXIT_NODE_IP" in
+        ''|auto:any) ;;
+        *[!A-Za-z0-9.:_-]*)
+            echo '{"status":"error","message":"Invalid Exit Node target."}'
+            exit 0
+            ;;
+    esac
+
+    COMPUTED_ROUTE=$(resolve_tailscale_routes "$SUBNET_PREFIX" "$CUSTOM_ROUTES" "$LAN_IP" "$LAN_PREFIX")
+    [ -n "$COMPUTED_ROUTE" ] || COMPUTED_ROUTE="$AUTO_LAN_CIDR"
+
+    PREFS_OUT=$(jq -n \
+        --argjson share_lan "$SHARE_LAN" \
+        --arg subnet_prefix "$SUBNET_PREFIX" \
+        --arg custom_routes "$CUSTOM_ROUTES" \
+        --arg computed_route "$COMPUTED_ROUTE" \
+        --argjson snat_subnet_routes "$SNAT_ROUTES" \
+        --argjson stateful_filtering "$STATEFUL_FILT" \
+        --argjson exit_node "$EXIT_NODE" \
+        --arg exit_node_ip "$EXIT_NODE_IP" \
+        --argjson exit_node_allow_lan "$EXIT_ALLOW_LAN" \
+        --argjson accept_routes "$ACCEPT_ROUTES" \
+        --argjson accept_dns "$ACCEPT_DNS" \
+        --argjson ssh "$SSH_MODE" \
+        --argjson shields_up "$SHIELDS_UP" \
+        --argjson advertise_connector "$ADV_CONNECTOR" \
+        --argjson webclient "$WEBCLIENT" \
+        --arg netfilter_mode "$NETFILTER_MODE" \
         --arg hostname "$HOSTNAME" \
-        '{share_lan: $share_lan, exit_node: $exit_node, accept_routes: $accept_routes, ssh: $ssh, hostname: $hostname}' > "$PREFS_FILE"
+        '{share_lan:$share_lan,subnet_prefix:$subnet_prefix,custom_routes:$custom_routes,computed_route:$computed_route,snat_subnet_routes:$snat_subnet_routes,stateful_filtering:$stateful_filtering,exit_node:$exit_node,exit_node_ip:$exit_node_ip,exit_node_allow_lan:$exit_node_allow_lan,accept_routes:$accept_routes,accept_dns:$accept_dns,ssh:$ssh,shields_up:$shields_up,advertise_connector:$advertise_connector,webclient:$webclient,netfilter_mode:$netfilter_mode,hostname:$hostname}')
+    save_ts_prefs_atomic "$PREFS_OUT"
 
-    echo '{"status": "ok", "message": "Tailscale preferences updated successfully."}'
+    if [ -S /var/run/tailscale/tailscaled.sock ]; then
+        ADV_ARG=""
+        [ "$SHARE_LAN" = "true" ] && ADV_ARG="$COMPUTED_ROUTE"
+        set -- set \
+            "--snat-subnet-routes=$SNAT_ROUTES" \
+            "--stateful-filtering=$STATEFUL_FILT" \
+            "--advertise-routes=$ADV_ARG" \
+            "--advertise-exit-node=$EXIT_NODE" \
+            "--exit-node=$EXIT_NODE_IP" \
+            "--exit-node-allow-lan-access=$EXIT_ALLOW_LAN" \
+            "--accept-routes=$ACCEPT_ROUTES" \
+            "--accept-dns=$ACCEPT_DNS" \
+            "--ssh=$SSH_MODE" \
+            "--shields-up=$SHIELDS_UP" \
+            "--advertise-connector=$ADV_CONNECTOR" \
+            "--netfilter-mode=$NETFILTER_MODE" \
+            "--webclient=$WEBCLIENT" \
+            "--hostname=$HOSTNAME"
+        TS_SET_OUT=$(tailscale "$@" 2>&1)
+        TS_SET_RC=$?
+        printf '%s\n' "$TS_SET_OUT" > /tmp/ts_set.log
+        if [ "$TS_SET_RC" -ne 0 ]; then
+            jq -cn --arg msg "$TS_SET_OUT" '{status:"error", message:("Tailscale rejected preference change: " + $msg)}'
+            exit 0
+        fi
+        jq -cn --arg cr "$COMPUTED_ROUTE" '{status:"ok", deferred:false, computed_route:$cr, message:"Tailscale preferences applied."}'
+    else
+        jq -cn --arg cr "$COMPUTED_ROUTE" '{status:"ok", deferred:true, computed_route:$cr, message:"Preferences saved (will apply when Tailscale service starts)."}'
+    fi
     exit 0
 fi
 
@@ -82,18 +322,19 @@ if [ "$ACTION" = "up" ]; then
     fi
     [ -x /etc/init.d/tailscale ] && /etc/init.d/tailscale enable >/dev/null 2>&1
     KEY=$(echo "$POST_DATA" | jq -r '.authkey // empty' 2>/dev/null)
-    SHARE_LAN=$(echo "$POST_DATA" | jq -r '.share_lan // empty' 2>/dev/null)
-    EXIT_NODE=$(echo "$POST_DATA" | jq -r '.exit_node // empty' 2>/dev/null)
-    ACCEPT_ROUTES=$(echo "$POST_DATA" | jq -r '.accept_routes // empty' 2>/dev/null)
+    SHARE_LAN=$(echo "$POST_DATA" | jq -r 'if has("share_lan") and (.share_lan != null) then (.share_lan | tostring) else "" end' 2>/dev/null)
+    [ -z "$SHARE_LAN" ] && SHARE_LAN=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.share_lan // false' 2>/dev/null)
+    EXIT_NODE=$(echo "$POST_DATA" | jq -r 'if has("exit_node") and (.exit_node != null) then (.exit_node | tostring) else "" end' 2>/dev/null)
+    [ -z "$EXIT_NODE" ] && EXIT_NODE=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.exit_node // false' 2>/dev/null)
+    ACCEPT_ROUTES=$(echo "$POST_DATA" | jq -r 'if has("accept_routes") and (.accept_routes != null) then (.accept_routes | tostring) else "" end' 2>/dev/null)
+    [ -z "$ACCEPT_ROUTES" ] && ACCEPT_ROUTES=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.accept_routes // false' 2>/dev/null)
+    ACCEPT_DNS=$(echo "$POST_DATA" | jq -r 'if has("accept_dns") and (.accept_dns != null) then (.accept_dns | tostring) else "" end' 2>/dev/null)
+    [ -z "$ACCEPT_DNS" ] && ACCEPT_DNS=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r 'if has("accept_dns") then (.accept_dns | tostring) else "true" end' 2>/dev/null)
+    SSH_MODE=$(echo "$POST_DATA" | jq -r 'if has("ssh") and (.ssh != null) then (.ssh | tostring) else "" end' 2>/dev/null)
+    [ -z "$SSH_MODE" ] && SSH_MODE=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.ssh // false' 2>/dev/null)
     HOSTNAME=$(echo "$POST_DATA" | jq -r '.hostname // empty' 2>/dev/null)
-    [ -z "$HOSTNAME" ] && HOSTNAME="MAXNET"
-
-    ROUTES=""
-    [ "$SHARE_LAN" = "true" ] && ROUTES="--advertise-routes=$LAN_CIDR --snat-subnet-routes=true"
-    EXIT_FLAG=""
-    [ "$EXIT_NODE" = "true" ] && EXIT_FLAG="--advertise-exit-node"
-    ACCEPT_FLAG="--accept-routes=true"
-    [ "$ACCEPT_ROUTES" = "false" ] && ACCEPT_FLAG="--accept-routes=false"
+    [ -z "$HOSTNAME" ] && HOSTNAME=$(printf '%s' "$SAVED_PREFS_JSON" | jq -r '.hostname // empty' 2>/dev/null)
+    [ -z "$HOSTNAME" ] && HOSTNAME=$(default_ts_hostname)
 
     case "$HOSTNAME" in
         ''|*[!A-Za-z0-9.-]*) echo '{"status":"error","message":"Invalid Tailscale hostname"}'; exit 0 ;;
@@ -105,16 +346,23 @@ if [ "$ACTION" = "up" ]; then
         : > /tmp/ts_up.log
         rm -f /tmp/ts_up.exit
         if [ -n "$KEY" ]; then
-            [ "$SHARE_LAN" = "true" ] && ROUTES="$LAN_CIDR" || ROUTES=
+            [ "$SHARE_LAN" = "true" ] && ROUTES="$LAN_CIDR" || ROUTES=""
             [ "$EXIT_NODE" = "true" ] && EXIT_FLAG=true || EXIT_FLAG=false
-            [ "$ACCEPT_ROUTES" = "false" ] && ACCEPT_FLAG=false || ACCEPT_FLAG=true
-            set -- up "--authkey=$KEY" "--hostname=$HOSTNAME" "--advertise-routes=$ROUTES" "--advertise-exit-node=$EXIT_FLAG" "--accept-routes=$ACCEPT_FLAG"
-            [ "$(echo "$POST_DATA" | jq -r '.ssh // empty' 2>/dev/null)" = true ] && set -- "$@" --ssh=true || set -- "$@" --ssh=false
+            [ "$ACCEPT_ROUTES" = "true" ] && ACCEPT_FLAG=true || ACCEPT_FLAG=false
+            [ "$ACCEPT_DNS" = "false" ] && DNS_FLAG=false || DNS_FLAG=true
+            [ "$SSH_MODE" = "true" ] && SSH_FLAG=true || SSH_FLAG=false
+            set -- up "--authkey=$KEY" "--hostname=$HOSTNAME" "--advertise-routes=$ROUTES" "--advertise-exit-node=$EXIT_FLAG" "--accept-routes=$ACCEPT_FLAG" "--accept-dns=$DNS_FLAG" "--ssh=$SSH_FLAG"
+            tailscale "$@" > /tmp/ts_up.log 2>&1 </dev/null &
+            echo $! > /tmp/ts_up.pid
         else
-            set -- up
+            (
+                tailscale up > /tmp/ts_up.log 2>&1
+                if [ -f "$PREFS_FILE" ] && [ -S /var/run/tailscale/tailscaled.sock ]; then
+                    sync_tailscale_lan_routes "$LAN_IP" "$LAN_NETMASK" >/dev/null 2>&1 || true
+                fi
+            ) </dev/null >/dev/null 2>&1 &
+            echo $! > /tmp/ts_up.pid
         fi
-        tailscale "$@" > /tmp/ts_up.log 2>&1 </dev/null &
-        echo $! > /tmp/ts_up.pid
     fi
     if [ -n "$KEY" ]; then
         echo '{"status":"ok","message":"Connecting Tailscale with Auth Key..."}'
@@ -147,9 +395,12 @@ if [ "$ACTION" = "restart" ]; then
 fi
 
 if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /usr/sbin/tailscaled ]; then
-    jq -cn '{status:"ok",installed:false,running:false,backend_state:"NotInstalled",online:false,tailscale_ip:"",hostname:"MAXNET",share_lan:false,exit_node:false,accept_routes:true,auth_url:"",user:{},tailnet:"",devices_total:0,devices_online:0,peers:[]}'
+    jq -cn --arg lan_ip "$LAN_IP" --arg lan_pfx "$LAN_PREFIX" --arg lan_mask "$LAN_NETMASK" --arg auto_cidr "$AUTO_LAN_CIDR" --arg cr "$LAN_CIDR" \
+        '{status:"ok",installed:false,running:false,backend_state:"NotInstalled",online:false,tailscale_ip:"",tailscale_ipv6:"",hostname:"MAXNET",lan_ip:$lan_ip,lan_prefix:($lan_pfx|tonumber),lan_netmask:$lan_mask,auto_lan_cidr:$auto_cidr,computed_route:$cr,subnet_prefix:"auto",custom_routes:"",advertise_routes:"",share_lan:false,snat_subnet_routes:true,stateful_filtering:false,exit_node:false,exit_node_ip:"",exit_node_allow_lan:false,accept_routes:false,accept_dns:true,ssh:false,shields_up:false,advertise_connector:false,webclient:false,netfilter_mode:"on",auth_url:"",user:{},tailnet:"",health:[],exit_nodes:[],devices_total:0,devices_online:0,peers:[]}'
     exit 0
 fi
+
+# Note: lines 153-176 handle TS_STATUS / AUTH_URL / saved fallback; preserve them and fuse live localapi prefs cleanly below!
 
 if [ -f "$PREFS_FILE" ]; then
     HAS_LAN=$(jq -r '.share_lan // false' "$PREFS_FILE" 2>/dev/null)
@@ -174,31 +425,164 @@ if [ -f "/tmp/ts_up.log" ]; then
     AUTH_URL=$(grep -o 'https://login\.tailscale\.com/a/[^ "]*' /tmp/ts_up.log | head -n1)
 fi
 
+LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || true)
+printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
+DEF_HOST=$(default_ts_hostname)
+
 if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1; then
-  echo "$TS_STATUS" | jq --arg has_lan "$HAS_LAN" --arg has_exit "$HAS_EXIT" --arg accept_r "$ACCEPT_R" --arg file_auth "$AUTH_URL" '{
-    status: "ok",
-    installed: true,
-    running: ((.BackendState // "Stopped") == "Running"),
-    backend_state: (.BackendState // "Stopped"),
-    online: (if .BackendState == "Running" then (.Self.Online // false) else false end),
-    tailscale_ip: (if .BackendState == "Running" then (.Self.TailscaleIPs[0] // "") else "" end),
-    hostname: (.Self.HostName // "MAXNET"),
-    auth_url: (if .AuthURL and .AuthURL != "" then .AuthURL else $file_auth end),
-    share_lan: ($has_lan == "true"),
-    exit_node: ($has_exit == "true"),
-    accept_routes: ($accept_r == "true"),
-    user: (if .BackendState == "Running" then (.Self.UserID as $uid | .User[$uid | tostring] // {}) else {} end),
-    tailnet: (if .BackendState == "Running" then (.Self.DNSName // "") else "" end),
-    devices_total: (if .BackendState == "Running" then (((.Peer // {}) | length) + 1) else 0 end),
-    devices_online: (if .BackendState == "Running" then ((((.Peer // {}) | to_entries | map(select(.value.Online == true)) | length)) + (if .Self.Online then 1 else 0 end)) else 0 end),
-    peers: (if .BackendState == "Running" then ((.Peer // {}) | to_entries | map({
-      name: .value.HostName,
-      os: .value.OS,
-      ip: .value.TailscaleIPs[0],
-      online: .value.Online,
-      last_seen: .value.LastSeen
-    })) else [] end)
-  }'
+  jq -cn \
+    --argjson ts "$TS_STATUS" \
+    --argjson lp "$LIVE_PREFS" \
+    --argjson sp "$SAVED_PREFS_JSON" \
+    --arg file_auth "$AUTH_URL" \
+    --arg lan_ip "$LAN_IP" \
+    --arg lan_pfx "$LAN_PREFIX" \
+    --arg lan_mask "$LAN_NETMASK" \
+    --arg auto_cidr "$AUTO_LAN_CIDR" \
+    --arg def_host "$DEF_HOST" \
+    --arg saved_prefix "$SAVED_PREFIX" \
+    --arg saved_custom "$SAVED_CUSTOM_ROUTES" \
+    --arg comp_route "$LAN_CIDR" \
+    '
+    (($lp | length) > 0) as $has_lp |
+    (($lp.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0"))) as $lp_routes |
+    (($lp.AdvertiseRoutes // []) | any(. == "0.0.0.0/0" or . == "::/0")) as $lp_exit |
+    (if $has_lp then ($lp_routes | join(","))
+     elif ($sp.share_lan // false) then $comp_route
+     else "" end) as $adv_routes |
+    (if ($lp_routes | length) == 1 and ($sp | has("subnet_prefix") | not) then
+       (($lp_routes[0] | split("/")[1] // "auto") as $p |
+         if ($lp_routes[0] == $auto_cidr) then "auto"
+         elif ($p == "8" or $p == "16" or $p == "20" or $p == "22" or $p == "24" or $p == "25" or $p == "26" or $p == "27" or $p == "28" or $p == "29" or $p == "30") then $p
+         else "custom" end)
+     else $saved_prefix end) as $eff_prefix |
+    (if ($lp_routes | length) > 0 and $eff_prefix == "custom" and ($saved_custom == "") then ($lp_routes | join(",")) else $saved_custom end) as $eff_custom |
+    (if ($ts.BackendState // "Stopped") == "Running" then true else false end) as $is_run |
+    (if ($lp.ExitNodeIP // "") != "" then $lp.ExitNodeIP
+     elif ($lp.ExitNodeID // "") != "" then (
+       ([($ts.Peer // {} | to_entries[] | select(.value.ID == $lp.ExitNodeID) | .value.TailscaleIPs[0])] | .[0]) // $lp.ExitNodeID
+     )
+     else ($sp.exit_node_ip // "") end) as $eff_exit_ip |
+    (($ts.Peer // {}) | to_entries | map({
+      id: .value.ID,
+      name: (.value.HostName // "Peer"),
+      dns_name: (.value.DNSName // ""),
+      os: (.value.OS // "linux"),
+      ip: (.value.TailscaleIPs[0] // ""),
+      ipv6: (.value.TailscaleIPs[1] // ""),
+      online: (.value.Online // false),
+      last_seen: (.value.LastSeen // ""),
+      exit_node: (.value.ExitNode // false),
+      exit_node_option: (.value.ExitNodeOption // false),
+      routes: ((.value.PrimaryRoutes // null) // ((.value.AllowedIPs // []) | map(select((endswith("/32") | not) and (endswith("/128") | not))))),
+      relay: (.value.Relay // ""),
+      cur_addr: (.value.CurAddr // ""),
+      rx_bytes: (.value.RxBytes // 0),
+      tx_bytes: (.value.TxBytes // 0)
+    })) as $peer_list |
+    {
+      status: "ok",
+      installed: true,
+      version: ($ts.Version // ""),
+      running: $is_run,
+      backend_state: ($ts.BackendState // "Stopped"),
+      online: (if $is_run then ($ts.Self.Online // false) else false end),
+      tailscale_ip: (if $is_run then ($ts.Self.TailscaleIPs[0] // "") else "" end),
+      tailscale_ipv6: (if $is_run then ($ts.Self.TailscaleIPs[1] // "") else "" end),
+      hostname: (if ($lp.Hostname // "") != "" then $lp.Hostname
+                 elif ($ts.Self.HostName // "") != "" then $ts.Self.HostName
+                 elif ($sp.hostname // "") != "" then $sp.hostname
+                 else $def_host end),
+      dns_name: ($ts.Self.DNSName // ""),
+      key_expiry: ($ts.Self.KeyExpiry // ""),
+      relay: ($ts.Self.Relay // ""),
+      health: ($ts.Health // []),
+      auth_url: (if ($ts.AuthURL // "") != "" then $ts.AuthURL else $file_auth end),
+      lan_ip: $lan_ip,
+      lan_prefix: ($lan_pfx | tonumber),
+      lan_netmask: $lan_mask,
+      auto_lan_cidr: $auto_cidr,
+      subnet_prefix: $eff_prefix,
+      custom_routes: $eff_custom,
+      computed_route: $comp_route,
+      advertise_routes: $adv_routes,
+      share_lan: (if $has_lp then (($lp_routes | length) > 0) else ($sp.share_lan // false) end),
+      snat_subnet_routes: (if $has_lp then (if ($lp | has("NoSNAT")) then ($lp.NoSNAT | not) else true end) else (if ($sp | has("snat_subnet_routes")) then $sp.snat_subnet_routes else true end) end),
+      stateful_filtering: (if $has_lp then (if ($lp | has("NoStatefulFiltering")) then ($lp.NoStatefulFiltering | not) else false end) else ($sp.stateful_filtering // false) end),
+      exit_node: (if $has_lp then ($lp_exit or ($ts.Self.ExitNodeOption // false)) else ($sp.exit_node // false) end),
+      exit_node_ip: $eff_exit_ip,
+      exit_node_allow_lan: (if $has_lp then ($lp.ExitNodeAllowLANAccess // false) else ($sp.exit_node_allow_lan // false) end),
+      accept_routes: (if $has_lp then ($lp.RouteAll // false) else ($sp.accept_routes // false) end),
+      accept_dns: (if $has_lp then (if ($lp | has("CorpDNS")) then $lp.CorpDNS else true end) else (if ($sp | has("accept_dns")) then $sp.accept_dns else true end) end),
+      ssh: (if $has_lp then ($lp.RunSSH // false) else ($sp.ssh // false) end),
+      shields_up: (if $has_lp then ($lp.ShieldsUp // false) else ($sp.shields_up // false) end),
+      advertise_connector: (if $has_lp then ($lp.AppConnector.Advertise // false) else ($sp.advertise_connector // false) end),
+      webclient: (if $has_lp then ($lp.RunWebClient // false) else ($sp.webclient // false) end),
+      netfilter_mode: (if $has_lp then (if $lp.NetfilterMode == 0 then "off" elif $lp.NetfilterMode == 1 then "nodivert" else "on" end) else ($sp.netfilter_mode // "on") end),
+      user: (if $is_run then ($ts.Self.UserID as $uid | ($ts.User[$uid | tostring] // ($lp.Config.UserProfile // {}))) else {} end),
+      tailnet: (if $is_run then ($ts.CurrentTailnet.MagicDNSSuffix // $ts.Self.DNSName // "") else "" end),
+      tailnet_name: (if $is_run then ($ts.CurrentTailnet.Name // "") else "" end),
+      magic_dns_enabled: (if $is_run then ($ts.CurrentTailnet.MagicDNSEnabled // false) else false end),
+      exit_nodes: ($peer_list | map(select(.exit_node_option == true)) | map({id, name, ip, os, online, active: (.exit_node or ($eff_exit_ip != "" and .ip == $eff_exit_ip))})),
+      devices_total: (if $is_run then (($peer_list | length) + 1) else 0 end),
+      devices_online: (if $is_run then (($peer_list | map(select(.online == true)) | length) + (if ($ts.Self.Online // false) then 1 else 0 end)) else 0 end),
+      peers: (if $is_run then $peer_list else [] end)
+    }'
 else
-  jq -cn --arg auth_url "$AUTH_URL" --arg has_lan "$HAS_LAN" --arg has_exit "$HAS_EXIT" --arg accept_r "$ACCEPT_R" '{status:"ok",installed:true,running:false,backend_state:"Stopped",online:false,tailscale_ip:"",hostname:"MAXNET",share_lan:($has_lan=="true"),exit_node:($has_exit=="true"),accept_routes:($accept_r=="true"),auth_url:$auth_url,user:{},tailnet:"",devices_total:0,devices_online:0,peers:[]}'
+  jq -cn \
+    --arg auth_url "$AUTH_URL" \
+    --argjson sp "$SAVED_PREFS_JSON" \
+    --arg lan_ip "$LAN_IP" \
+    --arg lan_pfx "$LAN_PREFIX" \
+    --arg lan_mask "$LAN_NETMASK" \
+    --arg auto_cidr "$AUTO_LAN_CIDR" \
+    --arg def_host "$DEF_HOST" \
+    --arg saved_prefix "$SAVED_PREFIX" \
+    --arg saved_custom "$SAVED_CUSTOM_ROUTES" \
+    --arg comp_route "$LAN_CIDR" \
+    '{
+      status:"ok",
+      installed:true,
+      version:"",
+      running:false,
+      backend_state:"Stopped",
+      online:false,
+      tailscale_ip:"",
+      tailscale_ipv6:"",
+      hostname:(if ($sp.hostname // "") != "" then $sp.hostname else $def_host end),
+      dns_name:"",
+      key_expiry:"",
+      relay:"",
+      health:[],
+      auth_url:$auth_url,
+      lan_ip:$lan_ip,
+      lan_prefix:($lan_pfx|tonumber),
+      lan_netmask:$lan_mask,
+      auto_lan_cidr:$auto_cidr,
+      subnet_prefix:$saved_prefix,
+      custom_routes:$saved_custom,
+      computed_route:$comp_route,
+      advertise_routes:(if ($sp.share_lan // false) then $comp_route else "" end),
+      share_lan:($sp.share_lan // false),
+      snat_subnet_routes:(if ($sp | has("snat_subnet_routes")) then $sp.snat_subnet_routes else true end),
+      stateful_filtering:($sp.stateful_filtering // false),
+      exit_node:($sp.exit_node // false),
+      exit_node_ip:($sp.exit_node_ip // ""),
+      exit_node_allow_lan:($sp.exit_node_allow_lan // false),
+      accept_routes:($sp.accept_routes // false),
+      accept_dns:(if ($sp | has("accept_dns")) then $sp.accept_dns else true end),
+      ssh:($sp.ssh // false),
+      shields_up:($sp.shields_up // false),
+      advertise_connector:($sp.advertise_connector // false),
+      webclient:($sp.webclient // false),
+      netfilter_mode:($sp.netfilter_mode // "on"),
+      user:{},
+      tailnet:"",
+      tailnet_name:"",
+      magic_dns_enabled:false,
+      exit_nodes:[],
+      devices_total:0,
+      devices_online:0,
+      peers:[]
+    }'
 fi

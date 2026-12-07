@@ -19,15 +19,34 @@ get_runtime_lan_ip() {
     printf '%s' "$ip"
 }
 
-get_runtime_lan_cidr() {
-    local cidr ip
-    cidr=$(ip -4 route show dev br-lan proto kernel scope link 2>/dev/null | awk '{print $1; exit}')
-    if [ -n "$cidr" ]; then
-        printf '%s' "$cidr"
-        return 0
+get_runtime_lan_prefix() {
+    local ip pfx mask mode
+    ip="${1:-$(get_runtime_lan_ip)}"
+    pfx=$(ip -4 -o addr show 2>/dev/null | awk -v ip="$ip" '$4 ~ ("^" ip "/") {split($4,a,"/"); print a[2]; exit}')
+    if [ -z "$pfx" ]; then
+        mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null)
+        if [ "$mode" = "repeater" ]; then
+            mask=$(uci -q get network.repeater_bridge.netmask 2>/dev/null)
+        fi
+        [ -n "$mask" ] || mask=$(uci -q get network.lan.netmask 2>/dev/null)
+        pfx=$(mask_to_prefix "${mask:-255.255.255.0}")
     fi
-    ip=$(get_runtime_lan_ip)
-    printf '%s.0/24' "${ip%.*}"
+    case "$pfx" in
+        [1-9]|[12][0-9]|3[0-2]) ;;
+        *) pfx=24 ;;
+    esac
+    printf '%s' "$pfx"
+}
+
+get_runtime_lan_cidr() {
+    local pfx="${1:-}" ip="${2:-}"
+    [ -n "$ip" ] || ip=$(get_runtime_lan_ip)
+    if [ -n "$pfx" ]; then
+        pfx=$(mask_to_prefix "$pfx")
+    else
+        pfx=$(get_runtime_lan_prefix "$ip")
+    fi
+    ipv4_calc_cidr "$ip" "$pfx"
 }
 
 # Emit space-separated "<port_no>=<label>:<is_wifi>" pairs read dynamically from sysfs brport.
@@ -137,6 +156,155 @@ sync_router_identity_hosts() {
     fi
 }
 
+
+# Convert dotted IPv4 netmask or numeric string to CIDR prefix length (1..32, default 24).
+mask_to_prefix() {
+    awk -v m="${1:-255.255.255.0}" '
+        BEGIN {
+            if (m ~ /^[0-9]+$/) {
+                p = int(m)
+                print (p >= 1 && p <= 32 ? p : 24)
+                exit
+            }
+            if (split(m, o, ".") != 4) { print 24; exit }
+            bits = 0; seen_zero = 0
+            for (i = 1; i <= 4; i++) {
+                v = o[i] + 0
+                if (o[i] !~ /^[0-9]+$/ || v < 0 || v > 255) { print 24; exit }
+                for (b = 7; b >= 0; b--) {
+                    p2 = 2 ^ b
+                    if (v >= p2) {
+                        if (seen_zero) { print 24; exit }
+                        bits++; v -= p2
+                    } else {
+                        seen_zero = 1
+                    }
+                }
+            }
+            print (bits >= 1 && bits <= 32 ? bits : 24)
+        }
+    '
+}
+
+# Compute canonical <network>/<prefix> CIDR for any IPv4 address and prefix length (1..32).
+ipv4_calc_cidr() {
+    local ip="${1:-10.0.0.1}" pfx="${2:-24}"
+    awk -v ip="$ip" -v p="$pfx" '
+        BEGIN {
+            p = int(p + 0)
+            if (p < 1 || p > 32) p = 24
+            if (split(ip, a, ".") != 4) { print "10.0.0.0/24"; exit 1 }
+            for (i = 1; i <= 4; i++) {
+                if (a[i] !~ /^[0-9]+$/ || a[i] + 0 < 0 || a[i] + 0 > 255) {
+                    print "10.0.0.0/24"; exit 1
+                }
+            }
+            ip_int = ((a[1] + 0) * 16777216) + ((a[2] + 0) * 65536) + ((a[3] + 0) * 256) + (a[4] + 0)
+            sz = 2 ^ (32 - p)
+            net = int(ip_int / sz) * sz
+            o1 = int(net / 16777216) % 256
+            o2 = int(net / 65536) % 256
+            o3 = int(net / 256) % 256
+            o4 = int(net) % 256
+            printf "%d.%d.%d.%d/%d\n", o1, o2, o3, o4, p
+        }
+    '
+}
+
+# Validate and canonicalize comma- or whitespace-separated IPv4/IPv6 subnet CIDRs for Tailscale.
+normalize_tailscale_routes_csv() {
+    local raw="$1" out="" seen="," item addr pfx canon
+    raw=$(printf '%s' "$raw" | tr ' \t\r\n' ',,,,')
+    for item in $(printf '%s' "$raw" | tr ',' ' '); do
+        [ -n "$item" ] || continue
+        case "$item" in
+            0.0.0.0/0|::/0)
+                return 1
+                ;;
+            *.*.*.*/*)
+                addr="${item%%/*}"
+                pfx="${item#*/}"
+                case "$pfx" in ''|*[!0-9]*) return 1 ;; esac
+                [ "$pfx" -ge 1 ] 2>/dev/null && [ "$pfx" -le 32 ] 2>/dev/null || return 1
+                canon=$(ipv4_calc_cidr "$addr" "$pfx" 2>/dev/null) || return 1
+                ;;
+            *:*/*)
+                addr="${item%%/*}"
+                pfx="${item#*/}"
+                case "$pfx" in ''|*[!0-9]*) return 1 ;; esac
+                [ "$pfx" -ge 1 ] 2>/dev/null && [ "$pfx" -le 128 ] 2>/dev/null || return 1
+                canon="$item"
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+        case "$seen" in
+            *,"$canon",*) ;;
+            *) seen="${seen}${canon},"; out="${out}${out:+,}${canon}" ;;
+        esac
+    done
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# Resolve effective advertised Tailscale routes from prefix preset ("auto", 8..30, "custom") and live LAN IP.
+resolve_tailscale_routes() {
+    local pmode="${1:-auto}" custom_csv="${2:-}" ip="${3:-}" lan_pfx="${4:-}"
+    [ -n "$ip" ] || ip=$(get_runtime_lan_ip)
+    [ -n "$lan_pfx" ] || lan_pfx=$(get_runtime_lan_prefix "$ip")
+    case "$pmode" in
+        custom)
+            if [ -n "$custom_csv" ] && normalize_tailscale_routes_csv "$custom_csv" 2>/dev/null; then
+                return 0
+            fi
+            ipv4_calc_cidr "$ip" "$lan_pfx"
+            ;;
+        auto|'')
+            ipv4_calc_cidr "$ip" "$lan_pfx"
+            ;;
+        [1-9]|[12][0-9]|3[0-2])
+            ipv4_calc_cidr "$ip" "$pmode"
+            ;;
+        *)
+            ipv4_calc_cidr "$ip" "$lan_pfx"
+            ;;
+    esac
+}
+
+# Keep Tailscale advertised LAN subnet synchronized when router IP or netmask changes.
+sync_tailscale_lan_routes() {
+    local ip="${1:-$(get_runtime_lan_ip)}" mask="${2:-}" prefs_file="/etc/tailscale_prefs.json"
+    local lan_pfx pmode share_lan custom_csv new_cidr cur_json
+    [ -n "$mask" ] && lan_pfx=$(mask_to_prefix "$mask") || lan_pfx=$(get_runtime_lan_prefix "$ip")
+    if [ ! -f "$prefs_file" ]; then
+        if [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1; then
+            local live_routes
+            live_routes=$(curl -s --max-time 1 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/prefs 2>/dev/null | jq -r '(.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0")) | join(",")' 2>/dev/null)
+            case "$live_routes" in ""|*,*) return 0 ;; esac
+            pmode="${live_routes##*/}"
+            case "$pmode" in [1-9]|[12][0-9]|3[0-2]) ;; *) pmode="auto" ;; esac
+            new_cidr=$(resolve_tailscale_routes "$pmode" "" "$ip" "$lan_pfx")
+            [ -n "$new_cidr" ] && tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+    pmode=$(jq -r '.subnet_prefix // "auto"' "$prefs_file" 2>/dev/null)
+    share_lan=$(jq -r '.share_lan // false' "$prefs_file" 2>/dev/null)
+    custom_csv=$(jq -r '.custom_routes // ""' "$prefs_file" 2>/dev/null)
+    [ "$pmode" = "custom" ] && return 0
+    new_cidr=$(resolve_tailscale_routes "$pmode" "$custom_csv" "$ip" "$lan_pfx")
+    [ -n "$new_cidr" ] || return 0
+
+    cur_json=$(jq --arg cr "$new_cidr" '.computed_route = $cr' "$prefs_file" 2>/dev/null)
+    if [ -n "$cur_json" ]; then
+        printf '%s\n' "$cur_json" > "${prefs_file}.tmp" && mv -f "${prefs_file}.tmp" "$prefs_file"
+    fi
+
+    if [ "$share_lan" = "true" ] && [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1; then
+        tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
+    fi
+}
 
 # Convert CIDR prefix length (8..30) to dotted IPv4 netmask.
 prefix_to_mask() {
@@ -506,6 +674,7 @@ apply_repeater_bridge_live() {
         /etc/init.d/relayd start >/dev/null 2>&1 || true
     fi
     sync_router_identity_hosts "$w_ip" >/dev/null 2>&1 || true
+    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true
     [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     [ "$drop_changed" -eq 1 ] && ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
@@ -566,6 +735,7 @@ teardown_repeater_to_stage1() {
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
     /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
     /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
+    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$restore_ip" "$restore_mask" >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
 }
