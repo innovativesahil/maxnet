@@ -1,1066 +1,1016 @@
-/**
- * @typedef {object} PathItem
- * @property {"Dir"|"SymlinkDir"|"File"|"SymlinkFile"} path_type
- * @property {string} name
- * @property {number} mtime
- * @property {number} size
- */
+/* ==============================================================================
+   MAXNET PORT 5000 FILE MANAGER (MATCHES IN-APP #acc-file-manager EXPERIENCE)
+   ============================================================================== */
 
-/**
- * @typedef {object} DATA
- * @property {string} href
- * @property {string} uri_prefix
- * @property {"Index" | "Edit" | "View"} kind
- * @property {PathItem[]} paths
- * @property {boolean} allow_upload
- * @property {boolean} allow_delete
- * @property {boolean} allow_search
- * @property {boolean} allow_archive
- * @property {boolean} auth
- * @property {string} user
- * @property {boolean} dir_exists
- * @property {string} editable
- */
-
-var DUFS_MAX_UPLOADINGS = 1;
-
-/**
- * @type {DATA} DATA
- */
 var DATA;
-
-/**
- * @type {string}
- */
-var DIR_EMPTY_NOTE;
-
-/**
- * @type {PARAMS}
- * @typedef {object} PARAMS
- * @property {string} q
- * @property {string} sort
- * @property {string} order
- */
 const PARAMS = Object.fromEntries(new URLSearchParams(window.location.search).entries());
-
-const IFRAME_FORMATS = [
-  ".pdf",
-  ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg",
-  ".mp4", ".mov", ".avi", ".wmv", ".flv", ".webm",
-  ".mp3", ".ogg", ".wav", ".m4a",
-];
-
-const MAX_SUBPATHS_COUNT = 1000;
+const MAX_UPLOAD_CONCURRENCY = 1;
+const selectedItems = new Set();
 
 const ICONS = {
-  dir: `<svg height="16" viewBox="0 0 14 16" width="14"><path fill-rule="evenodd" d="M13 4H7V3c0-.66-.31-1-1-1H1c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM6 4H1V3h5v1z"></path></svg>`,
-  symlinkFile: `<svg height="16" viewBox="0 0 12 16" width="12"><path fill-rule="evenodd" d="M8.5 1H1c-.55 0-1 .45-1 1v12c0 .55.45 1 1 1h10c.55 0 1-.45 1-1V4.5L8.5 1zM11 14H1V2h7l3 3v9zM6 4.5l4 3-4 3v-2c-.98-.02-1.84.22-2.55.7-.71.48-1.19 1.25-1.45 2.3.02-1.64.39-2.88 1.13-3.73.73-.84 1.69-1.27 2.88-1.27v-2H6z"></path></svg>`,
-  symlinkDir: `<svg height="16" viewBox="0 0 14 16" width="14"><path fill-rule="evenodd" d="M13 4H7V3c0-.66-.31-1-1-1H1c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM1 3h5v1H1V3zm6 9v-2c-.98-.02-1.84.22-2.55.7-.71.48-1.19 1.25-1.45 2.3.02-1.64.39-2.88 1.13-3.73C4.86 8.43 5.82 8 7.01 8V6l4 3-4 3H7z"></path></svg>`,
-  file: `<svg height="16" viewBox="0 0 12 16" width="12"><path fill-rule="evenodd" d="M6 5H2V4h4v1zM2 8h7V7H2v1zm0 2h7V9H2v1zm0 2h7v-1H2v1zm10-7.5V14c0 .55-.45 1-1 1H1c-.55 0-1-.45-1-1V2c0-.55.45-1 1-1h7.5L12 4.5zM11 5L8 2H1v12h10V5z"></path></svg>`,
-  download: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5z"/><path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708l3 3z"/></svg>`,
-  move: `<svg width="16" height="16" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M1.5 1.5A.5.5 0 0 0 1 2v4.8a2.5 2.5 0 0 0 2.5 2.5h9.793l-3.347 3.346a.5.5 0 0 0 .708.708l4.2-4.2a.5.5 0 0 0 0-.708l-4-4a.5.5 0 0 0-.708.708L13.293 8.3H3.5A1.5 1.5 0 0 1 2 6.8V2a.5.5 0 0 0-.5-.5z"/></svg>`,
-  edit: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>`,
-  delete: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.854 7.146a.5.5 0 1 0-.708.708L7.293 9l-1.147 1.146a.5.5 0 0 0 .708.708L8 9.707l1.146 1.147a.5.5 0 0 0 .708-.708L8.707 9l1.147-1.146a.5.5 0 0 0-.708-.708L8 8.293 6.854 7.146z"/><path d="M14 14V4.5L9.5 0H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2zM9.5 3A1.5 1.5 0 0 0 11 4.5h2V14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1h5.5v2z"/></svg>`,
-  view: `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 0a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2zm0 1h8a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1"/></svg>`,
-}
-
-/**
- * @type Map<string, Uploader>
- */
-const failUploaders = new Map();
-
-/**
- * @type Element
- */
-let $pathsTable;
-/**
- * @type Element
- */
-let $pathsTableHead;
-/**
- * @type Element
- */
-let $pathsTableBody;
-/**
- * @type Element
- */
-let $uploadersTable;
-/**
- * @type Element
- */
-let $emptyFolder;
-/**
- * @type Element
- */
-let $editor;
-/**
- * @type Element
- */
-let $loginBtn;
-/**
- * @type Element
- */
-let $logoutBtn;
-/**
- * @type Element
- */
-let $userName;
-
-// manage unload event to prevent leaving with uploads in progress
-const beforeUnloadHandler = (event) => {
-  if (Uploader.queues.length > 0 || Uploader.runnings > 0) {
-    event.preventDefault();
-    event.returnValue = '';
-    return ''; // for some browsers
-  }
+  folder: '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  file: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
 };
 
-// Produce table when window loads
-window.addEventListener("DOMContentLoaded", async () => {
-  const $indexData = document.getElementById('index-data');
-  if (!$indexData) {
-    alert("No data");
-    return;
-  }
+let uploadQueue = [];
+let uploadActive = false;
+let modalConfirmCb = null;
+let pickerState = { mode: 'copy', items: [], path: '' };
+let cachedInfo = null;
 
-  DATA = JSON.parse(decodeBase64($indexData.innerHTML));
-  DIR_EMPTY_NOTE = PARAMS.q ? 'No results' : DATA.dir_exists ? 'Empty folder' : 'Folder will be created when a file is uploaded';
-
-  await ready();
-});
-
-async function ready() {
-  $pathsTable = document.querySelector(".paths-table");
-  $pathsTableHead = document.querySelector(".paths-table thead");
-  $pathsTableBody = document.querySelector(".paths-table tbody");
-  $uploadersTable = document.querySelector(".uploaders-table");
-  $emptyFolder = document.querySelector(".empty-folder");
-  $editor = document.querySelector(".editor");
-  $loginBtn = document.querySelector(".login-btn");
-  $logoutBtn = document.querySelector(".logout-btn");
-  $userName = document.querySelector(".user-name");
-
-  window.addEventListener('beforeunload', beforeUnloadHandler);
-
-  addBreadcrumb(DATA.href, DATA.uri_prefix);
-
-  if (DATA.kind === "Index") {
-    document.title = `Index of ${DATA.href} - Dufs`;
-    document.querySelector(".index-page").classList.remove("hidden");
-
-    await setupIndexPage();
-  } else if (DATA.kind === "Edit") {
-    document.title = `Edit ${DATA.href} - Dufs`;
-    document.querySelector(".editor-page").classList.remove("hidden");
-
-    await setupEditorPage();
-  } else if (DATA.kind === "View") {
-    document.title = `View ${DATA.href} - Dufs`;
-    document.querySelector(".editor-page").classList.remove("hidden");
-
-    await setupEditorPage();
-  }
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-class Uploader {
-  /**
-   *
-   * @param {File} file
-   * @param {string[]} pathParts
-   */
-  constructor(file, pathParts) {
-    /**
-     * @type Element
-     */
-    this.$status = null;
-    /**
-     * @type Element
-     */
-    this.$size = null;
-    /**
-     * @type Element
-     */
-    this.$percent = null;
-    /**
-     * @type Element
-     */
-    this.$speed = null;
-    /**
-     * @type Element
-     */
-    this.$eta = null;
-    // speed ring buffer, mirrors curl's progress meter (6 records, one per
-    // second, giving a 5-second window) so the displayed speed stays stable
-    this.startTime = 0;
-    this.speedRecords = 0;
-    this.speedAmounts = [];
-    this.speedTimes = [];
-    this.currentSpeed = 0;
-    this.uploadOffset = 0;
-    this.lastUptime = 0;
-    this.name = [...pathParts, file.name].join("/");
-    this.idx = Uploader.globalIdx++;
-    this.file = file;
-    this.url = newUrl(this.name);
-  }
-
-  upload() {
-    const { idx, name, url } = this;
-    const encodedName = encodedStr(name);
-    $uploadersTable.insertAdjacentHTML("beforeend", `
-  <tr id="upload${idx}" class="uploader">
-    <td class="path cell-icon">
-      ${getPathSvg()}
-    </td>
-    <td class="path cell-name">
-      <a href="${url}">${encodedName}</a>
-    </td>
-    <td class="cell-status" id="uploadStatus${idx}"></td>
-    <td class="cell-size" id="uploadSize${idx}"></td>
-    <td class="cell-percent" id="uploadPercent${idx}"></td>
-    <td class="cell-speed" id="uploadSpeed${idx}"></td>
-    <td class="cell-eta" id="uploadEta${idx}"></td>
-  </tr>`);
-    $uploadersTable.classList.remove("hidden");
-    $emptyFolder.classList.add("hidden");
-    this.$status = document.getElementById(`uploadStatus${idx}`);
-    this.$percent = document.getElementById(`uploadPercent${idx}`);
-    this.$size = document.getElementById(`uploadSize${idx}`);
-    this.$speed = document.getElementById(`uploadSpeed${idx}`);
-    this.$eta = document.getElementById(`uploadEta${idx}`);
-    this.$status.textContent = "-";
-    this.$percent.textContent = formatPercent(0);
-    this.$size.textContent = formatUploadSize(0, this.file.size);
-    this.$status.addEventListener("click", e => {
-      const nodeId = e.target.id;
-      const matches = /^retry(\d+)$/.exec(nodeId);
-      if (matches) {
-        const id = parseInt(matches[1]);
-        let uploader = failUploaders.get(id);
-        if (uploader) uploader.retry();
-      }
-    });
-    Uploader.queues.push(this);
-    Uploader.runQueue();
-  }
-
-  ajax() {
-    const { url } = this;
-
-    this.startTime = Date.now();
-    this.lastUptime = this.startTime;
-    this.speedRecords = 1;
-    this.speedAmounts = [0];
-    this.speedTimes = [0];
-    this.currentSpeed = 0;
-    this.$status.textContent = "↑";
-
-    const ajax = new XMLHttpRequest();
-    ajax.upload.addEventListener("progress", e => this.progress(e), false);
-    ajax.addEventListener("readystatechange", () => {
-      if (ajax.readyState === 4) {
-        if (ajax.status >= 200 && ajax.status < 300) {
-          this.complete();
-        } else {
-          if (ajax.status != 0) {
-            this.fail(`${ajax.status} ${ajax.statusText}`);
-          }
-        }
-      }
-    })
-    ajax.addEventListener("error", () => this.fail(), false);
-    ajax.addEventListener("abort", () => this.fail(), false);
-    if (this.uploadOffset > 0) {
-      ajax.open("PATCH", url);
-      ajax.setRequestHeader("X-Update-Range", "append");
-      ajax.send(this.file.slice(this.uploadOffset));
-    } else {
-      ajax.open("PUT", url);
-      ajax.send(this.file);
-      // setTimeout(() => ajax.abort(), 3000);
-    }
-  }
-
-  async retry() {
-    const { url } = this;
-    let res = await fetch(url, {
-      method: "HEAD",
-    });
-    let uploadOffset = 0;
-    if (res.status == 200) {
-      let value = res.headers.get("content-length");
-      uploadOffset = parseInt(value) || 0;
-    }
-    this.uploadOffset = uploadOffset;
-    this.ajax();
-  }
-
-  progress(event) {
-    const now = Date.now();
-    this.calcSpeed(now - this.startTime, event.loaded);
-    if (now - this.lastUptime < 300) return; // throttle update for safari
-    this.lastUptime = now;
-    const uploadedSize = event.loaded + this.uploadOffset;
-    const [speedValue, speedUnit] = formatFileSize(this.currentSpeed);
-    this.$status.textContent = "↑";
-    this.$percent.textContent = formatPercent((uploadedSize / this.file.size) * 100);
-    this.$size.textContent = formatUploadSize(uploadedSize, this.file.size);
-    this.$speed.textContent = `${speedValue} ${speedUnit}/s`;
-    this.$eta.textContent = formatDuration(this.currentSpeed > 0 ? (event.total - event.loaded) / this.currentSpeed : Infinity);
-  }
-
-  /**
-   * Update the smoothed speed using curl's progress meter algorithm: keep a
-   * 6-record ring buffer (one record per second, a 5-second window), add a
-   * record at most once per second, and average over the buffered window.
-   * @param {number} elapsed milliseconds since the transfer started
-   * @param {number} amount bytes transferred so far
-   */
-  calcSpeed(elapsed, amount) {
-    const records = 6;
-    const iNext = this.speedRecords % records;
-    let iLatest = iNext > 0 ? iNext - 1 : records - 1;
-    if (elapsed - this.speedTimes[iLatest] < 1000) return;
-    this.speedRecords++;
-    iLatest = iNext;
-    this.speedAmounts[iLatest] = amount;
-    this.speedTimes[iLatest] = elapsed;
-    const iOldest = this.speedRecords < records ? 0 : (iLatest + 1) % records;
-    const duration = this.speedTimes[iLatest] - this.speedTimes[iOldest];
-    const delta = this.speedAmounts[iLatest] - this.speedAmounts[iOldest];
-    this.currentSpeed = duration > 0 ? delta / duration * 1000 : 0;
-  }
-
-  complete() {
-    this.$status.textContent = "✓";
-    this.$percent.textContent = formatPercent(100);
-    this.$size.textContent = formatUploadSize(this.file.size, this.file.size);
-    this.$speed.textContent = "";
-    this.$eta.textContent = "";
-    failUploaders.delete(this.idx);
-    Uploader.runnings--;
-    Uploader.runQueue();
-  }
-
-  fail(reason = "") {
-    this.$status.innerHTML = `<span title="${reason}">✗</span><span class="retry-btn" id="retry${this.idx}" title="Retry">↻</span>`;
-    this.$speed.textContent = "";
-    this.$eta.textContent = "";
-    failUploaders.set(this.idx, this);
-    Uploader.runnings--;
-    Uploader.runQueue();
-  }
-}
-
-Uploader.globalIdx = 0;
-
-Uploader.runnings = 0;
-
-Uploader.auth = false;
-
-/**
- * @type Uploader[]
- */
-Uploader.queues = [];
-
-
-Uploader.runQueue = async () => {
-  if (Uploader.runnings >= DUFS_MAX_UPLOADINGS) return;
-  if (Uploader.queues.length == 0) return;
-  Uploader.runnings++;
-  let uploader = Uploader.queues.shift();
-  if (!Uploader.auth) {
-    Uploader.auth = true;
-    try {
-      await checkAuth();
-    } catch {
-      Uploader.auth = false;
-    }
-  }
-  uploader.ajax();
-}
-
-/**
- * Add breadcrumb
- * @param {string} href
- * @param {string} uri_prefix
- */
-function addBreadcrumb(href, uri_prefix) {
-  const $breadcrumb = document.querySelector(".breadcrumb");
-  let parts = [];
-  if (href === "/") {
-    parts = [""];
-  } else {
-    parts = href.split("/");
-  }
-  const len = parts.length;
-  let path = uri_prefix;
-  for (let i = 0; i < len; i++) {
-    const name = parts[i];
-    if (i > 0) {
-      if (!path.endsWith("/")) {
-        path += "/";
-      }
-      path += encodeURIComponent(name);
-    }
-    const encodedName = encodedStr(name);
-    if (i === 0) {
-      $breadcrumb.insertAdjacentHTML("beforeend", `<a href="${path}" title="Root"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.5 14.5v-3.505c0-.245.25-.495.5-.495h2c.25 0 .5.25.5.5v3.5a.5.5 0 0 0 .5.5h4a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.146-.354L13 5.793V2.5a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1.293L8.354 1.146a.5.5 0 0 0-.708 0l-6 6A.5.5 0 0 0 1.5 7.5v7a.5.5 0 0 0 .5.5h4a.5.5 0 0 0 .5-.5z"/></svg></a>`);
-    } else if (i === len - 1) {
-      $breadcrumb.insertAdjacentHTML("beforeend", `<b>${encodedName}</b>`);
-    } else {
-      $breadcrumb.insertAdjacentHTML("beforeend", `<a href="${path}">${encodedName}</a>`);
-    }
-    if (i !== len - 1) {
-      $breadcrumb.insertAdjacentHTML("beforeend", `<span class="separator">/</span>`);
-    }
-  }
-}
-
-async function setupIndexPage() {
-  if (DATA.allow_archive) {
-    const $download = document.querySelector(".download");
-    $download.href = baseUrl() + "?zip";
-    $download.title = "Download folder as a .zip file";
-    $download.classList.add("dlwt");
-    $download.classList.remove("hidden");
-  }
-
-  if (DATA.allow_upload) {
-    setupDropzone();
-    setupUploadFile();
-    setupNewFolder();
-    setupNewFile();
-  }
-
-  if (DATA.auth) {
-    await setupAuth();
-  }
-
-  if (DATA.allow_search) {
-    setupSearch();
-  }
-
-  renderPathsTableHead();
-  renderPathsTableBody();
-
-  if (DATA.user) {
-    setupDownloadWithToken();
-  }
-}
-
-/**
- * Render path table thead
- */
-function renderPathsTableHead() {
-  const headerItems = [
-    {
-      name: "name",
-      props: `colspan="2"`,
-      text: "Name",
-    },
-    {
-      name: "mtime",
-      props: ``,
-      text: "Last Modified",
-    },
-    {
-      name: "size",
-      props: ``,
-      text: "Size",
-    }
-  ];
-  $pathsTableHead.insertAdjacentHTML("beforeend", `
-    <tr>
-      ${headerItems.map(item => {
-    let svg = `<svg width="12" height="12" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M11.5 15a.5.5 0 0 0 .5-.5V2.707l3.146 3.147a.5.5 0 0 0 .708-.708l-4-4a.5.5 0 0 0-.708 0l-4 4a.5.5 0 1 0 .708.708L11 2.707V14.5a.5.5 0 0 0 .5.5zm-7-14a.5.5 0 0 1 .5.5v11.793l3.146-3.147a.5.5 0 0 1 .708.708l-4 4a.5.5 0 0 1-.708 0l-4-4a.5.5 0 0 1 .708-.708L4 13.293V1.5a.5.5 0 0 1 .5-.5z"/></svg>`;
-    let order = "desc";
-    if (PARAMS.sort === item.name) {
-      if (PARAMS.order === "desc") {
-        order = "asc";
-        svg = `<svg width="12" height="12" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 1a.5.5 0 0 1 .5.5v11.793l3.146-3.147a.5.5 0 0 1 .708.708l-4 4a.5.5 0 0 1-.708 0l-4-4a.5.5 0 0 1 .708-.708L7.5 13.293V1.5A.5.5 0 0 1 8 1z"/></svg>`
-      } else {
-        svg = `<svg width="12" height="12" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 15a.5.5 0 0 0 .5-.5V2.707l3.146 3.147a.5.5 0 0 0 .708-.708l-4-4a.5.5 0 0 0-.708 0l-4 4a.5.5 0 1 0 .708.708L7.5 2.707V14.5a.5.5 0 0 0 .5.5z"/></svg>`
-      }
-    }
-    const qs = new URLSearchParams({ ...PARAMS, order, sort: item.name }).toString();
-    const icon = `<span>${svg}</span>`
-    return `<th class="cell-${item.name}" ${item.props}><a href="?${qs}">${item.text}${icon}</a></th>`
-  }).join("\n")}
-      <th class="cell-actions">Actions</th>
-    </tr>
-  `);
-}
-
-/**
- * Render path table tbody
- */
-function renderPathsTableBody() {
-  if (DATA.paths && DATA.paths.length > 0) {
-    const len = DATA.paths.length;
-    if (len > 0) {
-      $pathsTable.classList.remove("hidden");
-    }
-    for (let i = 0; i < len; i++) {
-      addPath(DATA.paths[i], i);
-    }
-  } else {
-    $emptyFolder.textContent = DIR_EMPTY_NOTE;
-    $emptyFolder.classList.remove("hidden");
-  }
-}
-
-/**
- * Add pathitem
- * @param {PathItem} file
- * @param {number} index
- */
-function addPath(file, index) {
-  const encodedName = encodedStr(file.name);
-  let url = newUrl(file.name);
-  let actionDelete = "";
-  let actionDownload = "";
-  let actionMove = "";
-  let actionEdit = "";
-  let actionView = "";
-  let isDir = file.path_type.endsWith("Dir");
-  if (isDir) {
-    url += "/";
-    if (DATA.allow_archive) {
-      actionDownload = `
-      <div class="action-btn">
-        <a class="dlwt" href="${url}?zip" title="Download folder as a .zip file" download>${ICONS.download}</a>
-      </div>`;
-    }
-  } else {
-    actionDownload = `
-    <div class="action-btn" >
-      <a class="dlwt" href="${url}" title="Download file" download>${ICONS.download}</a>
-    </div>`;
-  }
-  if (DATA.allow_delete) {
-    if (DATA.allow_upload) {
-      actionMove = `<div onclick="movePath(${index})" class="action-btn" id="moveBtn${index}" title="Move & Rename">${ICONS.move}</div>`;
-      if (!isDir) {
-        actionEdit = `<a class="action-btn" title="Edit file" target="_blank" href="${url}?edit">${ICONS.edit}</a>`;
-      }
-    }
-    actionDelete = `
-    <div onclick="deletePath(${index})" class="action-btn" id="deleteBtn${index}" title="Delete">${ICONS.delete}</div>`;
-  }
-  if (!actionEdit && !isDir) {
-    actionView = `<a class="action-btn" title="View file" target="_blank" href="${url}?view">${ICONS.view}</a>`;
-  }
-  let actionCell = `
-  <td class="cell-actions">
-    ${actionDownload}
-    ${actionView}
-    ${actionMove}
-    ${actionDelete}
-    ${actionEdit}
-  </td>`;
-
-  let sizeDisplay = isDir ? formatDirSize(file.size) : formatFileSize(file.size).join(" ");
-
-  $pathsTableBody.insertAdjacentHTML("beforeend", `
-<tr id="addPath${index}">
-  <td class="path cell-icon">
-    ${getPathSvg(file.path_type)}
-  </td>
-  <td class="path cell-name">
-    <a href="${url}" ${isDir ? "" : `target="_blank"`}>${encodedName}</a>
-  </td>
-  <td class="cell-mtime">${formatMtime(file.mtime)}</td>
-  <td class="cell-size">${sizeDisplay}</td>
-  ${actionCell}
-</tr>`);
-}
-
-function setupDropzone() {
-  ["drag", "dragstart", "dragend", "dragover", "dragenter", "dragleave", "drop"].forEach(name => {
-    document.addEventListener(name, e => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-  });
-  document.addEventListener("drop", async e => {
-    if (!e.dataTransfer.items[0].webkitGetAsEntry) {
-      const files = Array.from(e.dataTransfer.files).filter(v => v.size > 0);
-      for (const file of files) {
-        new Uploader(file, []).upload();
-      }
-    } else {
-      const entries = [];
-      const len = e.dataTransfer.items.length;
-      for (let i = 0; i < len; i++) {
-        entries.push(e.dataTransfer.items[i].webkitGetAsEntry());
-      }
-      addFileEntries(entries, []);
-    }
-  });
-}
-
-async function setupAuth() {
-  if (DATA.user) {
-    $logoutBtn.classList.remove("hidden");
-    $logoutBtn.addEventListener("click", logout);
-    $userName.textContent = DATA.user;
-  } else {
-    $loginBtn.classList.remove("hidden");
-    $loginBtn.addEventListener("click", async () => {
-      try {
-        await checkAuth("login");
-      } catch { }
-      location.reload();
-    });
-  }
-}
-
-function setupDownloadWithToken() {
-  document.querySelectorAll("a.dlwt").forEach(link => {
-    link.addEventListener("click", async e => {
-      e.preventDefault();
-      try {
-        const link = e.currentTarget || e.target;
-        const originalHref = link.getAttribute("href");
-        const tokengenUrl = new URL(originalHref);
-        tokengenUrl.searchParams.set("tokengen", "");
-        const res = await fetch(tokengenUrl);
-        if (!res.ok) throw new Error("Failed to fetch token");
-        const token = await res.text();
-        const downloadUrl = new URL(originalHref);
-        downloadUrl.searchParams.set("token", token);
-        const tempA = document.createElement("a");
-        tempA.href = downloadUrl.toString();
-        tempA.download = "";
-        document.body.appendChild(tempA);
-        tempA.click();
-        document.body.removeChild(tempA);
-      } catch (err) {
-        alert(`Failed to download, ${err.message}`);
-      }
-    });
-  });
-}
-
-function setupSearch() {
-  const $searchbar = document.querySelector(".searchbar");
-  $searchbar.classList.remove("hidden");
-  $searchbar.addEventListener("submit", event => {
-    event.preventDefault();
-    const formData = new FormData($searchbar);
-    const q = formData.get("q");
-    let href = baseUrl();
-    if (q) {
-      href += "?q=" + q;
-    }
-    location.href = href;
-  });
-  if (PARAMS.q) {
-    document.getElementById('search').value = PARAMS.q;
-  }
-}
-
-function setupUploadFile() {
-  document.querySelector(".upload-file").classList.remove("hidden");
-  document.getElementById("file").addEventListener("change", async e => {
-    const files = e.target.files;
-    for (let file of files) {
-      new Uploader(file, []).upload();
-    }
-  });
-}
-
-function setupNewFolder() {
-  const $newFolder = document.querySelector(".new-folder");
-  $newFolder.classList.remove("hidden");
-  $newFolder.addEventListener("click", () => {
-    const name = prompt("Enter folder name");
-    if (name) createFolder(name);
-  });
-}
-
-function setupNewFile() {
-  const $newFile = document.querySelector(".new-file");
-  $newFile.classList.remove("hidden");
-  $newFile.addEventListener("click", () => {
-    const name = prompt("Enter file name");
-    if (name) createFile(name);
-  });
-}
-
-async function setupEditorPage() {
-  const url = baseUrl();
-
-  const $download = document.querySelector(".download");
-  $download.classList.remove("hidden");
-  $download.href = url;
-
-  if (DATA.kind == "Edit") {
-    const $moveFile = document.querySelector(".move-file");
-    $moveFile.classList.remove("hidden");
-    $moveFile.addEventListener("click", async () => {
-      const query = location.href.slice(url.length);
-      const newFileUrl = await doMovePath(url);
-      if (newFileUrl) {
-        location.href = newFileUrl + query;
-      }
-    });
-
-    const $deleteFile = document.querySelector(".delete-file");
-    $deleteFile.classList.remove("hidden");
-    $deleteFile.addEventListener("click", async () => {
-      const url = baseUrl();
-      const name = baseName(url);
-      await doDeletePath(name, url, () => {
-        location.href = location.href.split("/").slice(0, -1).join("/");
-      });
-    });
-
-    if (DATA.editable) {
-      const $saveBtn = document.querySelector(".save-btn");
-      $saveBtn.classList.remove("hidden");
-      $saveBtn.addEventListener("click", saveChange);
-    }
-  } else if (DATA.kind == "View") {
-    $editor.readonly = true;
-  }
-
-  if (!DATA.editable) {
-    const $notEditable = document.querySelector(".not-editable");
-    const url = baseUrl();
-    const ext = extName(baseName(url));
-    if (IFRAME_FORMATS.find(v => v === ext)) {
-      $notEditable.insertAdjacentHTML("afterend", `<iframe src="${url}" sandbox width="100%" height="${window.innerHeight - 100}px"></iframe>`);
-    } else {
-      $notEditable.classList.remove("hidden");
-      $notEditable.textContent = "Cannot edit because file is too large or binary.";
-    }
-    return;
-  }
-
-  $editor.classList.remove("hidden");
-  try {
-    const res = await fetch(baseUrl());
-    await assertResOK(res);
-    const encoding = getEncoding(res.headers.get("content-type"));
-    if (encoding === "utf-8") {
-      $editor.value = await res.text();
-    } else {
-      const bytes = await res.arrayBuffer();
-      const dataView = new DataView(bytes);
-      const decoder = new TextDecoder(encoding);
-      $editor.value = decoder.decode(dataView);
-    }
-  } catch (err) {
-    alert(`Failed to get file, ${err.message}`);
-  }
-}
-
-/**
- * Delete path
- * @param {number} index
- * @returns
- */
-async function deletePath(index) {
-  const file = DATA.paths[index];
-  if (!file) return;
-  await doDeletePath(file.name, newUrl(file.name), () => {
-    document.getElementById(`addPath${index}`)?.remove();
-    DATA.paths[index] = null;
-    if (!DATA.paths.find(v => !!v)) {
-      $pathsTable.classList.add("hidden");
-      $emptyFolder.textContent = DIR_EMPTY_NOTE;
-      $emptyFolder.classList.remove("hidden");
-    }
-  });
-}
-
-async function doDeletePath(name, url, cb) {
-  if (!confirm(`Delete \`${name}\`?`)) return;
-  try {
-    await checkAuth();
-    const res = await fetch(url, {
-      method: "DELETE",
-    });
-    await assertResOK(res);
-    cb();
-  } catch (err) {
-    alert(`Cannot delete \`${file.name}\`, ${err.message}`);
-  }
-}
-
-/**
- * Move path
- * @param {number} index
- * @returns
- */
-async function movePath(index) {
-  const file = DATA.paths[index];
-  if (!file) return;
-  const fileUrl = newUrl(file.name);
-  const newFileUrl = await doMovePath(fileUrl);
-  if (newFileUrl) {
-    location.href = newFileUrl.split("/").slice(0, -1).join("/");
-  }
-}
-
-async function doMovePath(fileUrl) {
-  const fileUrlObj = new URL(fileUrl);
-
-  const prefix = DATA.uri_prefix.slice(0, -1);
-
-  const filePath = decodeURIComponent(fileUrlObj.pathname.slice(prefix.length));
-
-  let newPath = prompt("Enter new path", filePath);
-  if (!newPath) return;
-  if (!newPath.startsWith("/")) newPath = "/" + newPath;
-  if (filePath === newPath) return;
-  const newFileUrl = fileUrlObj.origin + prefix + newPath.split("/").map(encodeURIComponent).join("/");
-
-  try {
-    await checkAuth();
-    const res1 = await fetch(newFileUrl, {
-      method: "HEAD",
-    });
-    if (res1.status === 200) {
-      if (!confirm("Override existing file?")) {
-        return;
-      }
-    }
-    const res2 = await fetch(fileUrl, {
-      method: "MOVE",
-      headers: {
-        "Destination": newFileUrl,
-      }
-    });
-    await assertResOK(res2);
-    return newFileUrl;
-  } catch (err) {
-    alert(`Cannot move \`${filePath}\` to \`${newPath}\`, ${err.message}`);
-  }
-}
-
-
-/**
- * Save editor change
- */
-async function saveChange() {
-  try {
-    await fetch(baseUrl(), {
-      method: "PUT",
-      body: $editor.value,
-    });
-    location.reload();
-  } catch (err) {
-    alert(`Failed to save file, ${err.message}`);
-  }
-}
-
-async function checkAuth(variant) {
-  if (!DATA.auth) return;
-  const qs = variant ? `?${variant}` : "";
-  const res = await fetch(baseUrl() + qs, {
-    method: "CHECKAUTH",
-  });
-  await assertResOK(res);
-  $loginBtn.classList.add("hidden");
-  $logoutBtn.classList.remove("hidden");
-  $userName.textContent = await res.text();
-}
-
-function logout() {
-  if (!DATA.auth) return;
-  const url = baseUrl();
-  const xhr = new XMLHttpRequest();
-  xhr.open("LOGOUT", url, true, DATA.user);
-  xhr.onload = () => {
-    location.href = url;
-  }
-  xhr.send();
-}
-
-/**
- * Create a folder
- * @param {string} name
- */
-async function createFolder(name) {
-  const url = newUrl(name);
-  try {
-    await checkAuth();
-    const res = await fetch(url, {
-      method: "MKCOL",
-    });
-    await assertResOK(res);
-    location.href = url;
-  } catch (err) {
-    alert(`Cannot create folder \`${name}\`, ${err.message}`);
-  }
-}
-
-async function createFile(name) {
-  const url = newUrl(name);
-  try {
-    await checkAuth();
-    const res = await fetch(url, {
-      method: "PUT",
-      body: "",
-    });
-    await assertResOK(res);
-    location.href = url + "?edit";
-  } catch (err) {
-    alert(`Cannot create file \`${name}\`, ${err.message}`);
-  }
-}
-
-async function addFileEntries(entries, dirs) {
-  for (const entry of entries) {
-    if (entry.isFile) {
-      entry.file(file => {
-        new Uploader(file, dirs).upload();
-      });
-    } else if (entry.isDirectory) {
-      const dirReader = entry.createReader();
-
-      const successCallback = entries => {
-        if (entries.length > 0) {
-          addFileEntries(entries, [...dirs, entry.name]);
-          dirReader.readEntries(successCallback);
-        }
-      };
-
-      dirReader.readEntries(successCallback);
-    }
-  }
-}
-
-
-function newUrl(name) {
-  let url = baseUrl();
-  if (!url.endsWith("/")) url += "/";
-  url += name.split("/").map(encodeURIComponent).join("/");
-  return url;
+function decodeBase64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
 }
 
 function baseUrl() {
-  return location.href.split(/[?#]/)[0];
+  return window.location.href.split(/[?#]/)[0];
 }
 
-function baseName(url) {
-  return decodeURIComponent(url.split("/").filter(v => v.length > 0).slice(-1)[0]);
+function wsdBaseUrl() {
+  return window.location.protocol + '//' + window.location.hostname + ':7682';
 }
 
-function extName(filename) {
-  const dotIndex = filename.lastIndexOf('.');
+function getRelDir() {
+  if (!DATA) return '';
+  const prefix = String(DATA.uri_prefix || '/');
+  const href = String(DATA.href || '/');
+  let sub = href.startsWith(prefix) ? href.slice(prefix.length) : href;
+  try { sub = decodeURIComponent(sub); } catch (e) {}
+  return sub.replace(/^\/+|\/+$/g, '');
+}
 
-  if (dotIndex === -1 || dotIndex === 0 || dotIndex === filename.length - 1) {
+function joinRel(base, name) {
+  const b = String(base || '').replace(/^\/+|\/+$/g, '');
+  const n = String(name || '').replace(/^\/+|\/+$/g, '');
+  if (!b) return n;
+  if (!n) return b;
+  return b + '/' + n;
+}
+
+function itemUrlForRel(relPath, isDir) {
+  const prefix = String(DATA?.uri_prefix || '/').replace(/\/+$/, '');
+  const enc = String(relPath || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  return window.location.origin + prefix + '/' + enc + (isDir && enc ? '/' : '');
+}
+
+function itemUrlInCurrent(name, isDir) {
+  return itemUrlForRel(joinRel(getRelDir(), name), isDir);
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function fmtDate(ms) {
+  if (!ms) return '';
+  try {
+    const d = new Date(Number(ms));
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
+      d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  } catch (e) {
     return '';
   }
-
-  return filename.substring(dotIndex);
 }
 
-function getPathSvg(path_type) {
-  switch (path_type) {
-    case "Dir":
-      return ICONS.dir;
-    case "SymlinkFile":
-      return ICONS.symlinkFile;
-    case "SymlinkDir":
-      return ICONS.symlinkDir;
-    default:
-      return ICONS.file;
+function isTextExt(name) {
+  return /\.(txt|log|conf|sh|md|csv|ini|yaml|yml|json|js|ts|css|html|xml)$/i.test(String(name || ''));
+}
+
+function isImageExt(name) {
+  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(String(name || ''));
+}
+
+function isMediaExt(name) {
+  return /\.(mp4|m4v|mkv|webm|mov|3gp|mp3|wav|ogg|m4a|aac|flac)$/i.test(String(name || ''));
+}
+
+function isVideoExt(name) {
+  return /\.(mp4|m4v|mkv|webm|mov|3gp)$/i.test(String(name || ''));
+}
+
+let toastTimer = null;
+function showToast(msg, type) {
+  const el = document.getElementById('dufsToast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden', 'is-error');
+  if (type === 'error') el.classList.add('is-error');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function openModal(opts) {
+  const overlay = document.getElementById('dufsModalOverlay');
+  const titleEl = document.getElementById('dufsModalTitle');
+  const descEl = document.getElementById('dufsModalDesc');
+  const bodyEl = document.getElementById('dufsModalBody');
+  const cancelBtn = document.getElementById('dufsModalCancelBtn');
+  const saveBtn = document.getElementById('dufsModalSaveBtn');
+  if (!overlay) return;
+
+  titleEl.textContent = opts.title || 'MAXNET';
+  descEl.textContent = opts.desc || '';
+  bodyEl.innerHTML = opts.html || '';
+
+  cancelBtn.classList.toggle('hidden', !!opts.hideCancel);
+  cancelBtn.textContent = opts.cancelLabel || 'Cancel';
+  saveBtn.textContent = opts.saveLabel || 'Confirm';
+  saveBtn.className = 'dufs-btn ' + (opts.danger ? 'dufs-btn-danger' : 'dufs-btn-primary');
+  modalConfirmCb = typeof opts.onSave === 'function' ? opts.onSave : null;
+
+  overlay.classList.remove('hidden');
+  const firstInp = bodyEl.querySelector('input, textarea');
+  if (firstInp) {
+    setTimeout(() => {
+      firstInp.focus();
+      if (firstInp.select && firstInp.tagName === 'INPUT') firstInp.select();
+    }, 30);
   }
 }
 
-function formatMtime(mtime) {
-  if (!mtime) return "";
-  const date = new Date(mtime);
-  const year = date.getFullYear();
-  const month = padZero(date.getMonth() + 1, 2);
-  const day = padZero(date.getDate(), 2);
-  const hours = padZero(date.getHours(), 2);
-  const minutes = padZero(date.getMinutes(), 2);
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
+function closeModal() {
+  const media = document.getElementById('dufsModalMediaPlayer');
+  if (media) {
+    try { media.pause(); } catch (e) {}
+    try { media.removeAttribute('src'); media.load(); } catch (e) {}
+  }
+  modalConfirmCb = null;
+  const overlay = document.getElementById('dufsModalOverlay');
+  if (overlay) overlay.classList.add('hidden');
 }
 
-function padZero(value, size) {
-  return ("0".repeat(size) + value).slice(-1 * size);
+document.addEventListener('DOMContentLoaded', async () => {
+  const dataEl = document.getElementById('index-data');
+  if (!dataEl) return;
+  try {
+    DATA = JSON.parse(decodeBase64(dataEl.innerHTML.trim()));
+  } catch (e) {
+    showToast('Unable to parse storage index data', 'error');
+    return;
+  }
+
+  document.getElementById('dufsModalCloseBtn')?.addEventListener('click', closeModal);
+  document.getElementById('dufsModalCancelBtn')?.addEventListener('click', closeModal);
+  document.getElementById('dufsModalOverlay')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'dufsModalOverlay') closeModal();
+  });
+  document.getElementById('dufsModalSaveBtn')?.addEventListener('click', async () => {
+    if (modalConfirmCb) {
+      const keep = await modalConfirmCb();
+      if (keep === false) return;
+    }
+    closeModal();
+  });
+
+  setupAuthUi();
+
+  if (DATA.kind === 'Index') {
+    document.title = 'MAXNET | File Manager';
+    document.getElementById('dufsIndexPage')?.classList.remove('hidden');
+    setupIndexUi();
+  } else {
+    document.title = 'MAXNET | ' + (decodeURIComponent(DATA.href || '').split('/').filter(Boolean).pop() || 'File');
+    document.getElementById('dufsEditorPage')?.classList.remove('hidden');
+    await setupStandaloneEditorUi();
+  }
+});
+
+function setupAuthUi() {
+  const $login = document.querySelector('.login-btn');
+  const $logout = document.querySelector('.logout-btn');
+  const $uname = document.querySelector('.user-name');
+  if (!DATA.auth) return;
+  if (DATA.user) {
+    $logout?.classList.remove('hidden');
+    if ($uname) $uname.textContent = DATA.user;
+    $logout?.addEventListener('click', () => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('LOGOUT', baseUrl(), true, DATA.user);
+      xhr.onload = () => { window.location.href = baseUrl(); };
+      xhr.send();
+    });
+  } else {
+    $login?.classList.remove('hidden');
+    $login?.addEventListener('click', async () => {
+      try {
+        await fetch(baseUrl() + '?login', { method: 'CHECKAUTH' });
+      } catch (e) {}
+      window.location.reload();
+    });
+  }
 }
 
-function formatDirSize(size) {
-  const unit = size === 1 ? "item" : "items";
-  const num = size >= MAX_SUBPATHS_COUNT ? `>${MAX_SUBPATHS_COUNT - 1}` : `${size}`;
-  return ` ${num} ${unit}`;
+function setupIndexUi() {
+  const relDir = getRelDir();
+  const folderName = relDir ? relDir.split('/').pop() : 'File Manager';
+  const titleEl = document.getElementById('dufsFolderTitle');
+  if (titleEl) titleEl.textContent = PARAMS.q ? ('Search: ' + PARAMS.q) : (relDir ? folderName : 'File Manager');
+
+  const hdrBack = document.getElementById('dufsHeaderBackBtn');
+  if (hdrBack && (relDir || PARAMS.q)) {
+    hdrBack.classList.remove('hidden');
+    hdrBack.onclick = () => {
+      if (PARAMS.q) {
+        window.location.href = baseUrl();
+      } else {
+        const upRel = relDir.split('/').slice(0, -1).join('/');
+        window.location.href = upRel ? itemUrlForRel(upRel, true) : (DATA.uri_prefix || '/');
+      }
+    };
+  }
+
+  const canUp = !!DATA.allow_upload;
+  const canDel = !!DATA.allow_delete;
+  document.getElementById('dufsBtnUpload')?.classList.toggle('hidden', !canUp);
+  document.getElementById('dufsBtnNewFolder')?.classList.toggle('hidden', !canUp);
+  document.getElementById('dufsBtnNewFile')?.classList.toggle('hidden', !canUp);
+
+  document.getElementById('dufsBtnUpload')?.addEventListener('click', () => {
+    document.getElementById('dufsUploadInput')?.click();
+  });
+  document.getElementById('dufsUploadInput')?.addEventListener('change', (e) => {
+    const files = e.target?.files;
+    if (files && files.length > 0) queueUploads(Array.from(files));
+    e.target.value = '';
+  });
+
+  if (canUp) bindDropZone();
+
+  document.getElementById('dufsBtnNewFolder')?.addEventListener('click', promptNewFolder);
+  document.getElementById('dufsBtnNewFile')?.addEventListener('click', promptNewFile);
+  document.getElementById('dufsBtnSelectAll')?.addEventListener('click', toggleSelectAll);
+  document.getElementById('dufsBtnRefresh')?.addEventListener('click', reloadCurrentListing);
+  document.getElementById('dufsBtnInfo')?.addEventListener('click', openStorageInfoModal);
+
+  document.getElementById('dufsSelClearBtn')?.addEventListener('click', clearSelection);
+  document.getElementById('dufsSelZipBtn')?.addEventListener('click', downloadSelectedZip);
+  document.getElementById('dufsSelCopyBtn')?.addEventListener('click', () => promptBulkTransfer('copy'));
+  document.getElementById('dufsSelMoveBtn')?.addEventListener('click', () => promptBulkTransfer('move'));
+  document.getElementById('dufsSelDeleteBtn')?.addEventListener('click', promptDeleteSelected);
+
+  if (DATA.allow_search) {
+    const form = document.getElementById('dufsSearchForm');
+    const inp = document.getElementById('search');
+    const clr = document.getElementById('dufsClearSearchBtn');
+    form?.classList.remove('hidden');
+    if (PARAMS.q && inp) {
+      inp.value = PARAMS.q;
+      clr?.classList.remove('hidden');
+    }
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const qVal = (inp?.value || '').trim();
+      window.location.href = qVal ? (baseUrl() + '?q=' + encodeURIComponent(qVal)) : baseUrl();
+    });
+    clr?.addEventListener('click', () => {
+      if (inp) inp.value = '';
+      window.location.href = baseUrl();
+    });
+  }
+
+  window.dufsRefreshList = reloadCurrentListing;
+  renderBreadcrumbs();
+  renderFileList();
+  updateSelectionBar();
+  fetchStorageInfoQuiet();
 }
 
-function formatFileSize(size, unit) {
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.max(0, unit ? sizes.indexOf(unit) : (size > 0 ? parseInt(Math.floor(Math.log(size) / Math.log(1024))) : 0));
-  const raw = size > 0 ? size / Math.pow(1024, i) : 0;
-  if (i === 0) return [Math.round(raw), "B"];
-  return [raw.toFixed(1), sizes[i]];
+async function fetchStorageInfoQuiet() {
+  try {
+    const res = await fetch(wsdBaseUrl() + '/files/info', { credentials: 'include' });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (d && d.status === 'ok') {
+      cachedInfo = d;
+      const badge = document.getElementById('dufsStorageStatusBadge');
+      const sub = document.getElementById('dufsHeaderSubtitle');
+      if (badge) badge.textContent = d.total_space && d.total_space !== '--' ? (d.total_space + ' • ' + (d.free_space || '--') + ' FREE') : 'ONLINE';
+      if (sub && d.mount_path) sub.textContent = (d.fs_type ? d.fs_type + ' • ' : '') + d.mount_path;
+      const rootCrumb = document.getElementById('dufsRootCrumb');
+      if (rootCrumb && d.mount_path) {
+        rootCrumb.textContent = d.mount_path.split('/').filter(Boolean).pop() || 'storage';
+      }
+    }
+  } catch (e) {}
 }
 
-function formatDuration(seconds) {
-  if (!isFinite(seconds) || seconds <= 0) return "--:--";
-  seconds = Math.ceil(seconds);
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds - h * 3600) / 60);
-  const s = seconds - h * 3600 - m * 60;
-  if (h > 0) return `${padZero(h, 2)}:${padZero(m, 2)}:${padZero(s, 2)}`;
-  return `${padZero(m, 2)}:${padZero(s, 2)}`;
-}
+async function openStorageInfoModal() {
+  if (!cachedInfo) await fetchStorageInfoQuiet();
+  const info = cachedInfo || {};
+  const modeTxt = DATA.allow_upload && DATA.allow_delete
+    ? 'Read & Write (Upload + Delete)'
+    : (DATA.allow_upload ? 'Upload Only (No Delete)' : 'Read-Only');
+  const capTxt = info.total_space && info.total_space !== '--'
+    ? (info.total_space + ' total • ' + (info.free_space || '--') + ' free' + (info.used_pct && info.used_pct !== '--' ? ' (' + info.used_pct + ' used)' : ''))
+    : 'Mounted';
+  const davUrl = window.location.origin + (DATA.uri_prefix || '/');
 
-function formatUploadSize(uploaded, total) {
-  const unit = formatFileSize(total)[1];
-  const [uploadedValue] = formatFileSize(uploaded, unit);
-  const [totalValue] = formatFileSize(total, unit);
-  return `${uploadedValue}/${totalValue} ${unit}`;
-}
-
-function formatPercent(percent) {
-  return Math.round(percent) + "%";
-}
-
-function encodedStr(rawStr) {
-  return rawStr.replace(/[\u00A0-\u9999<>\&]/g, function (i) {
-    return '&#' + i.charCodeAt(0) + ';';
+  openModal({
+    title: 'Storage Info',
+    desc: info.mounted ? 'Connected USB disk details and WebDAV status.' : 'Router storage volume details.',
+    hideCancel: true,
+    saveLabel: 'Close',
+    html: `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div style="padding:12px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div>
+            <div style="font-weight:700; font-size:13px;">${info.mounted ? 'Connected USB Storage' : 'Router Storage'}</div>
+            <div style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono); margin-top:2px;">${escapeHtml(info.mount_path || '/mnt/pendrive')}</div>
+          </div>
+          <span class="dufs-status-badge">ONLINE</span>
+        </div>
+        <div style="padding:11px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); display:flex; flex-direction:column; gap:7px; font-size:12px;">
+          <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Capacity</span><span style="font-family:var(--font-mono); font-weight:700;">${escapeHtml(capTxt)}</span></div>
+          <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Filesystem</span><span style="font-family:var(--font-mono); font-weight:600;">${escapeHtml(info.fs_type || 'USB')}</span></div>
+          <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Access Mode</span><span style="font-weight:600;">${escapeHtml(modeTxt)}</span></div>
+          <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">WebDAV URL</span><span style="font-family:var(--font-mono); font-weight:600; color:var(--mn-accent); word-break:break-all;">${escapeHtml(davUrl)}</span></div>
+        </div>
+      </div>
+    `
   });
 }
 
-async function assertResOK(res) {
-  if (!(res.status >= 200 && res.status < 300)) {
-    throw new Error(await res.text() || `Invalid status ${res.status}`);
+async function reloadCurrentListing() {
+  try {
+    const qUrl = baseUrl() + (PARAMS.q ? ('?q=' + encodeURIComponent(PARAMS.q) + '&json') : '?json');
+    const res = await fetch(qUrl);
+    if (!res.ok) throw new Error('Reload failed');
+    const fresh = await res.json();
+    DATA = Object.assign({}, DATA, fresh);
+    const curRel = getRelDir();
+    const visibleSet = new Set((DATA.paths || []).map(p => joinRel(curRel, p.name)));
+    selectedItems.forEach(p => { if (!visibleSet.has(p)) selectedItems.delete(p); });
+    renderBreadcrumbs();
+    renderFileList();
+    updateSelectionBar();
+  } catch (e) {
+    window.location.reload();
   }
 }
 
-function getEncoding(contentType) {
-  const charset = contentType?.split(";")[1];
-  if (/charset/i.test(charset)) {
-    let encoding = charset.split("=")[1];
-    if (encoding) {
-      return encoding.toLowerCase();
+function renderBreadcrumbs() {
+  const bc = document.getElementById('dufsBreadcrumbs');
+  if (!bc) return;
+  const relDir = getRelDir();
+  const parts = relDir ? relDir.split('/').filter(Boolean) : [];
+  const rootUrl = DATA.uri_prefix || '/';
+  const rootLabel = (cachedInfo?.mount_path || '').split('/').filter(Boolean).pop() || 'pendrive';
+  let html = '<a id="dufsRootCrumb" class="dufs-fm-crumb' + (parts.length === 0 ? ' is-current' : '') + '" href="' + escapeHtml(rootUrl) + '">' + escapeHtml(rootLabel) + '</a>';
+  let acc = '';
+  parts.forEach((p, idx) => {
+    acc = joinRel(acc, p);
+    const isLast = idx === parts.length - 1;
+    html += '<span class="dufs-fm-crumb-sep">/</span>';
+    if (isLast) {
+      html += '<span class="dufs-fm-crumb is-current">' + escapeHtml(p) + '</span>';
+    } else {
+      html += '<a class="dufs-fm-crumb" href="' + escapeHtml(itemUrlForRel(acc, true)) + '">' + escapeHtml(p) + '</a>';
     }
+  });
+  if (PARAMS.q) {
+    html += '<span class="dufs-fm-crumb-sep">&bull;</span><span style="color:var(--mn-accent);font-weight:700;">Search: ' + escapeHtml(PARAMS.q) + '</span>';
   }
-  return 'utf-8';
+  bc.innerHTML = html;
 }
 
-// Parsing base64 strings with Unicode characters
-function decodeBase64(base64String) {
-  const binString = atob(base64String);
-  const len = binString.length;
-  const bytes = new Uint8Array(len);
-  const arr = new Uint32Array(bytes.buffer, 0, Math.floor(len / 4));
-  let i = 0;
-  for (; i < arr.length; i++) {
-    arr[i] = binString.charCodeAt(i * 4) |
-      (binString.charCodeAt(i * 4 + 1) << 8) |
-      (binString.charCodeAt(i * 4 + 2) << 16) |
-      (binString.charCodeAt(i * 4 + 3) << 24);
+function renderFileList() {
+  const listEl = document.getElementById('dufsListContainer');
+  const selAllBtn = document.getElementById('dufsBtnSelectAll');
+  if (!listEl) return;
+
+  const paths = Array.isArray(DATA?.paths) ? [...DATA.paths] : [];
+  if (selAllBtn) selAllBtn.classList.toggle('hidden', paths.length === 0);
+
+  paths.sort((a, b) => {
+    const ad = String(a.path_type || '').toLowerCase().includes('dir') ? 0 : 1;
+    const bd = String(b.path_type || '').toLowerCase().includes('dir') ? 0 : 1;
+    if (ad !== bd) return ad - bd;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+
+  const relDir = getRelDir();
+  let html = '';
+
+  if (relDir && !PARAMS.q) {
+    const upRel = relDir.split('/').slice(0, -1).join('/');
+    const upHref = upRel ? itemUrlForRel(upRel, true) : (DATA.uri_prefix || '/');
+    html += `
+      <div class="setting-row-item setting-clickable-row" data-up-href="${escapeHtml(upHref)}">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+          <div class="dufs-fm-row-icon">${ICONS.back}</div>
+          <div class="setting-label-col">
+            <span class="setting-label-bold">.. (Parent Folder)</span>
+            <span class="setting-label-sub">Back up one level</span>
+          </div>
+        </div>
+      </div>
+    `;
   }
-  for (i = i * 4; i < len; i++) {
-    bytes[i] = binString.charCodeAt(i);
+
+  if (paths.length === 0) {
+    html += '<div class="mn-empty-state">' + (PARAMS.q ? 'No matching files or folders found.' : 'This folder is empty. Upload files or create a new folder.') + '</div>';
+    listEl.innerHTML = html;
+    bindListRowEvents();
+    return;
   }
-  return new TextDecoder().decode(bytes);
+
+  html += paths.map((item, idx) => {
+    const isDir = String(item.path_type || '').toLowerCase().includes('dir');
+    const name = String(item.name || '');
+    const relPath = joinRel(relDir, name);
+    const isSel = selectedItems.has(relPath);
+    const sizeText = isDir ? 'Folder' : fmtBytes(item.size);
+    const timeText = fmtDate(item.mtime);
+    const meta = [sizeText, timeText].filter(Boolean).join(' • ');
+    const dlHref = itemUrlForRel(relPath, false);
+
+    return `
+      <div class="setting-row-item setting-clickable-row${isSel ? ' is-fm-selected' : ''}" data-idx="${idx}" data-rel="${escapeHtml(relPath)}" data-dir="${isDir ? '1' : '0'}">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+          <label class="dufs-fm-check" data-stop="1" title="Select item">
+            <input type="checkbox" ${isSel ? 'checked' : ''} data-sel-rel="${escapeHtml(relPath)}">
+            <span></span>
+          </label>
+          <div class="dufs-fm-row-icon${isDir ? ' is-dir' : ''}">${isDir ? ICONS.folder : ICONS.file}</div>
+          <div class="setting-label-col">
+            <span class="setting-label-bold">${escapeHtml(name)}</span>
+            <span class="setting-label-sub">${escapeHtml(meta)}</span>
+          </div>
+        </div>
+        <div class="dufs-fm-item-actions" data-stop="1">
+          ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
+          ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
+          ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.innerHTML = html;
+  bindListRowEvents();
+}
+
+function bindListRowEvents() {
+  const listEl = document.getElementById('dufsListContainer');
+  if (!listEl) return;
+
+  listEl.querySelectorAll('[data-up-href]').forEach(el => {
+    el.addEventListener('click', () => {
+      window.location.href = el.getAttribute('data-up-href') || '/';
+    });
+  });
+
+  listEl.querySelectorAll('[data-stop="1"]').forEach(el => {
+    el.addEventListener('click', (e) => e.stopPropagation());
+  });
+
+  listEl.querySelectorAll('input[data-sel-rel]').forEach(chk => {
+    chk.addEventListener('change', (e) => {
+      const rel = chk.getAttribute('data-sel-rel') || '';
+      if (!rel) return;
+      if (e.target.checked) selectedItems.add(rel);
+      else selectedItems.delete(rel);
+      chk.closest('.setting-row-item')?.classList.toggle('is-fm-selected', !!e.target.checked);
+      updateSelectionBar();
+    });
+  });
+
+  listEl.querySelectorAll('button[data-act="rename"]').forEach(btn => {
+    btn.addEventListener('click', () => promptRename(btn.getAttribute('data-rel') || ''));
+  });
+  listEl.querySelectorAll('button[data-act="delete"]').forEach(btn => {
+    btn.addEventListener('click', () => promptDeleteSingle(btn.getAttribute('data-rel') || ''));
+  });
+
+  listEl.querySelectorAll('.setting-row-item[data-rel]').forEach(row => {
+    row.addEventListener('click', () => {
+      const rel = row.getAttribute('data-rel') || '';
+      const isDir = row.getAttribute('data-dir') === '1';
+      openItem(rel, isDir);
+    });
+  });
+}
+
+function updateSelectionBar() {
+  const bar = document.getElementById('dufsSelectionBar');
+  const cnt = document.getElementById('dufsSelCount');
+  const selAllBtn = document.getElementById('dufsBtnSelectAll');
+  const copyBtn = document.getElementById('dufsSelCopyBtn');
+  const moveBtn = document.getElementById('dufsSelMoveBtn');
+  const delBtn = document.getElementById('dufsSelDeleteBtn');
+
+  const n = selectedItems.size;
+  const total = Array.isArray(DATA?.paths) ? DATA.paths.length : 0;
+  if (bar) bar.classList.toggle('hidden', n === 0);
+  if (cnt) cnt.textContent = n + ' selected';
+  if (copyBtn) copyBtn.classList.toggle('hidden', !DATA?.allow_upload);
+  if (moveBtn) moveBtn.classList.toggle('hidden', !(DATA?.allow_upload && DATA?.allow_delete));
+  if (delBtn) delBtn.classList.toggle('hidden', !DATA?.allow_delete);
+
+  if (selAllBtn) {
+    const allSel = total > 0 && n === total;
+    selAllBtn.classList.toggle('is-primary', allSel);
+    const sp = selAllBtn.querySelector('span');
+    if (sp) sp.textContent = allSel ? 'Deselect All' : 'Select All';
+  }
+}
+
+function toggleSelectAll() {
+  const relDir = getRelDir();
+  const paths = Array.isArray(DATA?.paths) ? DATA.paths : [];
+  if (paths.length === 0) return;
+  if (selectedItems.size === paths.length) {
+    selectedItems.clear();
+  } else {
+    paths.forEach(p => selectedItems.add(joinRel(relDir, p.name)));
+  }
+  renderFileList();
+  updateSelectionBar();
+}
+
+function clearSelection() {
+  selectedItems.clear();
+  renderFileList();
+  updateSelectionBar();
+}
+
+async function openItem(relPath, isDir) {
+  if (isDir) {
+    window.location.href = itemUrlForRel(relPath, true);
+    return;
+  }
+  const fname = relPath.split('/').pop() || '';
+  const directUrl = itemUrlForRel(relPath, false);
+
+  if (isTextExt(fname)) {
+    try {
+      const res = await fetch(directUrl);
+      if (!res.ok) throw new Error('Unable to read file');
+      const txt = await res.text();
+      const canSave = !!DATA.allow_upload;
+      openModal({
+        title: fname,
+        desc: canSave ? 'Edit file and save directly back to USB storage.' : 'Read-only preview.',
+        saveLabel: canSave ? 'Save' : 'Close',
+        hideCancel: !canSave,
+        html: '<textarea id="dufsModalTextArea" class="dufs-input" rows="13" ' + (canSave ? '' : 'readonly') + ' style="font-family:var(--font-mono);font-size:12px;">' + escapeHtml(txt) + '</textarea>',
+        onSave: canSave ? async () => {
+          const val = document.getElementById('dufsModalTextArea')?.value ?? '';
+          const putRes = await fetch(directUrl, { method: 'PUT', body: val });
+          if (!putRes.ok) {
+            showToast('Failed to save file', 'error');
+            return false;
+          }
+          showToast('Saved ' + fname);
+          await reloadCurrentListing();
+        } : null
+      });
+    } catch (e) {
+      showToast(e.message || 'Unable to open file', 'error');
+    }
+    return;
+  }
+
+  if (isImageExt(fname) || isMediaExt(fname)) {
+    const streamUrl = wsdBaseUrl() + '/files/stream?path=' + encodeURIComponent(relPath);
+    let bodyHtml = '';
+    if (isImageExt(fname)) {
+      bodyHtml = '<img src="' + escapeHtml(directUrl) + '" alt="' + escapeHtml(fname) + '" style="max-width:100%;max-height:62vh;border-radius:10px;display:block;margin:0 auto;object-fit:contain;">';
+    } else if (isVideoExt(fname)) {
+      bodyHtml = `
+        <video id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;max-height:60vh;border-radius:10px;background:#000;display:block;"></video>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <span style="font-size:11px;color:var(--text-dim);">HTTP 206 progressive range streaming</span>
+          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download File</a>
+        </div>
+      `;
+    } else {
+      bodyHtml = '<audio id="dufsModalMediaPlayer" src="' + escapeHtml(streamUrl) + '" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb=\'1\';this.src=\'' + escapeHtml(directUrl) + '\';}" style="width:100%;"></audio>';
+    }
+    openModal({
+      title: fname,
+      desc: isImageExt(fname) ? 'Image Preview' : 'USB Storage Media Stream (Instant Seek Enabled)',
+      hideCancel: true,
+      saveLabel: 'Close',
+      html: '<div style="padding:8px;border-radius:12px;background:var(--card-inner);border:1px solid var(--border-main);">' + bodyHtml + '</div>'
+    });
+    return;
+  }
+
+  const a = document.createElement('a');
+  a.href = directUrl;
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function promptNewFolder() {
+  openModal({
+    title: 'New Folder',
+    desc: 'Create a directory inside the current folder.',
+    saveLabel: 'Create',
+    html: '<label style="display:block;font-size:11px;font-weight:700;color:var(--text-dim);margin-bottom:6px;">Folder Name</label><input id="dufsNewFolderInp" class="dufs-input" placeholder="e.g. Backups">',
+    onSave: async () => {
+      const name = (document.getElementById('dufsNewFolderInp')?.value || '').trim().replace(/[\\/]/g, '');
+      if (!name) {
+        showToast('Folder name required', 'error');
+        return false;
+      }
+      const res = await fetch(itemUrlInCurrent(name, true), { method: 'MKCOL' });
+      if (!res.ok) {
+        showToast('Failed to create folder (' + res.status + ')', 'error');
+        return false;
+      }
+      showToast('Created folder: ' + name);
+      await reloadCurrentListing();
+    }
+  });
+}
+
+function promptNewFile() {
+  openModal({
+    title: 'New File',
+    desc: 'Create an empty or text file inside the current folder.',
+    saveLabel: 'Create',
+    html: `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label style="display:block;font-size:11px;font-weight:700;color:var(--text-dim);margin-bottom:5px;">File Name</label>
+          <input id="dufsNewFileInp" class="dufs-input" placeholder="e.g. notes.txt" style="font-family:var(--font-mono);">
+        </div>
+        <div>
+          <label style="display:block;font-size:11px;font-weight:700;color:var(--text-dim);margin-bottom:5px;">Initial Content (Optional)</label>
+          <textarea id="dufsNewFileBody" class="dufs-input" rows="4" style="font-family:var(--font-mono);font-size:12px;"></textarea>
+        </div>
+      </div>
+    `,
+    onSave: async () => {
+      const name = (document.getElementById('dufsNewFileInp')?.value || '').trim().replace(/[\\/]/g, '');
+      const content = document.getElementById('dufsNewFileBody')?.value || '';
+      if (!name) {
+        showToast('File name required', 'error');
+        return false;
+      }
+      const res = await fetch(itemUrlInCurrent(name, false), { method: 'PUT', body: content });
+      if (!res.ok) {
+        showToast('Failed to create file (' + res.status + ')', 'error');
+        return false;
+      }
+      showToast('Created file: ' + name);
+      await reloadCurrentListing();
+    }
+  });
+}
+
+function promptRename(relPath) {
+  const curName = relPath.split('/').pop() || '';
+  const dir = relPath.split('/').slice(0, -1).join('/');
+  openModal({
+    title: 'Rename Item',
+    desc: 'Enter the new name for this file or folder.',
+    saveLabel: 'Rename',
+    html: '<label style="display:block;font-size:11px;font-weight:700;color:var(--text-dim);margin-bottom:6px;">New Name</label><input id="dufsRenameInp" class="dufs-input" value="' + escapeHtml(curName) + '">',
+    onSave: async () => {
+      const newName = (document.getElementById('dufsRenameInp')?.value || '').trim().replace(/[\\/]/g, '');
+      if (!newName || newName === curName) return;
+      const srcUrl = itemUrlForRel(relPath, false);
+      const dstUrl = itemUrlForRel(joinRel(dir, newName), false);
+      const res = await fetch(srcUrl, { method: 'MOVE', headers: { Destination: dstUrl } });
+      if (!res.ok) {
+        showToast('Rename failed (' + res.status + ')', 'error');
+        return false;
+      }
+      showToast('Renamed to ' + newName);
+      await reloadCurrentListing();
+    }
+  });
+}
+
+function promptDeleteSingle(relPath) {
+  const name = relPath.split('/').pop() || relPath;
+  openModal({
+    title: 'Delete Item',
+    desc: 'This permanently removes the selected item from USB storage.',
+    saveLabel: 'Delete',
+    danger: true,
+    html: '<div style="font-size:13px;">Delete <strong>' + escapeHtml(name) + '</strong>?</div>',
+    onSave: async () => {
+      const res = await fetch(itemUrlForRel(relPath, false), { method: 'DELETE' });
+      if (!res.ok) {
+        showToast('Delete failed (' + res.status + ')', 'error');
+        return false;
+      }
+      selectedItems.delete(relPath);
+      showToast('Deleted ' + name);
+      await reloadCurrentListing();
+    }
+  });
+}
+
+function promptDeleteSelected() {
+  const items = Array.from(selectedItems);
+  if (items.length === 0) return;
+  openModal({
+    title: 'Delete Selected Items',
+    desc: 'This permanently deletes all chosen files and folders.',
+    saveLabel: 'Delete ' + items.length,
+    danger: true,
+    html: '<div style="font-size:13px;">Delete <strong>' + items.length + '</strong> selected item' + (items.length === 1 ? '' : 's') + ' from USB storage?</div>',
+    onSave: async () => {
+      let okCnt = 0;
+      for (const rel of items) {
+        const res = await fetch(itemUrlForRel(rel, false), { method: 'DELETE' });
+        if (res.ok) {
+          okCnt++;
+          selectedItems.delete(rel);
+        }
+      }
+      showToast('Deleted ' + okCnt + ' item(s)');
+      await reloadCurrentListing();
+    }
+  });
+}
+
+async function downloadSelectedZip() {
+  const items = Array.from(selectedItems);
+  if (items.length === 0) {
+    showToast('Select files or folders first to download ZIP', 'error');
+    return;
+  }
+  const archiveName = items.length === 1
+    ? (items[0].split('/').pop() || 'archive') + '.zip'
+    : 'maxnet_selected_' + items.length + '.zip';
+  const base = wsdBaseUrl();
+  try {
+    showToast('Preparing ZIP for ' + items.length + ' selected item(s)...');
+    const checkRes = await fetch(base + '/files/zip?check=1', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, name: archiveName })
+    });
+    const d = await checkRes.json().catch(() => ({}));
+    if (!checkRes.ok || d.status !== 'ok' || !d.ticket) {
+      throw new Error(d.message || ('ZIP check failed (' + checkRes.status + ')'));
+    }
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = base + '/files/zip';
+    form.style.display = 'none';
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'ticket';
+    inp.value = d.ticket;
+    form.appendChild(inp);
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+    clearSelection();
+  } catch (e) {
+    showToast(e.message || 'Unable to create ZIP archive', 'error');
+  }
+}
+
+function promptBulkTransfer(mode) {
+  const items = Array.from(selectedItems);
+  if (items.length === 0) return;
+  pickerState = {
+    mode: mode === 'move' ? 'move' : 'copy',
+    items,
+    path: getRelDir()
+  };
+
+  openModal({
+    title: (pickerState.mode === 'move' ? 'Move ' : 'Copy ') + items.length + ' Item' + (items.length === 1 ? '' : 's'),
+    desc: 'Select destination folder on USB storage.',
+    saveLabel: pickerState.mode === 'move' ? 'Move Here' : 'Copy Here',
+    html: `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div style="padding:8px 11px;border-radius:10px;background:var(--card-inner);border:1px solid var(--border-main);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
+          <span style="color:var(--text-dim);">Destination</span>
+          <span id="dufsPickerPathLabel" style="font-family:var(--font-mono);font-weight:700;color:var(--mn-accent);">/</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="dufsPickerNewFolderInp" class="dufs-input" placeholder="New folder name in destination..." style="padding:7px 10px;font-size:12px;">
+          <button type="button" id="dufsPickerMkdirBtn" class="dufs-btn dufs-btn-ghost" style="height:34px;flex-shrink:0;">+ Folder</button>
+        </div>
+        <div id="dufsPickerList" class="dufs-fm-picker-list"><div class="mn-empty-state">Loading folders...</div></div>
+      </div>
+    `,
+    onSave: executeBulkTransfer
+  });
+
+  document.getElementById('dufsPickerMkdirBtn')?.addEventListener('click', createPickerFolder);
+  loadPickerDir(pickerState.path);
+}
+
+async function loadPickerDir(relDir) {
+  const clean = String(relDir || '').replace(/^\/+|\/+$/g, '');
+  pickerState.path = clean;
+  const lbl = document.getElementById('dufsPickerPathLabel');
+  const listEl = document.getElementById('dufsPickerList');
+  if (lbl) lbl.textContent = clean ? '/' + clean : '/';
+  if (!listEl) return;
+
+  listEl.innerHTML = '<div class="mn-empty-state">Loading folders...</div>';
+  try {
+    const dirUrl = (clean ? itemUrlForRel(clean, true) : (window.location.origin + (DATA.uri_prefix || '/'))) + '?json';
+    const res = await fetch(dirUrl);
+    if (!res.ok) throw new Error('Unable to list folders');
+    const json = await res.json();
+    const dirs = (Array.isArray(json.paths) ? json.paths : []).filter(p => String(p.path_type || '').toLowerCase().includes('dir'));
+    let html = '';
+    if (clean) {
+      const parent = clean.split('/').slice(0, -1).join('/');
+      html += '<div class="dufs-fm-picker-row" data-pick-dir="' + escapeHtml(parent) + '">' + ICONS.back + '<span>.. (Parent Folder)</span></div>';
+    }
+    dirs.forEach(d => {
+      const next = joinRel(clean, d.name);
+      const blocked = pickerState.items.some(src => next === src || next.startsWith(src + '/'));
+      html += '<div class="dufs-fm-picker-row" style="' + (blocked ? 'opacity:0.45;pointer-events:none;' : '') + '" data-pick-dir="' + escapeHtml(next) + '">' + ICONS.folder + '<span>' + escapeHtml(d.name) + '</span></div>';
+    });
+    if (!html) {
+      html = '<div class="mn-empty-state">No subfolders here. Transferring directly into this folder.</div>';
+    }
+    listEl.innerHTML = html;
+    listEl.querySelectorAll('[data-pick-dir]').forEach(el => {
+      el.addEventListener('click', () => loadPickerDir(el.getAttribute('data-pick-dir') || ''));
+    });
+  } catch (e) {
+    listEl.innerHTML = '<div class="mn-empty-state" style="color:#ef4444;">' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function createPickerFolder() {
+  const inp = document.getElementById('dufsPickerNewFolderInp');
+  const name = (inp?.value || '').trim().replace(/[\\/]/g, '');
+  if (!name) return;
+  const target = joinRel(pickerState.path, name);
+  const res = await fetch(itemUrlForRel(target, true), { method: 'MKCOL' });
+  if (!res.ok) {
+    showToast('Unable to create folder (' + res.status + ')', 'error');
+    return;
+  }
+  if (inp) inp.value = '';
+  await loadPickerDir(target);
+}
+
+async function executeBulkTransfer() {
+  const pairs = pickerState.items.map(src => ({
+    src,
+    dst: joinRel(pickerState.path, src.split('/').pop() || '')
+  }));
+  const res = await fetch(wsdBaseUrl() + '/files/transfer', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: pickerState.mode, items: pairs })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || d.status !== 'ok') {
+    showToast(d.message || 'Transfer failed', 'error');
+    return false;
+  }
+  showToast(d.message || 'Transfer complete');
+  clearSelection();
+  await reloadCurrentListing();
+}
+
+function bindDropZone() {
+  const dz = document.getElementById('dufsDropZone');
+  if (!dz) return;
+  ['dragover', 'dragenter'].forEach(ev => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.add('dufs-fm-drop-active');
+    });
+  });
+  ['dragleave', 'drop'].forEach(ev => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dz.classList.remove('dufs-fm-drop-active');
+    });
+  });
+  dz.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      queueUploads(Array.from(e.dataTransfer.files));
+    }
+  });
+}
+
+function queueUploads(files) {
+  uploadQueue.push(...files);
+  if (!uploadActive) processUploadQueue();
+}
+
+async function processUploadQueue() {
+  uploadActive = true;
+  const bar = document.getElementById('dufsUploadBar');
+  const lbl = document.getElementById('dufsUploadLabel');
+  const pct = document.getElementById('dufsUploadPct');
+  const fill = document.getElementById('dufsUploadFill');
+  if (bar) bar.classList.remove('hidden');
+
+  let uploaded = 0;
+  try {
+    while (uploadQueue.length > 0) {
+      const file = uploadQueue.shift();
+      const targetUrl = itemUrlInCurrent(file.name, false);
+      if (lbl) lbl.textContent = 'Uploading ' + file.name + '...';
+      if (pct) pct.textContent = '0%';
+      if (fill) fill.style.width = '0%';
+
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', targetUrl, true);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const p = Math.round((ev.loaded * 100) / ev.total);
+            if (pct) pct.textContent = p + '%';
+            if (fill) fill.style.width = p + '%';
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) resolve();
+          else reject(new Error('Upload failed (' + xhr.status + ')'));
+        };
+        xhr.onerror = () => reject(new Error('Network upload error'));
+        xhr.send(file);
+      });
+      uploaded++;
+    }
+    if (uploaded > 0) showToast('Uploaded ' + uploaded + ' file(s)');
+  } catch (e) {
+    showToast(e.message || 'Upload failed', 'error');
+  } finally {
+    uploadActive = false;
+    if (bar) bar.classList.add('hidden');
+    await reloadCurrentListing();
+  }
+}
+
+async function setupStandaloneEditorUi() {
+  const url = baseUrl();
+  const titleEl = document.getElementById('dufsEditorTitle');
+  const dlBtn = document.getElementById('dufsEditorDownload');
+  const saveBtn = document.getElementById('dufsEditorSave');
+  const backBtn = document.getElementById('dufsEditorBackBtn');
+  const editorEl = document.getElementById('editor');
+  const notEdEl = document.getElementById('dufsNotEditable');
+
+  const name = decodeURIComponent(url.split('/').filter(Boolean).pop() || 'File');
+  if (titleEl) titleEl.textContent = name;
+  if (dlBtn) dlBtn.href = url;
+  if (backBtn) backBtn.href = url.split('/').slice(0, -1).join('/') + '/';
+
+  if (!DATA.editable) {
+    if (notEdEl) {
+      notEdEl.classList.remove('hidden');
+      notEdEl.textContent = 'Binary or large file cannot be edited directly here. Use Download instead.';
+    }
+    return;
+  }
+
+  editorEl?.classList.remove('hidden');
+  if (DATA.kind === 'Edit' && DATA.allow_upload) {
+    saveBtn?.classList.remove('hidden');
+    saveBtn?.addEventListener('click', async () => {
+      const res = await fetch(url, { method: 'PUT', body: editorEl?.value || '' });
+      if (res.ok) showToast('Saved ' + name);
+      else showToast('Failed to save file', 'error');
+    });
+  } else if (editorEl) {
+    editorEl.readOnly = true;
+  }
+
+  try {
+    const res = await fetch(url);
+    if (res.ok && editorEl) editorEl.value = await res.text();
+  } catch (e) {
+    showToast('Failed to load file', 'error');
+  }
 }

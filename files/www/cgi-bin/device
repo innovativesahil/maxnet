@@ -437,7 +437,7 @@ if [ "$ACTION" = "devices" ]; then
         if [ "$INCLUDE_STORAGE" = "1" ]; then
             DEVS_LIVE=$(cat /tmp/usb_devices.json 2>/dev/null)
         else
-            DEVS_LIVE=$(jq -c '[.[] | select((.device_type // "") != "storage" and (.device_type // "") != "pendrive" and (.device_type // "") != "ssd" and (.has_storage != true) and ((.mount_point // "") == "") and ((.share_path // "") == ""))]' /tmp/usb_devices.json 2>/dev/null)
+            DEVS_LIVE=$(jq -c '[.[] | select(((.device_type // "") == "phone" or (.device_type // "") == "android" or .has_adb == true or .adb_enabled == true or ((.adb_status // "none") != "none") or .has_tethering == true) or ((.device_type // "") != "storage" and (.device_type // "") != "pendrive" and (.device_type // "") != "ssd" and .has_storage != true and .mounted != true))]' /tmp/usb_devices.json 2>/dev/null)
         fi
         if [ -n "$DEVS_LIVE" ]; then
             echo "{\"status\": \"ok\", \"devices\": ${DEVS_LIVE}}"

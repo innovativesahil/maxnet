@@ -15,7 +15,7 @@ start_service() {
 
     PORT=5000
     PATH_DIR="/mnt/storage"
-    FLAGS="-A --enable-cors"
+    FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
     AUTH=""
 
     PORT=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null)
@@ -40,24 +40,25 @@ start_service() {
     [ -z "$USER" ] && [ -n "$PASS" ] && USER="root"
 
     # No default password required - open/anonymous access unless user/pass configured
+    # Keep --allow-archive disabled so unbounded root ?zip cannot exhaust router RAM/CPU
     if [ -n "$USER" ] && [ -n "$PASS" ]; then
         if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
-            FLAGS="-A --enable-cors"
+            FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
             AUTH="-a $USER:$PASS@/:rw"
         elif [ "$ALLOW_UPLOAD" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-search --allow-archive"
+            FLAGS="--enable-cors --allow-upload --allow-search"
             AUTH="-a $USER:$PASS@/:rw"
         else
-            FLAGS="--enable-cors --allow-search --allow-archive"
+            FLAGS="--enable-cors --allow-search"
             AUTH="-a $USER:$PASS@/:ro"
         fi
     else
         if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
-            FLAGS="-A --enable-cors"
+            FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
         elif [ "$ALLOW_UPLOAD" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-search --allow-archive"
+            FLAGS="--enable-cors --allow-upload --allow-search"
         else
-            FLAGS="--enable-cors --allow-search --allow-archive"
+            FLAGS="--enable-cors --allow-search"
         fi
         AUTH=""
     fi

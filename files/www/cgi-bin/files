@@ -119,6 +119,8 @@ if [ "$ACTION" = "download" ] || [ "$ACTION" = "preview" ]; then
     INLINE=$(qs_param "inline")
     [ "$ACTION" = "preview" ] && INLINE="1"
 
+    [ "$IS_ZIP" = "1" ] && json_err "Whole-folder archive download is disabled for router safety; select specific files or folders and use Zip"
+
     pgrep -x dufs >/dev/null 2>&1 || json_err "Dufs service is not running"
 
     TARGET_URL="${BASE_URL}/${ENC_PATH}"
@@ -322,24 +324,159 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             esac
             exit 0
             ;;
+        copy)
+            [ "$ALLOW_UP" = "true" ] || json_err "Copying files is disabled by Dufs upload policy"
+            MOUNT_ROOT=$(dufs_active_mount)
+            [ -n "$MOUNT_ROOT" ] && [ -d "$MOUNT_ROOT" ] || MOUNT_ROOT="$PATH_CFG"
+            validate_transfer_pair() {
+                local rsrc="$1" rdst="$2"
+                [ -n "$rsrc" ] && [ -n "$rdst" ] || return 1
+                [ "$rsrc" = "$rdst" ] && return 2
+                case "$rdst" in
+                    "$rsrc"/*) return 3 ;;
+                esac
+                return 0
+            }
+            perform_copy_item() {
+                local rsrc="$1" rdst="$2" esrc edst code spath dpath dparent
+                if [ -n "$MOUNT_ROOT" ] && [ -e "${MOUNT_ROOT}/${rsrc}" ]; then
+                    spath="${MOUNT_ROOT}/${rsrc}"
+                    dpath="${MOUNT_ROOT}/${rdst}"
+                    dparent=$(dirname "$dpath")
+                    if [ -d "$spath" ]; then
+                        mkdir -p "$dparent" 2>/dev/null || return 1
+                        rm -rf "$dpath" 2>/dev/null || true
+                        cp -a "$spath" "$dpath" 2>/dev/null && return 0 || return 1
+                    fi
+                fi
+                esrc=$(encode_rel_path "$rsrc")
+                edst=$(encode_rel_path "$rdst")
+                code=$(call_dufs_req "COPY" "${BASE_URL}/${esrc}" "Destination: /${edst}")
+                case "$code" in
+                    200|201|204) return 0 ;;
+                    *) return 1 ;;
+                esac
+            }
+            if printf '%s' "$BODY" | jq -e '(.items | type) == "array"' >/dev/null 2>&1; then
+                TMP_ITEMS="/tmp/dufs_batch_items_$$"
+                printf '%s' "$BODY" | jq -c '.items[]' > "$TMP_ITEMS" 2>/dev/null
+                DONE_CNT=0
+                FAIL_CNT=0
+                LAST_ERR=""
+                while IFS= read -r item_json; do
+                    [ -n "$item_json" ] || continue
+                    RAW_SRC=$(printf '%s' "$item_json" | jq -r '.src // empty' 2>/dev/null)
+                    RAW_DST=$(printf '%s' "$item_json" | jq -r '.dst // empty' 2>/dev/null)
+                    REL_SRC=$(sanitize_rel_path "$RAW_SRC") || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Invalid source path"; continue; }
+                    REL_DST=$(sanitize_rel_path "$RAW_DST") || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Invalid destination path"; continue; }
+                    validate_transfer_pair "$REL_SRC" "$REL_DST" || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Cannot copy into self or subfolder"; continue; }
+                    if perform_copy_item "$REL_SRC" "$REL_DST"; then
+                        DONE_CNT=$((DONE_CNT + 1))
+                    else
+                        FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Copy failed for ${REL_SRC}"
+                    fi
+                done < "$TMP_ITEMS"
+                rm -f "$TMP_ITEMS" 2>/dev/null || true
+                [ "$DONE_CNT" -gt 0 ] || json_err "${LAST_ERR:-Unable to copy selected items}"
+                json_hdr
+                jq -cn --argjson completed "$DONE_CNT" --argjson failed "$FAIL_CNT" --arg err "$LAST_ERR" \
+                    '{status:"ok",completed:$completed,failed:$failed,message:("Copied " + ($completed|tostring) + " item(s)" + (if $failed > 0 then (" (" + ($failed|tostring) + " failed)") else "" end))} + (if $err != "" then {last_error:$err} else {} end)'
+                exit 0
+            fi
+            RAW_SRC=$(printf '%s' "$BODY" | jq -r '.src // empty' 2>/dev/null)
+            RAW_DST=$(printf '%s' "$BODY" | jq -r '.dst // empty' 2>/dev/null)
+            REL_SRC=$(sanitize_rel_path "$RAW_SRC") || json_err "Invalid source path"
+            REL_DST=$(sanitize_rel_path "$RAW_DST") || json_err "Invalid destination path"
+            validate_transfer_pair "$REL_SRC" "$REL_DST"
+            V_RC=$?
+            [ "$V_RC" -eq 1 ] && json_err "Source and destination paths required"
+            [ "$V_RC" -eq 2 ] && json_err "Source and destination cannot be the same path"
+            [ "$V_RC" -eq 3 ] && json_err "Cannot copy a folder inside itself"
+            if perform_copy_item "$REL_SRC" "$REL_DST"; then
+                json_hdr; jq -cn --arg src "$REL_SRC" --arg dst "$REL_DST" '{status:"ok",src:$src,dst:$dst,message:"Copied successfully"}'
+            else
+                json_err "Unable to copy item"
+            fi
+            exit 0
+            ;;
         rename|move)
-            [ "$ALLOW_UP" = "true" ] && [ "$ALLOW_DEL" = "true" ] || json_err "Renaming requires Upload and Delete permissions"
+            [ "$ALLOW_UP" = "true" ] && [ "$ALLOW_DEL" = "true" ] || json_err "Moving requires Upload and Delete permissions"
+            if printf '%s' "$BODY" | jq -e '(.items | type) == "array"' >/dev/null 2>&1; then
+                TMP_ITEMS="/tmp/dufs_batch_items_$$"
+                printf '%s' "$BODY" | jq -c '.items[]' > "$TMP_ITEMS" 2>/dev/null
+                DONE_CNT=0
+                FAIL_CNT=0
+                LAST_ERR=""
+                while IFS= read -r item_json; do
+                    [ -n "$item_json" ] || continue
+                    RAW_SRC=$(printf '%s' "$item_json" | jq -r '.src // empty' 2>/dev/null)
+                    RAW_DST=$(printf '%s' "$item_json" | jq -r '.dst // empty' 2>/dev/null)
+                    REL_SRC=$(sanitize_rel_path "$RAW_SRC") || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Invalid source path"; continue; }
+                    REL_DST=$(sanitize_rel_path "$RAW_DST") || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Invalid destination path"; continue; }
+                    [ -n "$REL_SRC" ] && [ -n "$REL_DST" ] || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Missing path"; continue; }
+                    [ "$REL_SRC" = "$REL_DST" ] && { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Source and destination identical"; continue; }
+                    case "$REL_DST" in
+                        "$REL_SRC"/*) FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Cannot move folder into itself"; continue ;;
+                    esac
+                    ENC_SRC=$(encode_rel_path "$REL_SRC")
+                    ENC_DST=$(encode_rel_path "$REL_DST")
+                    CODE=$(call_dufs_req "MOVE" "${BASE_URL}/${ENC_SRC}" "Destination: /${ENC_DST}")
+                    case "$CODE" in
+                        200|201|204) DONE_CNT=$((DONE_CNT + 1)) ;;
+                        *) FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Move failed (HTTP ${CODE:-error})" ;;
+                    esac
+                done < "$TMP_ITEMS"
+                rm -f "$TMP_ITEMS" 2>/dev/null || true
+                [ "$DONE_CNT" -gt 0 ] || json_err "${LAST_ERR:-Unable to move selected items}"
+                json_hdr
+                jq -cn --argjson completed "$DONE_CNT" --argjson failed "$FAIL_CNT" --arg err "$LAST_ERR" \
+                    '{status:"ok",completed:$completed,failed:$failed,message:("Moved " + ($completed|tostring) + " item(s)" + (if $failed > 0 then (" (" + ($failed|tostring) + " failed)") else "" end))} + (if $err != "" then {last_error:$err} else {} end)'
+                exit 0
+            fi
             RAW_SRC=$(printf '%s' "$BODY" | jq -r '.src // empty' 2>/dev/null)
             RAW_DST=$(printf '%s' "$BODY" | jq -r '.dst // empty' 2>/dev/null)
             REL_SRC=$(sanitize_rel_path "$RAW_SRC") || json_err "Invalid source path"
             REL_DST=$(sanitize_rel_path "$RAW_DST") || json_err "Invalid destination path"
             [ -n "$REL_SRC" ] && [ -n "$REL_DST" ] || json_err "Source and destination paths required"
+            [ "$REL_SRC" = "$REL_DST" ] && json_err "Source and destination cannot be the same path"
+            case "$REL_DST" in
+                "$REL_SRC"/*) json_err "Cannot move a folder inside itself" ;;
+            esac
             ENC_SRC=$(encode_rel_path "$REL_SRC")
             ENC_DST=$(encode_rel_path "$REL_DST")
             CODE=$(call_dufs_req "MOVE" "${BASE_URL}/${ENC_SRC}" "Destination: /${ENC_DST}")
             case "$CODE" in
-                200|201|204) json_hdr; jq -cn --arg src "$REL_SRC" --arg dst "$REL_DST" '{status:"ok",src:$src,dst:$dst,message:"Renamed successfully"}' ;;
-                *) json_err "Unable to rename item (HTTP ${CODE:-error})" ;;
+                200|201|204) json_hdr; jq -cn --arg src "$REL_SRC" --arg dst "$REL_DST" '{status:"ok",src:$src,dst:$dst,message:"Moved successfully"}' ;;
+                *) json_err "Unable to move or rename item (HTTP ${CODE:-error})" ;;
             esac
             exit 0
             ;;
         delete)
             [ "$ALLOW_DEL" = "true" ] || json_err "Deletion is disabled in Dufs access policy"
+            if printf '%s' "$BODY" | jq -e '(.paths | type) == "array"' >/dev/null 2>&1; then
+                TMP_ITEMS="/tmp/dufs_batch_del_$$"
+                printf '%s' "$BODY" | jq -r '.paths[]' > "$TMP_ITEMS" 2>/dev/null
+                DONE_CNT=0
+                FAIL_CNT=0
+                LAST_ERR=""
+                while IFS= read -r raw_p; do
+                    [ -n "$raw_p" ] || continue
+                    REL_P=$(sanitize_rel_path "$raw_p") || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Invalid path"; continue; }
+                    [ -n "$REL_P" ] || { FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Target path required"; continue; }
+                    ENC_P=$(encode_rel_path "$REL_P")
+                    CODE=$(call_dufs_req "DELETE" "${BASE_URL}/${ENC_P}")
+                    case "$CODE" in
+                        200|204) DONE_CNT=$((DONE_CNT + 1)) ;;
+                        *) FAIL_CNT=$((FAIL_CNT + 1)); LAST_ERR="Delete failed (HTTP ${CODE:-error})" ;;
+                    esac
+                done < "$TMP_ITEMS"
+                rm -f "$TMP_ITEMS" 2>/dev/null || true
+                [ "$DONE_CNT" -gt 0 ] || json_err "${LAST_ERR:-Unable to delete selected items}"
+                json_hdr
+                jq -cn --argjson completed "$DONE_CNT" --argjson failed "$FAIL_CNT" --arg err "$LAST_ERR" \
+                    '{status:"ok",completed:$completed,failed:$failed,message:("Deleted " + ($completed|tostring) + " item(s)" + (if $failed > 0 then (" (" + ($failed|tostring) + " failed)") else "" end))} + (if $err != "" then {last_error:$err} else {} end)'
+                exit 0
+            fi
             RAW_P=$(printf '%s' "$BODY" | jq -r '.path // empty' 2>/dev/null)
             REL_P=$(sanitize_rel_path "$RAW_P") || json_err "Invalid target path"
             [ -n "$REL_P" ] || json_err "Target path required"

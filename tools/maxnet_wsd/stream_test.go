@@ -1,7 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,7 +53,7 @@ func TestHandleFileStreamRangeAndTraversal(t *testing.T) {
 	streamProcMountsPath = filepath.Join(tmpRoot, "missing_mounts")
 	streamTokenValidator = func(tok string) bool { return tok == "validtoken12345678" }
 
-	// 1. Unauthorized without valid token
+	// 1. Unauthorized without valid token (when dufs disabled)
 	reqUnauth := httptest.NewRequest(http.MethodGet, "/files/stream?path=videos/clip.mp4", nil)
 	rrUnauth := httptest.NewRecorder()
 	handleFileStream(rrUnauth, reqUnauth)
@@ -91,5 +94,163 @@ func TestHandleFileStreamRangeAndTraversal(t *testing.T) {
 	}
 	if rrSeek.Body.Len() != 16 {
 		t.Fatalf("expected 16 bytes, got %d", rrSeek.Body.Len())
+	}
+}
+
+func TestHandleFileZipSelectionAndSafety(t *testing.T) {
+	tmpRoot := t.TempDir()
+	docsDir := filepath.Join(tmpRoot, "docs")
+	extraDir := filepath.Join(tmpRoot, "ignored_large_dir")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docsDir, "notes.txt"), []byte("hello maxnet"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpRoot, "clip.mp4"), []byte("MP4BYTES"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extraDir, "unselected.bin"), bytes.Repeat([]byte("Z"), 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origDufs := streamDufsConfPath
+	origMounts := streamProcMountsPath
+	origAuth := streamTokenValidator
+	origMax := maxZipTotalBytes
+	defer func() {
+		streamDufsConfPath = origDufs
+		streamProcMountsPath = origMounts
+		streamTokenValidator = origAuth
+		maxZipTotalBytes = origMax
+	}()
+
+	confPath := filepath.Join(tmpRoot, "dufs.json")
+	if err := os.WriteFile(confPath, []byte(`{"enabled":true,"port":5000,"path":"`+tmpRoot+`","allow_upload":true,"allow_delete":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	streamDufsConfPath = confPath
+	streamProcMountsPath = filepath.Join(tmpRoot, "missing_mounts")
+	streamTokenValidator = func(tok string) bool { return tok == "validtoken12345678" }
+
+	// 1. Reject empty/root selection (prevents full pendrive zip)
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/files/zip?token=validtoken12345678", bytes.NewBufferString(`{"items":[""]}`))
+	reqEmpty.Header.Set("Content-Type", "application/json")
+	rrEmpty := httptest.NewRecorder()
+	handleFileZip(rrEmpty, reqEmpty)
+	if rrEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on root/empty zip, got %d", rrEmpty.Code)
+	}
+
+	// 2. Reject oversized selection before writing zip stream
+	maxZipTotalBytes = 10
+	reqBig := httptest.NewRequest(http.MethodPost, "/files/zip?token=validtoken12345678", bytes.NewBufferString(`{"items":["docs/notes.txt","clip.mp4"]}`))
+	reqBig.Header.Set("Content-Type", "application/json")
+	rrBig := httptest.NewRecorder()
+	handleFileZip(rrBig, reqBig)
+	if rrBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized selection, got %d", rrBig.Code)
+	}
+	maxZipTotalBytes = origMax
+
+	// 3. Pre-flight check issues one-time ticket & direct LAN download works without exposing creds
+	reqCheck := httptest.NewRequest(http.MethodPost, "/files/zip?check=1", bytes.NewBufferString(`{"items":["docs","clip.mp4"],"name":"bundle.zip"}`))
+	reqCheck.RemoteAddr = "10.0.0.105:54321"
+	reqCheck.Header.Set("Content-Type", "application/json")
+	rrCheck := httptest.NewRecorder()
+	handleFileZip(rrCheck, reqCheck)
+	if rrCheck.Code != http.StatusOK {
+		t.Fatalf("expected 200 on preflight check, got %d (%s)", rrCheck.Code, rrCheck.Body.String())
+	}
+	var checkResp struct {
+		Status string `json:"status"`
+		Ticket string `json:"ticket"`
+		Files  int    `json:"files"`
+	}
+	if err := json.Unmarshal(rrCheck.Body.Bytes(), &checkResp); err != nil {
+		t.Fatal(err)
+	}
+	if checkResp.Status != "ok" || checkResp.Ticket == "" || checkResp.Files != 2 {
+		t.Fatalf("unexpected preflight response: %+v", checkResp)
+	}
+
+	// 4. Download stream using issued ticket contains ONLY selected items (never ignored_large_dir)
+	reqDl := httptest.NewRequest(http.MethodGet, "/files/zip?ticket="+checkResp.Ticket, nil)
+	reqDl.RemoteAddr = "10.0.0.105:54322"
+	rrDl := httptest.NewRecorder()
+	handleFileZip(rrDl, reqDl)
+	if rrDl.Code != http.StatusOK {
+		t.Fatalf("expected 200 streaming zip, got %d", rrDl.Code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rrDl.Body.Bytes()), int64(rrDl.Body.Len()))
+	if err != nil {
+		t.Fatalf("invalid zip output: %v", err)
+	}
+	gotNames := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		gotNames[f.Name] = string(data)
+	}
+	if gotNames["docs/notes.txt"] != "hello maxnet" || gotNames["clip.mp4"] != "MP4BYTES" {
+		t.Fatalf("unexpected archive entries: %+v", gotNames)
+	}
+	if _, leaked := gotNames["ignored_large_dir/unselected.bin"]; leaked {
+		t.Fatalf("unselected directory included in zip!")
+	}
+
+	// 5. Batch Copy & Move of nested folder via /files/transfer
+	reqCopy := httptest.NewRequest(http.MethodPost, "/files/transfer", bytes.NewBufferString(`{"mode":"copy","items":[{"src":"docs","dst":"copied/docs"}]}`))
+	reqCopy.RemoteAddr = "10.0.0.105:54323"
+	reqCopy.Header.Set("Content-Type", "application/json")
+	rrCopy := httptest.NewRecorder()
+	handleFileTransfer(rrCopy, reqCopy)
+	if rrCopy.Code != http.StatusOK {
+		t.Fatalf("expected 200 on folder copy, got %d (%s)", rrCopy.Code, rrCopy.Body.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(tmpRoot, "copied", "docs", "notes.txt")); err != nil || string(data) != "hello maxnet" {
+		t.Fatalf("expected copied file intact, got err=%v data=%q", err, string(data))
+	}
+
+	// Reject self-nesting copy
+	reqSelf := httptest.NewRequest(http.MethodPost, "/files/transfer", bytes.NewBufferString(`{"mode":"move","items":[{"src":"docs","dst":"docs/sub/docs"}]}`))
+	reqSelf.RemoteAddr = "10.0.0.105:54324"
+	reqSelf.Header.Set("Content-Type", "application/json")
+	rrSelf := httptest.NewRecorder()
+	handleFileTransfer(rrSelf, reqSelf)
+	if rrSelf.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on self-nested move, got %d", rrSelf.Code)
+	}
+
+	// Batch Move
+	reqMove := httptest.NewRequest(http.MethodPost, "/files/transfer", bytes.NewBufferString(`{"mode":"move","items":[{"src":"copied/docs","dst":"moved_docs"}]}`))
+	reqMove.RemoteAddr = "10.0.0.105:54325"
+	reqMove.Header.Set("Content-Type", "application/json")
+	rrMove := httptest.NewRecorder()
+	handleFileTransfer(rrMove, reqMove)
+	if rrMove.Code != http.StatusOK {
+		t.Fatalf("expected 200 on move, got %d (%s)", rrMove.Code, rrMove.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(tmpRoot, "moved_docs", "notes.txt")); err != nil {
+		t.Fatalf("expected moved_docs/notes.txt present: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmpRoot, "copied", "docs")); !os.IsNotExist(err) {
+		t.Fatalf("expected old folder removed after move")
+	}
+
+	// 6. Block non-private remote IPs when open access is configured without token
+	reqWan := httptest.NewRequest(http.MethodGet, "/files/info", nil)
+	reqWan.RemoteAddr = "8.8.8.8:1234"
+	rrWan := httptest.NewRecorder()
+	handleFileInfo(rrWan, reqWan)
+	if rrWan.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for non-private IP on /files/info, got %d", rrWan.Code)
 	}
 }

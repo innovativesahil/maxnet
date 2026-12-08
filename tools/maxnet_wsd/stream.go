@@ -1,15 +1,27 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
+	"compress/flate"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
 const streamChunkWindowBytes int64 = 2 * 1024 * 1024 // 2 MiB chunk window for progressive range streaming
@@ -18,7 +30,59 @@ var (
 	streamProcMountsPath = "/proc/mounts"
 	streamDufsConfPath   = "/etc/dufs.json"
 	streamTokenValidator = isTokenValid
+	maxZipTotalBytes     int64 = 512 * 1024 * 1024 // 512 MiB safe selection cap on embedded router
+	maxZipFileCount            = 5000
 )
+
+type dufsDiskConfig struct {
+	Enabled     bool   `json:"enabled"`
+	Port        int    `json:"port"`
+	Path        string `json:"path"`
+	AllowUpload *bool  `json:"allow_upload"`
+	AllowDelete *bool  `json:"allow_delete"`
+	User        string `json:"user"`
+	Pass        string `json:"pass"`
+	HasAuth     bool   `json:"has_auth"`
+}
+
+type zipTicketEntry struct {
+	Items   []string
+	Name    string
+	Expires time.Time
+}
+
+var (
+	zipTicketMu sync.Mutex
+	zipTickets  = map[string]zipTicketEntry{}
+)
+
+func loadDufsDiskConfig() dufsDiskConfig {
+	cfg := dufsDiskConfig{Port: 5000, Path: "/mnt/storage"}
+	data, err := os.ReadFile(streamDufsConfPath)
+	if err == nil {
+		_ = json.Unmarshal(data, &cfg)
+	}
+	if cfg.Port <= 0 {
+		cfg.Port = 5000
+	}
+	if strings.TrimSpace(cfg.Path) == "" {
+		cfg.Path = "/mnt/storage"
+	}
+	return cfg
+}
+
+func applyStorageCORS(w http.ResponseWriter, r *http.Request, methods string) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Vary", "Origin")
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", methods)
+	w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, Content-Type")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Disposition")
+}
 
 func extractStreamToken(r *http.Request) string {
 	if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
@@ -30,7 +94,7 @@ func extractStreamToken(r *http.Request) string {
 			if tok := strings.TrimSpace(auth[7:]); tok != "" {
 				return tok
 			}
-		} else {
+		} else if !strings.HasPrefix(low, "basic ") {
 			return auth
 		}
 	}
@@ -45,32 +109,65 @@ func extractStreamToken(r *http.Request) string {
 	return ""
 }
 
-func resolveActiveStorageRoot() string {
+func isPrivateClientAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if idx := strings.IndexByte(host, '%'); idx >= 0 {
+		host = host[:idx]
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func authorizeDufsOrSessionRequest(r *http.Request) bool {
+	if streamTokenValidator(extractStreamToken(r)) {
+		return true
+	}
+	cfg := loadDufsDiskConfig()
+	if !cfg.Enabled {
+		return false
+	}
+	if cfg.User != "" && cfg.Pass != "" {
+		u, p, ok := r.BasicAuth()
+		if !ok {
+			return false
+		}
+		uOk := subtle.ConstantTimeCompare([]byte(u), []byte(cfg.User)) == 1
+		pOk := subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Pass)) == 1
+		return uOk && pOk
+	}
+	return isPrivateClientAddr(r.RemoteAddr)
+}
+
+func resolveMountDetails() (mountPath string, mounted bool, fsType string) {
 	if f, err := os.Open(streamProcMountsPath); err == nil {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
 			fields := strings.Fields(sc.Text())
-			if len(fields) < 2 {
+			if len(fields) < 3 {
 				continue
 			}
 			mp := fields[1]
 			if isAllowedStorageMount(mp) {
 				if info, stErr := os.Stat(mp); stErr == nil && info.IsDir() {
-					return mp
+					return mp, true, fields[2]
 				}
 			}
 		}
 	}
-	if data, err := os.ReadFile(streamDufsConfPath); err == nil {
-		var cfg struct {
-			Path string `json:"path"`
-		}
-		if json.Unmarshal(data, &cfg) == nil && strings.TrimSpace(cfg.Path) != "" {
-			return filepath.Clean(strings.TrimSpace(cfg.Path))
-		}
-	}
-	return "/mnt/storage"
+	cfg := loadDufsDiskConfig()
+	return filepath.Clean(cfg.Path), false, ""
+}
+
+func resolveActiveStorageRoot() string {
+	mp, _, _ := resolveMountDetails()
+	return mp
 }
 
 func isAllowedStorageMount(mp string) bool {
@@ -84,25 +181,36 @@ func isAllowedStorageMount(mp string) bool {
 	return false
 }
 
-func resolveSafeStorageFile(root, relPath string) (string, os.FileInfo, error) {
+func resolveSafeStorageEntry(root, relPath string, requireFile bool) (string, string, os.FileInfo, error) {
 	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
 	cleanedRel = strings.TrimLeft(cleanedRel, "/")
-	if cleanedRel == "" {
-		return "", nil, fmt.Errorf("missing path")
+	cleanedRel = strings.TrimRight(cleanedRel, "/")
+	if cleanedRel == "" || cleanedRel == "." {
+		return "", "", nil, fmt.Errorf("missing path")
 	}
+	var cleanSegs []string
 	for _, seg := range strings.Split(cleanedRel, "/") {
-		if seg == ".." {
-			return "", nil, fmt.Errorf("invalid path segment")
+		if seg == "" || seg == "." {
+			continue
 		}
+		if seg == ".." {
+			return "", "", nil, fmt.Errorf("invalid path segment")
+		}
+		cleanSegs = append(cleanSegs, seg)
 	}
+	if len(cleanSegs) == 0 {
+		return "", "", nil, fmt.Errorf("missing path")
+	}
+	normRel := strings.Join(cleanSegs, "/")
+
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if evalRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
 		absRoot = evalRoot
 	}
-	joined := filepath.Join(absRoot, filepath.FromSlash(cleanedRel))
+	joined := filepath.Join(absRoot, filepath.FromSlash(normRel))
 	if evalTarget, evalErr := filepath.EvalSymlinks(joined); evalErr == nil {
 		joined = evalTarget
 	} else {
@@ -110,16 +218,21 @@ func resolveSafeStorageFile(root, relPath string) (string, os.FileInfo, error) {
 	}
 	relCheck, err := filepath.Rel(absRoot, joined)
 	if err != nil || relCheck == "." || strings.HasPrefix(relCheck, "..") {
-		return "", nil, fmt.Errorf("path outside root")
+		return "", "", nil, fmt.Errorf("path outside root")
 	}
 	info, err := os.Stat(joined)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
-	if info.IsDir() {
-		return "", nil, fmt.Errorf("target is directory")
+	if requireFile && info.IsDir() {
+		return "", "", nil, fmt.Errorf("target is directory")
 	}
-	return joined, info, nil
+	return joined, normRel, info, nil
+}
+
+func resolveSafeStorageFile(root, relPath string) (string, os.FileInfo, error) {
+	p, _, info, err := resolveSafeStorageEntry(root, relPath, true)
+	return p, info, err
 }
 
 // capOpenEndedRange bounds open-ended "bytes=START-" requests on streams so browsers
@@ -210,10 +323,7 @@ func sanitizeHeaderFilename(name string) string {
 }
 
 func handleFileStream(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, Content-Type")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length")
+	applyStorageCORS(w, r, "GET, HEAD, OPTIONS")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -224,7 +334,7 @@ func handleFileStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !streamTokenValidator(extractStreamToken(r)) {
+	if !authorizeDufsOrSessionRequest(r) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"status":"error","message":"Unauthorized"}`))
@@ -264,4 +374,678 @@ func handleFileStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+func formatHumanStorageBytes(b uint64) string {
+	const unit = 1024.0
+	val := float64(b)
+	switch {
+	case b >= 1024*1024*1024*1024:
+		return fmt.Sprintf("%.1fT", val/(unit*unit*unit*unit))
+	case b >= 1024*1024*1024:
+		return fmt.Sprintf("%.1fG", val/(unit*unit*unit))
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.1fM", val/(unit*unit))
+	case b >= 1024:
+		return fmt.Sprintf("%.1fK", val/unit)
+	default:
+		return fmt.Sprintf("%dB", b)
+	}
+}
+
+func handleFileInfo(w http.ResponseWriter, r *http.Request) {
+	applyStorageCORS(w, r, "GET, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, `{"status":"error","message":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	if !authorizeDufsOrSessionRequest(r) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"status":"error","message":"Unauthorized"}`))
+		return
+	}
+
+	cfg := loadDufsDiskConfig()
+	mountPath, mounted, fsType := resolveMountDetails()
+	totalStr, freeStr, usedPctStr := "--", "--", "--"
+
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(mountPath, &st); err == nil && st.Blocks > 0 {
+		totalBytes := uint64(st.Blocks) * uint64(st.Bsize)
+		availBytes := uint64(st.Bavail) * uint64(st.Bsize)
+		usedBytes := uint64(0)
+		if st.Blocks > st.Bfree {
+			usedBytes = (uint64(st.Blocks) - uint64(st.Bfree)) * uint64(st.Bsize)
+		}
+		denom := usedBytes + availBytes
+		pct := uint64(0)
+		if denom > 0 {
+			pct = (usedBytes * 100) / denom
+		}
+		totalStr = formatHumanStorageBytes(totalBytes)
+		freeStr = formatHumanStorageBytes(availBytes)
+		usedPctStr = fmt.Sprintf("%d%%", pct)
+	}
+
+	allowUpload := cfg.AllowUpload == nil || *cfg.AllowUpload
+	allowDelete := cfg.AllowDelete == nil || *cfg.AllowDelete
+	hasAuth := cfg.User != "" && cfg.Pass != ""
+	lanIP, _, _ := net.SplitHostPort(r.Host)
+	if lanIP == "" {
+		lanIP = r.Host
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":       "ok",
+		"mount_path":   mountPath,
+		"mounted":      mounted,
+		"fs_type":      strings.ToUpper(fsType),
+		"total_space":  totalStr,
+		"free_space":   freeStr,
+		"used_pct":     usedPctStr,
+		"port":         cfg.Port,
+		"allow_upload": allowUpload,
+		"allow_delete": allowDelete,
+		"has_auth":     hasAuth,
+		"lan_ip":       strings.Trim(lanIP, "[]"),
+	})
+}
+
+type zipArchiveEntry struct {
+	absPath string
+	zipName string
+	isDir   bool
+	info    os.FileInfo
+}
+
+var errZipLimitExceeded = errors.New("zip limit exceeded")
+
+func isPrecompressedFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".3gp", ".avi",
+		".mp3", ".m4a", ".aac", ".flac", ".ogg",
+		".jpg", ".jpeg", ".png", ".gif", ".webp",
+		".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".apk", ".ipa":
+		return true
+	}
+	return false
+}
+
+func collectZipEntries(root string, rawItems []string) ([]zipArchiveEntry, int, int64, error) {
+	if len(rawItems) == 0 {
+		return nil, 0, 0, fmt.Errorf("select at least one file or folder")
+	}
+
+	var entries []zipArchiveEntry
+	seen := make(map[string]bool)
+	var fileCount int
+	var totalBytes int64
+
+	// Detect common basename collisions so search results across subfolders don't overwrite each other.
+	resolvedTop := make([]struct {
+		absPath string
+		relPath string
+		info    os.FileInfo
+	}, 0, len(rawItems))
+	baseCounts := make(map[string]int)
+	seenTopRel := make(map[string]bool)
+
+	for _, raw := range rawItems {
+		absPath, normRel, info, err := resolveSafeStorageEntry(root, raw, false)
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("invalid selection: %s", raw)
+		}
+		if seenTopRel[normRel] {
+			continue
+		}
+		seenTopRel[normRel] = true
+		baseCounts[filepath.Base(normRel)]++
+		resolvedTop = append(resolvedTop, struct {
+			absPath string
+			relPath string
+			info    os.FileInfo
+		}{absPath: absPath, relPath: normRel, info: info})
+	}
+
+	if len(resolvedTop) == 0 {
+		return nil, 0, 0, fmt.Errorf("select at least one file or folder")
+	}
+
+	absRoot, _ := filepath.Abs(root)
+	if evalRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = evalRoot
+	}
+
+	for _, top := range resolvedTop {
+		basePrefix := filepath.Base(top.relPath)
+		if baseCounts[basePrefix] > 1 {
+			basePrefix = top.relPath
+		}
+
+		if !top.info.IsDir() {
+			if seen[basePrefix] {
+				continue
+			}
+			fileCount++
+			totalBytes += top.info.Size()
+			if fileCount > maxZipFileCount || totalBytes > maxZipTotalBytes {
+				return nil, fileCount, totalBytes, errZipLimitExceeded
+			}
+			seen[basePrefix] = true
+			entries = append(entries, zipArchiveEntry{
+				absPath: top.absPath,
+				zipName: filepath.ToSlash(basePrefix),
+				isDir:   false,
+				info:    top.info,
+			})
+			continue
+		}
+
+		walkErr := filepath.WalkDir(top.absPath, func(p string, d fs.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			relFromTop, err := filepath.Rel(top.absPath, p)
+			if err != nil {
+				return err
+			}
+			zipRel := basePrefix
+			if relFromTop != "." {
+				zipRel = filepath.ToSlash(filepath.Join(basePrefix, relFromTop))
+			} else {
+				zipRel = filepath.ToSlash(basePrefix)
+			}
+			if d.IsDir() {
+				dirKey := strings.TrimSuffix(zipRel, "/") + "/"
+				if !seen[dirKey] {
+					seen[dirKey] = true
+					fi, _ := d.Info()
+					entries = append(entries, zipArchiveEntry{
+						absPath: p,
+						zipName: dirKey,
+						isDir:   true,
+						info:    fi,
+					})
+				}
+				return nil
+			}
+			if relCheck, err := filepath.Rel(absRoot, p); err != nil || strings.HasPrefix(relCheck, "..") {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			if seen[zipRel] {
+				return nil
+			}
+			fileCount++
+			totalBytes += fi.Size()
+			if fileCount > maxZipFileCount || totalBytes > maxZipTotalBytes {
+				return errZipLimitExceeded
+			}
+			seen[zipRel] = true
+			entries = append(entries, zipArchiveEntry{
+				absPath: p,
+				zipName: zipRel,
+				isDir:   false,
+				info:    fi,
+			})
+			return nil
+		})
+		if walkErr != nil {
+			return nil, fileCount, totalBytes, walkErr
+		}
+	}
+
+	return entries, fileCount, totalBytes, nil
+}
+
+func issueZipTicket(items []string, name string) string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	tok := hex.EncodeToString(raw[:])
+	now := time.Now()
+	zipTicketMu.Lock()
+	for k, v := range zipTickets {
+		if now.After(v.Expires) {
+			delete(zipTickets, k)
+		}
+	}
+	zipTickets[tok] = zipTicketEntry{
+		Items:   append([]string(nil), items...),
+		Name:    name,
+		Expires: now.Add(60 * time.Second),
+	}
+	zipTicketMu.Unlock()
+	return tok
+}
+
+func consumeZipTicket(tok string) (zipTicketEntry, bool) {
+	if tok == "" {
+		return zipTicketEntry{}, false
+	}
+	now := time.Now()
+	zipTicketMu.Lock()
+	defer zipTicketMu.Unlock()
+	ent, ok := zipTickets[tok]
+	if ok {
+		delete(zipTickets, tok)
+	}
+	if !ok || now.After(ent.Expires) {
+		return zipTicketEntry{}, false
+	}
+	return ent, true
+}
+
+func writeZipJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "error",
+		"message": msg,
+	})
+}
+
+func handleFileZip(w http.ResponseWriter, r *http.Request) {
+	applyStorageCORS(w, r, "GET, POST, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var items []string
+	var archiveName string
+	var ticket string
+
+	if r.Method == http.MethodPost {
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if strings.Contains(ct, "application/json") {
+			var req struct {
+				Items []string `json:"items"`
+				Name  string   `json:"name"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+				writeZipJSONError(w, http.StatusBadRequest, "Invalid ZIP selection payload")
+				return
+			}
+			items = req.Items
+			archiveName = req.Name
+		} else {
+			if err := r.ParseForm(); err == nil {
+				ticket = strings.TrimSpace(r.FormValue("ticket"))
+				archiveName = strings.TrimSpace(r.FormValue("name"))
+				items = append(items, r.Form["item"]...)
+				if rawJSON := strings.TrimSpace(r.FormValue("items_json")); rawJSON != "" {
+					var parsed []string
+					if json.Unmarshal([]byte(rawJSON), &parsed) == nil {
+						items = append(items, parsed...)
+					}
+				}
+			}
+		}
+	}
+
+	q := r.URL.Query()
+	if ticket == "" {
+		ticket = strings.TrimSpace(q.Get("ticket"))
+	}
+	if archiveName == "" {
+		archiveName = strings.TrimSpace(q.Get("name"))
+	}
+	if len(items) == 0 {
+		items = append(items, q["item"]...)
+		if rawJSON := strings.TrimSpace(q.Get("items_json")); rawJSON != "" {
+			var parsed []string
+			if json.Unmarshal([]byte(rawJSON), &parsed) == nil {
+				items = append(items, parsed...)
+			}
+		}
+	}
+
+	authorized := false
+	if ticket != "" {
+		if ent, ok := consumeZipTicket(ticket); ok {
+			authorized = true
+			if len(items) == 0 {
+				items = ent.Items
+			}
+			if archiveName == "" {
+				archiveName = ent.Name
+			}
+		}
+	}
+	if !authorized && authorizeDufsOrSessionRequest(r) {
+		authorized = true
+	}
+	if !authorized {
+		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	root := resolveActiveStorageRoot()
+	entries, fileCount, totalBytes, err := collectZipEntries(root, items)
+	if err != nil {
+		if errors.Is(err, errZipLimitExceeded) {
+			writeZipJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Selected items exceed safe router ZIP limit (%s / %d files). Download large media files directly.", formatHumanStorageBytes(uint64(maxZipTotalBytes)), maxZipFileCount))
+			return
+		}
+		writeZipJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	safeArchive := sanitizeHeaderFilename(archiveName)
+	if safeArchive == "media.bin" || safeArchive == "" {
+		if len(items) == 1 {
+			safeArchive = sanitizeHeaderFilename(filepath.Base(items[0])) + ".zip"
+		} else {
+			safeArchive = fmt.Sprintf("maxnet_selected_%d.zip", len(items))
+		}
+	}
+	if !strings.HasSuffix(strings.ToLower(safeArchive), ".zip") {
+		safeArchive += ".zip"
+	}
+
+	if q.Get("check") == "1" {
+		dlTicket := issueZipTicket(items, safeArchive)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":      "ok",
+			"files":       fileCount,
+			"total_bytes": totalBytes,
+			"name":        safeArchive,
+			"ticket":      dlTicket,
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeArchive))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	zw := zip.NewWriter(w)
+	zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+		return flate.NewWriter(out, flate.BestSpeed)
+	})
+
+	buf := make([]byte, 32*1024)
+	for _, ent := range entries {
+		if r.Context().Err() != nil {
+			break
+		}
+		var hdr *zip.FileHeader
+		if ent.info != nil {
+			var hErr error
+			hdr, hErr = zip.FileInfoHeader(ent.info)
+			if hErr != nil {
+				hdr = &zip.FileHeader{Name: ent.zipName}
+			}
+		} else {
+			hdr = &zip.FileHeader{Name: ent.zipName}
+		}
+		hdr.Name = ent.zipName
+		if ent.isDir {
+			if !strings.HasSuffix(hdr.Name, "/") {
+				hdr.Name += "/"
+			}
+			hdr.Method = zip.Store
+			_, _ = zw.CreateHeader(hdr)
+			continue
+		}
+		if isPrecompressedFile(ent.zipName) {
+			hdr.Method = zip.Store
+		} else {
+			hdr.Method = zip.Deflate
+		}
+		fw, err := zw.CreateHeader(hdr)
+		if err != nil {
+			break
+		}
+		f, err := os.Open(ent.absPath)
+		if err != nil {
+			continue
+		}
+		_, copyErr := io.CopyBuffer(fw, f, buf)
+		_ = f.Close()
+		if copyErr != nil {
+			break
+		}
+	}
+	_ = zw.Close()
+}
+
+func resolveSafeDestinationPath(root, relPath string) (string, string, error) {
+	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	cleanedRel = strings.TrimLeft(cleanedRel, "/")
+	cleanedRel = strings.TrimRight(cleanedRel, "/")
+	if cleanedRel == "" || cleanedRel == "." {
+		return "", "", fmt.Errorf("missing destination path")
+	}
+	var cleanSegs []string
+	for _, seg := range strings.Split(cleanedRel, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", "", fmt.Errorf("invalid destination segment")
+		}
+		cleanSegs = append(cleanSegs, seg)
+	}
+	if len(cleanSegs) == 0 {
+		return "", "", fmt.Errorf("missing destination path")
+	}
+	normRel := strings.Join(cleanSegs, "/")
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", err
+	}
+	if evalRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		absRoot = evalRoot
+	}
+	joined := filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(normRel)))
+	relCheck, err := filepath.Rel(absRoot, joined)
+	if err != nil || relCheck == "." || strings.HasPrefix(relCheck, "..") {
+		return "", "", fmt.Errorf("destination outside root")
+	}
+	// Resolve parent if it exists so symlink escapes on existing parent directories are rejected
+	parent := filepath.Dir(joined)
+	if evalParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
+		if relP, rErr := filepath.Rel(absRoot, evalParent); rErr != nil || strings.HasPrefix(relP, "..") {
+			return "", "", fmt.Errorf("destination parent outside root")
+		}
+		joined = filepath.Join(evalParent, filepath.Base(joined))
+	}
+	return joined, normRel, nil
+}
+
+func copyRecursiveFS(srcPath, dstPath string) error {
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(srcPath)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode()&fs.ModePerm)
+		if err != nil {
+			return err
+		}
+		buf := make([]byte, 32*1024)
+		_, copyErr := io.CopyBuffer(out, in, buf)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+
+	if err := os.MkdirAll(dstPath, 0o755); err != nil {
+		return err
+	}
+	return filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(srcPath, p)
+		if err != nil {
+			return err
+		}
+		target := dstPath
+		if rel != "." {
+			target = filepath.Join(dstPath, rel)
+		}
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		return copyRecursiveFS(p, target)
+	})
+}
+
+func handleFileTransfer(w http.ResponseWriter, r *http.Request) {
+	applyStorageCORS(w, r, "POST, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !authorizeDufsOrSessionRequest(r) {
+		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	cfg := loadDufsDiskConfig()
+	allowUpload := cfg.AllowUpload == nil || *cfg.AllowUpload
+	allowDelete := cfg.AllowDelete == nil || *cfg.AllowDelete
+
+	var req struct {
+		Mode  string `json:"mode"`
+		Items []struct {
+			Src string `json:"src"`
+			Dst string `json:"dst"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeZipJSONError(w, http.StatusBadRequest, "Invalid transfer request")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "copy" && mode != "move" {
+		writeZipJSONError(w, http.StatusBadRequest, "Invalid transfer mode (expected copy or move)")
+		return
+	}
+	if !allowUpload {
+		writeZipJSONError(w, http.StatusForbidden, "Write permission is disabled in Dufs settings")
+		return
+	}
+	if mode == "move" && !allowDelete {
+		writeZipJSONError(w, http.StatusForbidden, "Delete permission is required to move items")
+		return
+	}
+	if len(req.Items) == 0 {
+		writeZipJSONError(w, http.StatusBadRequest, "Select at least one item")
+		return
+	}
+
+	root := resolveActiveStorageRoot()
+	completed := 0
+	failed := 0
+	lastErr := ""
+
+	for _, it := range req.Items {
+		srcAbs, srcRel, _, err := resolveSafeStorageEntry(root, it.Src, false)
+		if err != nil {
+			failed++
+			lastErr = err.Error()
+			continue
+		}
+		dstAbs, dstRel, err := resolveSafeDestinationPath(root, it.Dst)
+		if err != nil {
+			failed++
+			lastErr = err.Error()
+			continue
+		}
+		if srcRel == dstRel || strings.HasPrefix(dstRel, srcRel+"/") {
+			failed++
+			lastErr = "Cannot copy or move a folder inside itself"
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
+			failed++
+			lastErr = err.Error()
+			continue
+		}
+		if mode == "copy" {
+			if err := copyRecursiveFS(srcAbs, dstAbs); err != nil {
+				failed++
+				lastErr = err.Error()
+				continue
+			}
+			completed++
+		} else {
+			if err := os.Rename(srcAbs, dstAbs); err != nil {
+				if cErr := copyRecursiveFS(srcAbs, dstAbs); cErr != nil {
+					failed++
+					lastErr = cErr.Error()
+					continue
+				}
+				_ = os.RemoveAll(srcAbs)
+			}
+			completed++
+		}
+	}
+
+	if completed == 0 {
+		if lastErr == "" {
+			lastErr = "Transfer failed"
+		}
+		writeZipJSONError(w, http.StatusBadRequest, lastErr)
+		return
+	}
+
+	verb := "Copied"
+	if mode == "move" {
+		verb = "Moved"
+	}
+	msg := fmt.Sprintf("%s %d item(s)", verb, completed)
+	if failed > 0 {
+		msg += fmt.Sprintf(" (%d failed)", failed)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":    "ok",
+		"completed": completed,
+		"failed":    failed,
+		"message":   msg,
+	})
 }
