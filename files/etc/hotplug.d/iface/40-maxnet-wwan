@@ -40,6 +40,8 @@ case "$ACTION" in
         if [ -f /tmp/maxnet_wifi_connect_pending ]; then
             DELAY_SEC=3
             rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+        elif [ "$MODE" = "repeater" ] && [ ! -f /tmp/maxnet_repeater_boot_synced ]; then
+            DELAY_SEC=1
         fi
 
         if [ "$MODE" = "repeater" ]; then

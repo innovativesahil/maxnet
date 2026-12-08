@@ -9,10 +9,10 @@ sysctl -w net.core.skb_defer_max=128 >/dev/null 2>&1 || true
 sysctl -w net.core.optmem_max=262144 >/dev/null 2>&1 || true
 sysctl -w net.core.rmem_default=262144 >/dev/null 2>&1 || true
 sysctl -w net.core.wmem_default=262144 >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_rmem="4096 131072 8388608" >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_wmem="4096 65536 8388608" >/dev/null 2>&1 || true
+sysctl -w net.core.rmem_max=16777216 >/dev/null 2>&1 || true
+sysctl -w net.core.wmem_max=16777216 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_rmem="4096 262144 16777216" >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_wmem="4096 262144 16777216" >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_notsent_lowat=131072 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_ecn=2 >/dev/null 2>&1 || true
@@ -25,8 +25,9 @@ sysctl -w net.netfilter.nf_flowtable_udp_timeout=60 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=50 >/dev/null 2>&1 || true
 sysctl -w vm.extfrag_threshold=200 >/dev/null 2>&1 || true
 
-# Apply LAN reliability & L4 multipath routing
+# Apply LAN reliability, storage & L4 multipath routing
 sysctl -p /etc/sysctl.d/99-lan-reliability.conf 2>/dev/null || true
+[ -f /etc/sysctl.d/99-maxnet-storage.conf ] && sysctl -p /etc/sysctl.d/99-maxnet-storage.conf 2>/dev/null || true
 [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
 
 # Maximize CPU Scaling Governor & fast schedutil ramp for burst throughput
@@ -83,12 +84,12 @@ if command -v iw >/dev/null 2>&1; then
     done
 fi
 
-# MediaTek MT7915/MT7986 hardware driver accelerations (implicit TXBF, threaded NAPI, VoW airtime fairness)
+# MediaTek MT7915/MT7986 hardware driver accelerations (implicit TXBF, threaded NAPI; keep vow_atf=0 for max burst throughput)
 for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -d "$mtk_dir" ] || continue
     [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
     [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
-    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 0 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
 # Hardware IRQ Steering: Distribute interrupts round-robin across target CPU bitmasks

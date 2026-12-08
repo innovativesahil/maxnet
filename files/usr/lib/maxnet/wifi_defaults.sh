@@ -38,9 +38,23 @@ apply_maxnet_wifi_defaults() {
             changed=1
         fi
         uci set "wireless.${radio}.legacy_rates=0" 2>/dev/null || true
-        uci set "wireless.${iface}.multicast_to_unicast=0" 2>/dev/null || true
+        uci set "wireless.${iface}.multicast_to_unicast=1" 2>/dev/null || true
         [ -z "$(uci -q get "wireless.${iface}.isolate")" ] && uci set "wireless.${iface}.isolate=0" 2>/dev/null || true
         uci set "wireless.${iface}.disassoc_low_ack=1" 2>/dev/null || true
+
+        if [ "$band" = "2g" ]; then
+            local cur_ht2 cur_p2 phy2
+            cur_ht2=$(uci -q get "wireless.${radio}.htmode")
+            if [ -z "$cur_ht2" ] || [ "$cur_ht2" = "HT20" ]; then
+                cur_p2=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
+                phy2=""
+                [ -n "$cur_p2" ] && [ -r /etc/board.json ] && phy2=$(jq -r --arg p "$cur_p2" '.wlan // {} | to_entries[] | select(.value.path == $p or .value.info.bands["2G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                if [ -n "$phy2" ] && iw phy "$phy2" info 2>/dev/null | grep -q 'HE Iftypes'; then
+                    uci set "wireless.${radio}.htmode=HE20" 2>/dev/null || true
+                    changed=1
+                fi
+            fi
+        fi
 
         if [ "$band" = "5g" ]; then
             cur_ht=$(uci -q get "wireless.${radio}.htmode")
@@ -100,9 +114,14 @@ apply_maxnet_wifi_defaults() {
             local cur_ch5 cur_txp5
             cur_ch5=$(uci -q get "wireless.${radio}.channel")
             cur_txp5=$(uci -q get "wireless.${radio}.txpower")
+            if [ -z "$cur_ch5" ] || [ "$cur_ch5" = "auto" ]; then
+                cur_ch5="149"
+                uci set "wireless.${radio}.channel=149" 2>/dev/null || true
+                changed=1
+            fi
             case "$cur_ch5" in
                 149|153|157|161|165)
-                    if [ "$cur_txp5" = "23" ]; then
+                    if [ -z "$cur_txp5" ] || [ "$cur_txp5" = "23" ]; then
                         uci set "wireless.${radio}.txpower=30" 2>/dev/null || true
                         changed=1
                     fi

@@ -10,8 +10,13 @@ echo ""
 CONF_SERVER="/etc/pppoe-server.json"
 CHAP_SECRETS="/etc/ppp/chap-secrets"
 PAP_SECRETS="/etc/ppp/pap-secrets"
-OPTIONS_FILE="/etc/ppp/pppoe-server-options"
-SESSION_DIR="/tmp/sessions"
+DEFAULT_SRV_IP="172.0.0.1"
+DEFAULT_NETMASK="255.255.0.0"
+DEFAULT_POOL_START="172.0.0.10"
+DEFAULT_POOL_END="172.0.1.254"
+DEFAULT_DNS1="172.0.0.1"
+DEFAULT_DNS2="1.1.1.1"
+DEFAULT_MAX_SESS=128
 
 [ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
@@ -19,32 +24,76 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && ACTION="get"
 
-# Ensure secrets files exist
 mkdir -p /etc/ppp
 [ ! -f "$CHAP_SECRETS" ] && touch "$CHAP_SECRETS" && chmod 600 "$CHAP_SECRETS"
 [ ! -f "$PAP_SECRETS" ] && touch "$PAP_SECRETS" && chmod 600 "$PAP_SECRETS"
 
-LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
-[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
-LAN_PFX="${LAN_IP%.*}"
-
-# Initialize default server config if missing
-if [ ! -f "$CONF_SERVER" ]; then
+write_default_server_conf() {
     cat << EOF > "$CONF_SERVER"
 {
   "server_enabled": false,
   "listen_iface": "br-lan",
-  "server_ip": "${LAN_IP}",
-  "pool_start": "${LAN_PFX}.150",
-  "pool_end": "${LAN_PFX}.220",
-  "dns1": "${LAN_IP}",
-  "dns2": "1.1.1.1",
-  "max_sessions": 32,
+  "listen_ifaces": ["br-lan"],
+  "server_ip": "${DEFAULT_SRV_IP}",
+  "netmask": "${DEFAULT_NETMASK}",
+  "pool_start": "${DEFAULT_POOL_START}",
+  "pool_end": "${DEFAULT_POOL_END}",
+  "dns1": "${DEFAULT_DNS1}",
+  "dns2": "${DEFAULT_DNS2}",
+  "max_sessions": ${DEFAULT_MAX_SESS},
   "service_name": "MAXNET"
 }
 EOF
+}
+
+is_valid_ipv4() {
+    printf '%s' "$1" | awk -F. 'NF == 4 { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i+0 > 255) exit 1; exit 0 } { exit 1 }'
+}
+
+# Migrate missing config or unconfigured disabled pre-ISP template to ISP 172.0.0.1/16 defaults
+if [ ! -f "$CONF_SERVER" ]; then
+    write_default_server_conf
+elif [ "$(jq -r '.server_enabled // false' "$CONF_SERVER" 2>/dev/null)" = "false" ] && \
+     [ -z "$(jq -r '.netmask // empty' "$CONF_SERVER" 2>/dev/null)" ]; then
+    write_default_server_conf
 fi
+
+find_br_lan_section() {
+    local sec
+    sec=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'=' -f1 | head -n1)
+    [ -n "$sec" ] || sec="@device[0]"
+    printf '%s' "$sec"
+}
+
+list_available_ports_json() {
+    local br_sec br_ports dev role label carrier in_br item items=""
+    br_sec=$(find_br_lan_section)
+    br_ports=$(uci -q get "network.${br_sec}.ports" 2>/dev/null || true)
+
+    add_port_item() {
+        local d="$1" r="$2" lbl="$3" in_b="$4" up="false" oper
+        [ -d "/sys/class/net/$d" ] || return 0
+        oper=$(cat "/sys/class/net/$d/operstate" 2>/dev/null || echo "down")
+        if [ "$oper" = "up" ] || [ "$(cat "/sys/class/net/$d/carrier" 2>/dev/null || echo 0)" = "1" ]; then
+            up="true"
+        fi
+        item=$(jq -cn --arg name "$d" --arg role "$r" --arg label "$lbl" --argjson link_up "$up" --argjson in_bridge "$in_b" \
+            '{name:$name,role:$role,label:$label,link_up:$link_up,in_bridge:$in_bridge}')
+        if [ -z "$items" ]; then items="$item"; else items="$items,$item"; fi
+    }
+
+    add_port_item "br-lan" "bridge" "All LAN Ports & Wi-Fi (br-lan)" true
+    add_port_item "wan" "wan" "WAN Port (wan)" "$(printf '%s' "$br_ports" | grep -qw 'wan' && echo true || echo false)"
+    for dev in lan1 lan2 lan3 lan4 lan5 lan6 lan7 lan8; do
+        [ -d "/sys/class/net/$dev" ] || continue
+        in_br="false"
+        printf '%s' "$br_ports" | grep -qw "$dev" && in_br="true"
+        role="lan"
+        [ "$(uci -q get network.wan.device 2>/dev/null)" = "$dev" ] && role="wan"
+        add_port_item "$dev" "$role" "$(printf '%s' "$dev" | tr 'a-z' 'A-Z' | sed 's/LAN/LAN /')" "$in_br"
+    done
+    [ -n "$items" ] && printf '[%s]' "$items" || printf '[]'
+}
 
 # ==================== ACTION: AUTHENTICATED SUBSCRIBER SECRETS ====================
 if [ "$ACTION" = "get_users" ]; then
@@ -89,7 +138,6 @@ fi
 
 # ==================== ACTION: GET ====================
 if [ "$ACTION" = "get" ]; then
-    # Client settings from UCI
     WAN_PROTO=$(uci get network.wan.proto 2>/dev/null || echo "dhcp")
     WAN_USER=$(uci get network.wan.username 2>/dev/null || echo "")
     WAN_PASS=$(uci get network.wan.password 2>/dev/null || echo "")
@@ -101,66 +149,53 @@ if [ "$ACTION" = "get" ]; then
 
     HAS_PASS=false
     [ -n "$WAN_PASS" ] && HAS_PASS=true
-
     IS_CLIENT_ENABLED=false
     [ "$WAN_PROTO" = "pppoe" ] && IS_CLIENT_ENABLED=true
 
-    # Client live runtime telemetry
     UBUS_STATUS=$(ubus -t 2 call network.interface.wan status 2>/dev/null || echo "{}")
     CLIENT_UP=$(echo "$UBUS_STATUS" | jq -r '.up // false' 2>/dev/null)
     CLIENT_IP=$(echo "$UBUS_STATUS" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
     CLIENT_GW=$(echo "$UBUS_STATUS" | jq -r '.route[0].nexthop // empty' 2>/dev/null)
-    CLIENT_DNS=$(echo "$UBUS_STATUS" | jq -r '.["dns-server"] | join(", ")' 2>/dev/null)
+    CLIENT_DNS=$(echo "$UBUS_STATUS" | jq -r '(.["dns-server"] // []) | join(", ")' 2>/dev/null)
     CLIENT_UPTIME=$(echo "$UBUS_STATUS" | jq -r '.uptime // 0' 2>/dev/null)
 
-    # Server configuration
     SRV_CONF=$(cat "$CONF_SERVER" 2>/dev/null || echo "{}")
+    [ -n "$SRV_CONF" ] || SRV_CONF="{}"
     SRV_RUNNING=false
     pidof pppoe-server >/dev/null 2>&1 && SRV_RUNNING=true
 
-    # Active PPPoE sessions
     ACTIVE_SESSIONS="[]"
     SESS_LIST=""
     for p in /sys/class/net/ppp*; do
         [ -d "$p" ] || continue
         ifname=$(basename "$p")
-        # Exclude wan pppoe-wan interface from server sessions
         [ "$ifname" = "pppoe-wan" ] && continue
-        
+
         pip=$(ip -4 addr show dev "$ifname" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1)
         ppeer=$(ip -4 addr show dev "$ifname" 2>/dev/null | awk '/peer / {print $4}' | cut -d/ -f1)
         [ -z "$ppeer" ] && ppeer=$(ip -4 addr show dev "$ifname" 2>/dev/null | awk '/inet / {print $4}')
-        
         rx_b=$(cat "$p/statistics/rx_bytes" 2>/dev/null || echo 0)
         tx_b=$(cat "$p/statistics/tx_bytes" 2>/dev/null || echo 0)
 
-        item=$(jq -n \
-            --arg iface "$ifname" \
-            --arg ip "${ppeer:-$pip}" \
-            --arg rx "$rx_b" \
-            --arg tx "$tx_b" \
-            '{interface: $iface, client_ip: $ip, rx_bytes: ($rx | tonumber), tx_bytes: ($tx | tonumber)}')
-
-        if [ -z "$SESS_LIST" ]; then
-            SESS_LIST="$item"
-        else
-            SESS_LIST="$SESS_LIST,$item"
-        fi
+        item=$(jq -cn --arg iface "$ifname" --arg ip "${ppeer:-$pip}" --arg rx "$rx_b" --arg tx "$tx_b" \
+            '{interface:$iface,client_ip:$ip,rx_bytes:($rx|tonumber),tx_bytes:($tx|tonumber)}')
+        if [ -z "$SESS_LIST" ]; then SESS_LIST="$item"; else SESS_LIST="$SESS_LIST,$item"; fi
     done
     [ -n "$SESS_LIST" ] && ACTIVE_SESSIONS="[$SESS_LIST]"
 
-    # Usernames and assigned IPs are public to the UI; secrets are fetched separately with a session token.
     USERS_LIST=""
     while read -r u s p ip; do
         case "$u" in \#*|"") continue ;; esac
         u_clean=$(printf '%s' "$u" | tr -d '"')
         ip_clean=$(printf '%s' "$ip" | tr -d '"')
         [ -n "$ip_clean" ] || ip_clean="*"
-        u_item=$(jq -n --arg user "$u_clean" --arg ip "$ip_clean" '{user:$user,ip:$ip}')
+        u_item=$(jq -cn --arg user "$u_clean" --arg ip "$ip_clean" '{user:$user,ip:$ip}')
         if [ -z "$USERS_LIST" ]; then USERS_LIST="$u_item"; else USERS_LIST="$USERS_LIST,$u_item"; fi
     done < "$CHAP_SECRETS"
     USERS_JSON="[]"
     [ -n "$USERS_LIST" ] && USERS_JSON="[$USERS_LIST]"
+
+    PORTS_JSON=$(list_available_ports_json)
 
     jq -n \
         --arg status "ok" \
@@ -182,8 +217,10 @@ if [ "$ACTION" = "get" ]; then
         --argjson server_config "$SRV_CONF" \
         --argjson active_sessions "$ACTIVE_SESSIONS" \
         --argjson users "$USERS_JSON" \
+        --argjson available_ports "$PORTS_JSON" \
         '{
             status: $status,
+            available_ports: $available_ports,
             client: {
                 enabled: $client_enabled,
                 proto: $wan_proto,
@@ -200,7 +237,25 @@ if [ "$ACTION" = "get" ]; then
                 dns: $client_dns,
                 uptime: $client_uptime
             },
-            server: ($server_config + {
+            server: ({
+                server_enabled: false,
+                listen_iface: "br-lan",
+                listen_ifaces: ["br-lan"],
+                server_ip: "172.0.0.1",
+                netmask: "255.255.0.0",
+                pool_start: "172.0.0.10",
+                pool_end: "172.0.1.254",
+                dns1: "172.0.0.1",
+                dns2: "1.1.1.1",
+                max_sessions: 128,
+                service_name: "MAXNET"
+            } + $server_config + {
+                listen_ifaces: (
+                    if ($server_config.listen_ifaces | type) == "array" and ($server_config.listen_ifaces | length) > 0
+                    then $server_config.listen_ifaces
+                    else [($server_config.listen_iface // "br-lan") | split(" ")[] | select(length > 0)]
+                    end
+                ),
                 running: $server_running,
                 sessions: $active_sessions,
                 users: $users
@@ -218,83 +273,173 @@ if [ "$ACTION" = "client_set" ]; then
     SERV_VAL=$(echo "$POST_DATA" | jq -r '.service // empty' 2>/dev/null)
     MAC_VAL=$(echo "$POST_DATA" | jq -r '.macaddr // empty' 2>/dev/null)
     MTU_VAL=$(echo "$POST_DATA" | jq -r '.mtu // empty' 2>/dev/null)
+    DEV_VAL=$(echo "$POST_DATA" | jq -r '.device // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+
+    OLD_DEV=$(uci -q get network.wan.device || echo "wan")
+    NEED_NET_RELOAD=0
+
+    if [ -n "$DEV_VAL" ] && [ "$DEV_VAL" != "$OLD_DEV" ]; then
+        if [ ! -d "/sys/class/net/$DEV_VAL" ] || [ "$DEV_VAL" = "br-lan" ]; then
+            echo '{"status":"error","message":"Selected PPPoE WAN port does not exist or cannot be br-lan."}'
+            exit 0
+        fi
+        br_sec=$(find_br_lan_section)
+        # Restore previous custom LAN port back into br-lan if returning to another port
+        case "$OLD_DEV" in
+            lan[0-9]*)
+                if ! uci -q get "network.${br_sec}.ports" | grep -qw "$OLD_DEV"; then
+                    uci -q add_list "network.${br_sec}.ports=${OLD_DEV}"
+                fi
+                ;;
+        esac
+        # Detach newly picked port from br-lan if it was a LAN switch port (or WAN-as-LAN)
+        uci -q del_list "network.${br_sec}.ports=${DEV_VAL}" 2>/dev/null || true
+        uci -q set network.wan.device="$DEV_VAL"
+        uci -q get network.wan6 >/dev/null 2>&1 && uci -q set network.wan6.device="$DEV_VAL"
+        uci -q delete network.wan.disabled 2>/dev/null || true
+        uci -q delete network.wan6.disabled 2>/dev/null || true
+        NEED_NET_RELOAD=1
+    fi
 
     if [ "$ENABLED" = "true" ]; then
         uci set network.wan.proto='pppoe'
         [ -n "$USER_VAL" ] && uci set network.wan.username="$USER_VAL"
         [ -n "$PASS_VAL" ] && uci set network.wan.password="$PASS_VAL"
-        [ -n "$AC_VAL" ] && uci set network.wan.ac="$AC_VAL" || uci -q delete network.wan.ac
-        [ -n "$SERV_VAL" ] && uci set network.wan.service="$SERV_VAL" || uci -q delete network.wan.service
-        [ -n "$MTU_VAL" ] && uci set network.wan.mtu="$MTU_VAL" || uci set network.wan.mtu='1492'
-        
-        if [ -n "$MAC_VAL" ]; then
-            uci set network.wan.macaddr="$MAC_VAL"
-        else
-            uci -q delete network.wan.macaddr
+        if echo "$POST_DATA" | jq -e 'has("ac")' >/dev/null 2>&1; then
+            [ -n "$AC_VAL" ] && uci set network.wan.ac="$AC_VAL" || uci -q delete network.wan.ac
+        fi
+        if echo "$POST_DATA" | jq -e 'has("service")' >/dev/null 2>&1; then
+            [ -n "$SERV_VAL" ] && uci set network.wan.service="$SERV_VAL" || uci -q delete network.wan.service
+        fi
+        [ -n "$MTU_VAL" ] && uci set network.wan.mtu="$MTU_VAL" || { [ -z "$(uci -q get network.wan.mtu)" ] && uci set network.wan.mtu='1492'; }
+
+        if echo "$POST_DATA" | jq -e 'has("macaddr")' >/dev/null 2>&1; then
+            if [ -n "$MAC_VAL" ]; then
+                uci set network.wan.macaddr="$MAC_VAL"
+            else
+                uci -q delete network.wan.macaddr
+            fi
         fi
         uci commit network
-        ifup wan
-        echo '{"status": "ok", "message": "PPPoE Client enabled and connecting..."}'
+        [ "$NEED_NET_RELOAD" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+        ifup wan >/dev/null 2>&1 &
+        echo '{"status": "ok", "message": "PPPoE Client settings applied and dialing WAN..."}'
     else
-        # Revert to standard DHCP client on WAN
         uci set network.wan.proto='dhcp'
         uci -q delete network.wan.username
         uci -q delete network.wan.password
         uci -q delete network.wan.ac
         uci -q delete network.wan.service
         uci commit network
-        ifup wan
-        echo '{"status": "ok", "message": "PPPoE Client disabled. WAN restored to DHCP."}'
+        [ "$NEED_NET_RELOAD" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+        ifup wan >/dev/null 2>&1 &
+        echo '{"status": "ok", "message": "PPPoE Client disabled. Selected port restored to DHCP."}'
     fi
     exit 0
 fi
 
 # ==================== ACTION: SERVER_SET ====================
 if [ "$ACTION" = "server_set" ]; then
-    ENABLED=$(echo "$POST_DATA" | jq -r '.server_enabled // empty')
+    ENABLED=$(echo "$POST_DATA" | jq -r '.server_enabled // false' 2>/dev/null)
     if [ "$ENABLED" = "true" ] && ! { command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ]; }; then
-        echo '{"status":"error","message":"PPPoE server is unavailable: install the rp-pppoe-server service package first. No settings were changed."}'
+        echo '{"status":"error","message":"PPPoE server package (rp-pppoe-server) is not installed."}'
         exit 0
     fi
-    IFACE=$(echo "$POST_DATA" | jq -r '.listen_iface // "br-lan"')
-    L_IP=$(echo "$POST_DATA" | jq -r '.server_ip // "10.0.0.1"' 2>/dev/null)
-    P_START=$(echo "$POST_DATA" | jq -r '.pool_start // "10.0.0.150"' 2>/dev/null)
-    P_END=$(echo "$POST_DATA" | jq -r '.pool_end // "10.0.0.220"' 2>/dev/null)
-    DNS1=$(echo "$POST_DATA" | jq -r '.dns1 // "10.0.0.1"' 2>/dev/null)
-    DNS2=$(echo "$POST_DATA" | jq -r '.dns2 // "1.1.1.1"' 2>/dev/null)
-    MAX_SESS=$(echo "$POST_DATA" | jq -r '.max_sessions // 32' 2>/dev/null)
-    SERV_NAME=$(echo "$POST_DATA" | jq -r '.service_name // "MAXNET"' 2>/dev/null)
 
-    # Save to config file
-    echo "$POST_DATA" | jq '. + {"status":"ok"}' > "$CONF_SERVER" 2>/dev/null || echo "$POST_DATA" > "$CONF_SERVER"
+    RAW_IFACES=$(echo "$POST_DATA" | jq -r 'if (.listen_ifaces | type) == "array" and (.listen_ifaces | length) > 0 then (.listen_ifaces | join(" ")) else (.listen_iface // "br-lan") end' 2>/dev/null)
+    VALID_IFACES=""
+    for d in $RAW_IFACES; do
+        d=$(printf '%s' "$d" | tr -cd 'a-zA-Z0-9._-')
+        [ -n "$d" ] && [ -d "/sys/class/net/$d" ] || continue
+        VALID_IFACES="${VALID_IFACES}${VALID_IFACES:+ }$d"
+    done
+    [ -n "$VALID_IFACES" ] || VALID_IFACES="br-lan"
 
-    # Write pppoe-server-options
-    cat << EOF > "$OPTIONS_FILE"
-# MAXNET High-Performance PPPoE Server Options
-auth
-require-chap
-login
-lcp-echo-interval 10
-lcp-echo-failure 3
-mru 1492
-mtu 1492
-ms-dns $DNS1
-ms-dns $DNS2
-netmask 255.255.255.0
-default-asyncmap
-proxyarp
-ktune
-EOF
+    L_IP=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_SRV_IP" '.server_ip // $d' 2>/dev/null)
+    NETMASK=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_NETMASK" '.netmask // $d' 2>/dev/null)
+    P_START=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_POOL_START" '.pool_start // $d' 2>/dev/null)
+    P_END=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_POOL_END" '.pool_end // $d' 2>/dev/null)
+    DNS1=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_DNS1" '.dns1 // $d' 2>/dev/null)
+    DNS2=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_DNS2" '.dns2 // $d' 2>/dev/null)
+    MAX_SESS=$(echo "$POST_DATA" | jq -r --argjson d "$DEFAULT_MAX_SESS" '.max_sessions // $d' 2>/dev/null)
+    SERV_NAME=$(echo "$POST_DATA" | jq -r '.service_name // "MAXNET"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+    [ -n "$SERV_NAME" ] || SERV_NAME="MAXNET"
 
-    # Stop any running instances
-    killall -9 pppoe-server >/dev/null 2>&1
+    for ipchk in "$L_IP" "$NETMASK" "$P_START" "$P_END" "$DNS1" "$DNS2"; do
+        if ! is_valid_ipv4 "$ipchk"; then
+            jq -cn --arg msg "Invalid IPv4 address or netmask: $ipchk" '{status:"error",message:$msg}'
+            exit 0
+        fi
+    done
+
+    case "$MAX_SESS" in ''|*[!0-9]*) MAX_SESS=$DEFAULT_MAX_SESS ;; esac
+    [ "$MAX_SESS" -lt 1 ] && MAX_SESS=1
+    [ "$MAX_SESS" -gt 1024 ] && MAX_SESS=1024
+
+    # Safety check: prevent listening PPPoE server directly on WAN port while PPPoE Client is dialing that same port
+    WAN_DEV_CUR=$(uci -q get network.wan.device || echo "wan")
+    WAN_PROTO_CUR=$(uci -q get network.wan.proto || echo "dhcp")
+    if [ "$ENABLED" = "true" ] && [ "$WAN_PROTO_CUR" = "pppoe" ]; then
+        for d in $VALID_IFACES; do
+            if [ "$d" = "$WAN_DEV_CUR" ]; then
+                jq -cn --arg p "$d" '{status:"error",message:("Cannot run PPPoE Server on " + $p + " while PPPoE Client is active on the same port. Pick another port or disable PPPoE Client.")}'
+                exit 0
+            fi
+        done
+    fi
+
+    # If wan port is explicitly chosen for PPPoE Server while wan_as_lan is active, detach wan cleanly and bring it up
+    if [ "$ENABLED" = "true" ]; then
+        br_sec=$(find_br_lan_section)
+        for d in $VALID_IFACES; do
+            if [ "$d" = "wan" ] && uci -q get "network.${br_sec}.ports" | grep -qw 'wan'; then
+                uci -q del_list "network.${br_sec}.ports=wan"
+                uci commit network 2>/dev/null || true
+                brctl delif br-lan wan 2>/dev/null || true
+            fi
+        done
+    fi
+
+    IFACES_JSON=$(printf '%s\n' $VALID_IFACES | jq -R . | jq -s .)
+    jq -n \
+        --argjson server_enabled "$ENABLED" \
+        --arg listen_iface "$VALID_IFACES" \
+        --argjson listen_ifaces "$IFACES_JSON" \
+        --arg server_ip "$L_IP" \
+        --arg netmask "$NETMASK" \
+        --arg pool_start "$P_START" \
+        --arg pool_end "$P_END" \
+        --arg dns1 "$DNS1" \
+        --arg dns2 "$DNS2" \
+        --argjson max_sessions "$MAX_SESS" \
+        --arg service_name "$SERV_NAME" \
+        '{
+            status: "ok",
+            server_enabled: $server_enabled,
+            listen_iface: $listen_iface,
+            listen_ifaces: $listen_ifaces,
+            server_ip: $server_ip,
+            netmask: $netmask,
+            pool_start: $pool_start,
+            pool_end: $pool_end,
+            dns1: $dns1,
+            dns2: $dns2,
+            max_sessions: $max_sessions,
+            service_name: $service_name
+        }' > "$CONF_SERVER"
+
+    /etc/init.d/pppoe-server stop >/dev/null 2>&1 || true
+    sleep 1
+    pidof pppoe-server >/dev/null 2>&1 && killall -9 pppoe-server >/dev/null 2>&1 || true
+    [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
 
     if [ "$ENABLED" = "true" ]; then
-        # Launch pppoe-server in background
-        # -I iface -L local_ip -R pool_start -N max_sess -C ac_name -S service_name -k
-        pppoe-server -I "$IFACE" -L "$L_IP" -R "$P_START" -N "$MAX_SESS" -C "$SERV_NAME" -S "$SERV_NAME" -k >/dev/null 2>&1 &
-        echo '{"status": "ok", "message": "PPPoE Server started successfully."}'
+        /etc/init.d/pppoe-server enable >/dev/null 2>&1 || true
+        /etc/init.d/pppoe-server start >/dev/null 2>&1 || true
+        [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
+        echo '{"status": "ok", "message": "PPPoE Server started on selected port(s) with ISP routing active."}'
     else
+        /etc/init.d/pppoe-server disable >/dev/null 2>&1 || true
         echo '{"status": "ok", "message": "PPPoE Server stopped."}'
     fi
     exit 0
@@ -321,7 +466,7 @@ if [ "$ACTION" = "add_user" ]; then
         echo '{"status":"error","message":"Password cannot contain quotes, backslashes, or control characters"}'
         exit 0
     fi
-    if [ "$NEW_IP" != "*" ] && ! printf '%s' "$NEW_IP" | awk -F. 'NF == 4 { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i+0 > 255) exit 1; exit 0 } { exit 1 }'; then
+    if [ "$NEW_IP" != "*" ] && ! is_valid_ipv4 "$NEW_IP"; then
         echo '{"status":"error","message":"Subscriber IP must be a valid IPv4 address or *"}'
         exit 0
     fi
@@ -339,7 +484,6 @@ if [ "$ACTION" = "add_user" ]; then
         exit 0
     fi
 
-    # Add new entry: "username" * "password" ip
     printf '"%s" * "%s" %s\n' "$NEW_U" "$NEW_P" "$NEW_IP" >> "$CHAP_SECRETS"
     printf '"%s" * "%s" %s\n' "$NEW_U" "$NEW_P" "$NEW_IP" >> "$PAP_SECRETS"
 

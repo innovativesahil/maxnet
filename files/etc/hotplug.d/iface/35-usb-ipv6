@@ -19,11 +19,14 @@ sysctl -w "net.ipv6.conf.$DEV.disable_ipv6=0" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.accept_ra=2" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.accept_ra_defrtr=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.accept_ra_pinfo=1" >/dev/null 2>&1 || true
+sysctl -w "net.ipv6.conf.$DEV.accept_ra_rt_info_max_plen=64" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.router_solicitations=3" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.force_tllao=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.ndisc_notify=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.$DEV.proxy_ndp=1" >/dev/null 2>&1 || true
+sysctl -w "net.ipv6.conf.$DEV.accept_untracked_na=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.br-lan.proxy_ndp=1" >/dev/null 2>&1 || true
+sysctl -w "net.ipv6.conf.br-lan.accept_untracked_na=1" >/dev/null 2>&1 || true
 ip link set "$DEV" allmulticast on 2>/dev/null || true
 
 # If netifd reset accept_ra earlier and USB0 missed initial RA, bounce IPv6 once to send RS

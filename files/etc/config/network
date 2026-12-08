@@ -18,8 +18,8 @@ config device
 	list ports 'lan3'
 	list ports 'lan4'
 	option forward_delay '0'
-	option igmp_snooping '1'
-	option multicast_querier '1'
+	option igmp_snooping '0'
+	option multicast_querier '0'
 
 config interface 'lan'
 	option device 'br-lan'

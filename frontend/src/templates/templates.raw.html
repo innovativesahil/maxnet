@@ -315,7 +315,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-              <div class="settings-nav-card" id="card-pppoe" onclick="openSettingPage('acc-pppoe')" data-search="pppoe broadband wan isp dialer client server credentials access concentrator ac chap pap pppd">
+              <div class="settings-nav-card" id="card-pppoe" onclick="openSettingPage('acc-pppoe')" data-search="pppoe broadband wan lan port isp dialer client server 172.0.0.1 credentials access concentrator ac chap pap pppd">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#06b6d4;">
                 <svg viewBox="0 0 24 24"><path d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3v3H7v-3H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><line x1="8" y1="10" x2="8" y2="13"/><line x1="12" y1="10" x2="12" y2="13"/><line x1="16" y1="10" x2="16" y2="13"/></svg>
@@ -1962,6 +1962,17 @@
                 </div>
               </div>
 
+              <!-- PPPoE CLIENT PORT -->
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('pppoe_client_port')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">ISP Cable Port (WAN / LAN)</span>
+                  <span class="setting-label-sub" id="disp_pppoe_client_port">Port: WAN Port (wan) &bull; Tap to choose WAN or LAN port</span>
+                </div>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
               <!-- PPPoE USERNAME & PASSWORD -->
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('pppoe_client_creds')">
                 <div class="setting-label-col">
@@ -2013,11 +2024,22 @@
                 </div>
               </div>
 
+              <!-- SERVER PORT SELECTION -->
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('pppoe_server_ports')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Listen Ports (LAN / WAN)</span>
+                  <span class="setting-label-sub" id="disp_pppoe_srv_ports">All LAN &amp; Wi-Fi (br-lan) &bull; Tap to choose LAN or WAN ports</span>
+                </div>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
               <!-- SERVER POOL & NETWORK CONFIG -->
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('pppoe_server_config')">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Server IP Pool &amp; Network</span>
-                  <span class="setting-label-sub" id="disp_pppoe_srv_network">Local: 10.0.0.1 &bull; Pool: 10.0.0.150 - 10.0.0.220 &bull; DNS: 10.0.0.1</span>
+                  <span class="setting-label-sub" id="disp_pppoe_srv_network">Gateway: 172.0.0.1/16 &bull; Pool: 172.0.0.10 - 172.0.1.254 &bull; DNS: 172.0.0.1</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>

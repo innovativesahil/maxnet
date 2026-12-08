@@ -591,9 +591,10 @@ flush_relayd_routing_tables() {
 
 # Stage-2 Repeater Activation: only invoke when wwan is UP with a valid IPv4 address.
 apply_repeater_bridge_live() {
-    local delay_sec="${1:-0}" mode wwan_json w_up w_ip w_if w_mask_len w_mask w_gw cur_lan mgmt_ip need_reload=0 drop_changed=0
+    local delay_sec="${1:-0}" mode wwan_json w_up w_ip w_if w_mask_len w_mask w_gw cur_lan mgmt_ip need_reload=0 drop_changed=0 boot_first_sync=0 dsec
     mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
     [ "$mode" = "repeater" ] || return 1
+    [ -f /tmp/maxnet_repeater_boot_synced ] || boot_first_sync=1
 
     wwan_json=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
     w_up=$(printf '%s' "$wwan_json" | jq -r '.up // false' 2>/dev/null)
@@ -639,9 +640,25 @@ apply_repeater_bridge_live() {
     uci -q delete network.repeater_bridge.gateway
     uci -q set network.repeater_bridge.forward_bcast='1'
     uci -q set network.repeater_bridge.forward_dhcp='1'
+    uci -q set network.repeater_bridge.expiry='120'
+    uci -q set network.repeater_bridge.retry='5'
     uci -q set network.repeater_bridge.table='16800'
+    if uci -q get network.@device[0].name 2>/dev/null | grep -qx 'br-lan'; then
+        uci -q set network.@device[0].igmp_snooping='0'
+        uci -q set network.@device[0].multicast_querier='0'
+    fi
     uci commit network 2>/dev/null || true
 
+    # Clear stale IPv6 relay masters (e.g. wan6/wan_usb6) so odhcpd relays cleanly via wwan6 only
+    for dsec in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dhcp$/\1/p'); do
+        case "$dsec" in lan|wwan6) continue ;; esac
+        if [ "$(uci -q get dhcp.${dsec}.master)" = "1" ]; then
+            uci -q delete "dhcp.${dsec}.master"
+            uci -q delete "dhcp.${dsec}.ra"
+            uci -q delete "dhcp.${dsec}.dhcpv6"
+            uci -q delete "dhcp.${dsec}.ndp"
+        fi
+    done
     uci -q set dhcp.lan.ignore='1'
     uci -q set dhcp.lan.dhcpv4='disabled'
     uci -q set dhcp.lan.ra='relay'
@@ -658,7 +675,11 @@ apply_repeater_bridge_live() {
 
     set_wwan_firewall_zone 'lan' '0'
     sync_flow_offload_for_mode 'repeater'
+    [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
+    [ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
+    local prev_active_ip=""
+    prev_active_ip=$(cat /tmp/maxnet_repeater_active_ip 2>/dev/null || true)
     printf '%s' "$w_ip" > /tmp/maxnet_repeater_active_ip
     [ "$w_ip" != "$cur_lan" ] && printf '%s' "$w_ip" > /tmp/maxnet_repeater_subnet_shifted
 
@@ -670,6 +691,16 @@ apply_repeater_bridge_live() {
 
     if [ "$delay_sec" -gt 0 ] 2>/dev/null; then
         sleep "$delay_sec"
+    fi
+
+    # Avoid tearing down relayd / neighbor tables on benign DHCP renewals when state is already live
+    if [ "$boot_first_sync" -eq 0 ] && [ "$need_reload" -eq 0 ] && [ "$prev_active_ip" = "$w_ip" ] && pgrep -x relayd >/dev/null 2>&1; then
+        [ -n "$w_gw" ] && [ -n "$w_if" ] && {
+            ip route replace "${w_gw}/32" dev "$w_if" scope link 2>/dev/null || true
+            ip route replace default via "$w_gw" dev "$w_if" metric 20 2>/dev/null || true
+        }
+        [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
+        return 0
     fi
 
     [ "$need_reload" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
@@ -699,8 +730,11 @@ apply_repeater_bridge_live() {
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true
     [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+    touch /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
     [ "$drop_changed" -eq 1 ] && ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-    [ "$need_reload" -eq 1 ] && kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
+    if [ "$need_reload" -eq 1 ] || [ "$boot_first_sync" -eq 1 ] || [ "$prev_active_ip" != "$w_ip" ]; then
+        kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
+    fi
     return 0
 }
 
@@ -743,7 +777,8 @@ teardown_repeater_to_stage1() {
 
     set_wwan_firewall_zone 'wan' '1'
     sync_router_identity_hosts "$restore_ip" >/dev/null 2>&1 || true
-    rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted 2>/dev/null || true
+    rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
+    [ -x /etc/init.d/bridger ] && /etc/init.d/bridger start >/dev/null 2>&1 || true
 
     [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
     flush_relayd_routing_tables

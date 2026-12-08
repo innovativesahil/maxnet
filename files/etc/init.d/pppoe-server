@@ -6,25 +6,97 @@ USE_PROCD=1
 CONF_SERVER="/etc/pppoe-server.json"
 OPTIONS_FILE="/etc/ppp/pppoe-server-options"
 
-start_service() {
-    [ ! -f "$CONF_SERVER" ] && return 0
-    ENABLED=$(jq -r '.server_enabled // false' "$CONF_SERVER" 2>/dev/null)
-    [ "$ENABLED" != "true" ] && return 0
+calc_effective_sessions() {
+    local start_ip="$1" end_ip="$2" max_req="$3"
+    awk -v s="$start_ip" -v e="$end_ip" -v m="${max_req:-128}" '
+        function ip2int(ip, a) {
+            if (split(ip, a, ".") != 4) return -1
+            return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4]
+        }
+        BEGIN {
+            if (m + 0 < 1) m = 128
+            if (m + 0 > 1024) m = 1024
+            si = ip2int(s); ei = ip2int(e)
+            if (si < 0 || ei < 0 || ei < si) { print m; exit }
+            span = (ei - si) + 1
+            if (span < 1) span = 1
+            if (span > 1024) span = 1024
+            print (m < span ? m : span)
+        }
+    '
+}
 
-    IFACE=$(jq -r '.listen_iface // "br-lan"' "$CONF_SERVER" 2>/dev/null)
-    L_IP=$(jq -r '.server_ip // "10.0.0.1"' "$CONF_SERVER" 2>/dev/null)
-    P_START=$(jq -r '.pool_start // "10.0.0.150"' "$CONF_SERVER" 2>/dev/null)
-    MAX_SESS=$(jq -r '.max_sessions // 32' "$CONF_SERVER" 2>/dev/null)
-    SERV_NAME=$(jq -r '.service_name // "MAXNET"' "$CONF_SERVER" 2>/dev/null)
+write_pppoe_options() {
+    local dns1="$1" dns2="$2" netmask="$3"
+    mkdir -p /etc/ppp
+    cat << EOF > "$OPTIONS_FILE"
+# MAXNET ISP-Optimized PPPoE Server Options
+auth
+refuse-eap
+lcp-echo-interval 15
+lcp-echo-failure 4
+mru 1492
+mtu 1492
+ms-dns ${dns1:-172.0.0.1}
+ms-dns ${dns2:-1.1.1.1}
+netmask ${netmask:-255.255.0.0}
+novj
+novjccomp
+nobsdcomp
+nodeflate
+noccp
+default-asyncmap
+ktune
+proxyarp
+EOF
+}
+
+start_service() {
+    [ -f "$CONF_SERVER" ] || return 0
+    command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ] || return 0
+
+    local enabled l_ip netmask p_start p_end dns1 dns2 max_sess serv_name eff_sess ifaces dev cmd_ifaces=""
+    enabled=$(jq -r '.server_enabled // false' "$CONF_SERVER" 2>/dev/null)
+    [ "$enabled" = "true" ] || {
+        [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
+        return 0
+    }
+
+    l_ip=$(jq -r '.server_ip // "172.0.0.1"' "$CONF_SERVER" 2>/dev/null)
+    netmask=$(jq -r '.netmask // "255.255.0.0"' "$CONF_SERVER" 2>/dev/null)
+    p_start=$(jq -r '.pool_start // "172.0.0.10"' "$CONF_SERVER" 2>/dev/null)
+    p_end=$(jq -r '.pool_end // "172.0.1.254"' "$CONF_SERVER" 2>/dev/null)
+    dns1=$(jq -r '.dns1 // "172.0.0.1"' "$CONF_SERVER" 2>/dev/null)
+    dns2=$(jq -r '.dns2 // "1.1.1.1"' "$CONF_SERVER" 2>/dev/null)
+    max_sess=$(jq -r '.max_sessions // 128' "$CONF_SERVER" 2>/dev/null)
+    serv_name=$(jq -r '.service_name // "MAXNET"' "$CONF_SERVER" 2>/dev/null)
+    [ -n "$serv_name" ] || serv_name="MAXNET"
+
+    ifaces=$(jq -r 'if (.listen_ifaces | type) == "array" and (.listen_ifaces | length) > 0 then (.listen_ifaces | join(" ")) else (.listen_iface // "br-lan") end' "$CONF_SERVER" 2>/dev/null)
+    for dev in $ifaces; do
+        [ -d "/sys/class/net/$dev" ] || continue
+        ip link set dev "$dev" up >/dev/null 2>&1 || true
+        cmd_ifaces="$cmd_ifaces -I $dev"
+    done
+    [ -n "$cmd_ifaces" ] || cmd_ifaces=" -I br-lan"
+
+    eff_sess=$(calc_effective_sessions "$p_start" "$p_end" "$max_sess")
+    write_pppoe_options "$dns1" "$dns2" "$netmask"
+
+    [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
 
     procd_open_instance
-    procd_set_param command /usr/sbin/pppoe-server -I "$IFACE" -L "$L_IP" -R "$P_START" -N "$MAX_SESS" -C "$SERV_NAME" -S "$SERV_NAME" -k
-    procd_set_param respawn 3600 5 0
+    procd_set_param command /usr/sbin/pppoe-server -F $cmd_ifaces -L "$l_ip" -R "$p_start" -N "$eff_sess" -C "$serv_name" -S "$serv_name" -m 1452 -k
+    procd_set_param term_timeout 5
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
 }
 
 stop_service() {
-    killall -9 pppoe-server >/dev/null 2>&1
+    [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
+}
+
+service_stopped() {
+    [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
 }

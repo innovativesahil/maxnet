@@ -1,6 +1,9 @@
 #!/bin/sh
-# MAXNET Repeater High-Speed Uplink & Datapath Runtime Optimizer
-[ "$INTERFACE" = "wwan" ] || [ "${1:-}" = "--force" ] || exit 0
+# MAXNET Repeater High-Speed Uplink, IPv6 NDP & Datapath Runtime Optimizer
+case "$INTERFACE" in
+    wwan|wwan6) ;;
+    *) [ "${1:-}" = "--force" ] || exit 0 ;;
+esac
 if [ "${1:-}" != "--force" ]; then
     [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
 fi
@@ -10,6 +13,7 @@ if [ -z "$DEV" ] && command -v ubus >/dev/null 2>&1; then
     DEV=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n1)
 fi
 [ -z "$DEV" ] && DEV=$(ip -4 route show 2>/dev/null | awk '/dev (phy[0-9]+-sta[0-9]+|wlan[0-9]+)/ {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')
+[ -z "$DEV" ] && DEV=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
 
 # Helper: enable low-latency GRO forwarding + generous TX ring + RPS/RFS across active interfaces
 tune_netdev() {
@@ -22,8 +26,43 @@ tune_netdev() {
     fi
     for q in /sys/class/net/"$nd"/queues/rx-*; do
         [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-        [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+        [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
     done
+}
+
+sync_repeater_ipv6_uplink() {
+    local sta="$1" gw_ll pfx kn val
+    [ -n "$sta" ] && [ -d "/sys/class/net/$sta" ] || return 0
+    for kn in disable_ipv6 accept_ra accept_ra_defrtr accept_ra_pinfo accept_ra_rt_info_max_plen router_solicitations force_tllao ndisc_notify proxy_ndp accept_untracked_na; do
+        case "$kn" in
+            disable_ipv6) val=0 ;;
+            accept_ra) val=2 ;;
+            accept_ra_rt_info_max_plen) val=64 ;;
+            router_solicitations) val=3 ;;
+            *) val=1 ;;
+        esac
+        sysctl -w "net.ipv6.conf.${sta}.${kn}=${val}" >/dev/null 2>&1 || true
+    done
+    ip link set "$sta" allmulticast on 2>/dev/null || true
+
+    sysctl -w net.ipv6.conf.br-lan.accept_dad=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv6.conf.br-lan.proxy_ndp=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv6.conf.br-lan.accept_untracked_na=1 >/dev/null 2>&1 || true
+    [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
+
+    gw_ll=$(ip -6 route show dev "$sta" 2>/dev/null | awk '/^default via fe80:/{print $3; exit}')
+    [ -z "$gw_ll" ] && gw_ll=$(ip -6 neigh show dev "$sta" 2>/dev/null | awk '/^fe80:/ && /router/{print $1; exit}')
+    if [ -n "$gw_ll" ]; then
+        for pfx in $(ip -6 addr show dev "$sta" scope global 2>/dev/null | awk '/inet6 2[0-9a-f:]+/ {
+            split($2, a, "/");
+            n = split(a[1], h, ":");
+            if (n >= 4) print h[1]":"h[2]":"h[3]":"h[4]"::/64";
+        }'); do
+            ip -6 route replace "$pfx" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+        done
+    fi
+    ip -6 neigh flush dev "$sta" nud failed 2>/dev/null || true
+    ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
 }
 
 # Helper: dynamically split Wi-Fi vs Ethernet IRQs across separate CPU cores to eliminate Core-3 IRQ contention
@@ -37,7 +76,11 @@ pin_irq_by_pattern() {
 if [ -n "$DEV" ] && [ -d "/sys/class/net/$DEV" ]; then
     iw dev "$DEV" set power_save off 2>/dev/null || true
     tune_netdev "$DEV"
+    sync_repeater_ipv6_uplink "$DEV"
 fi
+
+# Stop bridger in repeater mode so relayd handles L2 ARP/IP cleanly without packet hijacking
+[ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
 # Tune br-lan, Ethernet host CPU port, and AP interfaces alongside STA uplink
 for iface in br-lan eth0 $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
@@ -46,7 +89,7 @@ done
 
 sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
 sysctl -w net.core.netdev_budget=1200 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_low_latency=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
 
 NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 if [ "${NCPU:-1}" -ge 4 ]; then
@@ -58,7 +101,7 @@ for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -d "$mtk_dir" ] || continue
     [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
     [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
-    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 0 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
 # Bind repeater l3_device into fw4 software flowtable immediately after wwan gets an IP

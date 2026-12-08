@@ -29,12 +29,12 @@ case "$INTERFACE" in
         ;;
 esac
 
-# Re-assert MediaTek implicit TXBF & threaded NAPI when Wi-Fi interfaces attach
+# Re-assert MediaTek implicit TXBF & threaded NAPI when Wi-Fi interfaces attach (keep vow_atf=0)
 for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -d "$mtk_dir" ] || continue
     [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
     [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
-    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 0 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
 exit 0

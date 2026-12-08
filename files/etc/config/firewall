@@ -108,3 +108,9 @@ config include 'usb_flow_guard'
 	option fw4_compatible '1'
 	option enabled '1'
 
+config include 'pppoe_server_fw'
+	option type 'script'
+	option path '/usr/lib/maxnet/fw4_pppoe_server.sh'
+	option fw4_compatible '1'
+	option enabled '1'
+

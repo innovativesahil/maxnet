@@ -13278,38 +13278,128 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <div style="font-size:10.5px; color:var(--text-dim); margin-top:4px;">Standard PPPoE MTU is 1492 bytes (1500 - 8 bytes PPPoE header).</div>
           </div>
         `;
-      } else if (key === 'pppoe_server_config') {
-        titleEl.textContent = 'PPPoE Server Network Configuration';
-        descEl.textContent = 'Configure the server gateway IP, client IP lease pool range, and DNS nameservers for subscribers.';
-        const srv = (window._cachedPppoeData && window._cachedPppoeData.server) || {};
+      } else if (key === 'pppoe_client_port') {
+        titleEl.textContent = 'Select Broadband Dialer Port';
+        descEl.textContent = 'Choose which physical router port carries your ISP broadband line (WAN or any LAN port).';
+        const data = window._cachedPppoeData || {};
+        const curDev = (data.client && data.client.device) || 'wan';
+        const ports = (data.available_ports || []).filter(p => p.name !== 'br-lan');
+        const list = ports.length ? ports : [
+          { name: 'wan', label: 'WAN Port (wan)', link_up: false },
+          { name: 'lan1', label: 'LAN 1', link_up: false },
+          { name: 'lan2', label: 'LAN 2', link_up: false },
+          { name: 'lan3', label: 'LAN 3', link_up: false },
+          { name: 'lan4', label: 'LAN 4', link_up: false }
+        ];
         bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Server Gateway IP (Local)</label>
-            <input type="text" id="modalInput_pppoe_srv_ip" class="mh-input" value="${escapeHtml(srv.server_ip || '10.0.0.1')}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${list.map(p => `
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; background:rgba(255,255,255,0.03); border:1px solid ${curDev === p.name ? '#06b6d4' : 'rgba(255,255,255,0.1)'}; border-radius:8px; cursor:pointer;">
+                <span style="display:flex; align-items:center; gap:10px;">
+                  <input type="radio" name="modal_pppoe_client_port" value="${escapeHtml(p.name)}" ${curDev === p.name ? 'checked' : ''}>
+                  <span>
+                    <strong style="display:block; font-size:13px; color:var(--text-main);">${escapeHtml(p.label)}</strong>
+                    <span style="font-size:11px; color:var(--text-dim); font-family:var(--font-mono);">${escapeHtml(p.name)}</span>
+                  </span>
+                </span>
+                <span class="mn-pill ${p.link_up ? 'mn-pill-ok' : 'mn-pill-neutral'}" style="font-size:10px;">${p.link_up ? 'Link Up' : 'No Cable'}</span>
+              </label>
+            `).join('')}
+          </div>
+          <div style="font-size:11px; color:var(--text-dim); margin-top:10px;">If you choose a LAN port (e.g. LAN 4), MAXNET automatically moves it out of the LAN bridge for isolated WAN dial-in.</div>
+        `;
+      } else if (key === 'pppoe_server_ports') {
+        titleEl.textContent = 'PPPoE Server Listen Ports';
+        descEl.textContent = 'Choose which LAN, Wi-Fi, or WAN ports subscribers can dial PPPoE from.';
+        const data = window._cachedPppoeData || {};
+        const srv = data.server || {};
+        const activeList = Array.isArray(srv.listen_ifaces) && srv.listen_ifaces.length
+          ? srv.listen_ifaces
+          : String(srv.listen_iface || 'br-lan').split(/\s+/).filter(Boolean);
+        const ports = data.available_ports && data.available_ports.length ? data.available_ports : [
+          { name: 'br-lan', label: 'All LAN Ports & Wi-Fi (br-lan)', link_up: true },
+          { name: 'wan', label: 'WAN Port (wan)', link_up: false },
+          { name: 'lan1', label: 'LAN 1', link_up: false },
+          { name: 'lan2', label: 'LAN 2', link_up: false },
+          { name: 'lan3', label: 'LAN 3', link_up: false },
+          { name: 'lan4', label: 'LAN 4', link_up: false }
+        ];
+        bodyEl.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${ports.map(p => {
+              const checked = activeList.includes(p.name);
+              const badge = p.name === 'br-lan' ? 'Recommended' : (p.link_up ? 'Link Up' : 'Unplugged');
+              const cls = p.name === 'br-lan' || p.link_up ? 'mn-pill-ok' : 'mn-pill-neutral';
+              return `
+                <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; background:rgba(255,255,255,0.03); border:1px solid ${checked ? '#06b6d4' : 'rgba(255,255,255,0.1)'}; border-radius:8px; cursor:pointer;">
+                  <span style="display:flex; align-items:center; gap:10px;">
+                    <input type="checkbox" class="pppoe-srv-port-chk" value="${escapeHtml(p.name)}" ${checked ? 'checked' : ''} onchange="onPppoeSrvPortChange(this)">
+                    <span>
+                      <strong style="display:block; font-size:13px; color:var(--text-main);">${escapeHtml(p.label)}</strong>
+                      <span style="font-size:11px; color:var(--text-dim); font-family:var(--font-mono);">${escapeHtml(p.name)}</span>
+                    </span>
+                  </span>
+                  <span class="mn-pill ${cls}" style="font-size:10px;">${badge}</span>
+                </label>
+              `;
+            }).join('')}
+          </div>
+          <div style="font-size:11px; color:var(--text-dim); margin-top:10px;">Select "All LAN Ports &amp; Wi-Fi" for normal access, or pick specific LAN / WAN ports for subscriber handoff.</div>
+        `;
+      } else if (key === 'pppoe_server_config') {
+        titleEl.textContent = 'PPPoE Server IP & ISP Network';
+        descEl.textContent = 'Configure ISP-style gateway IP, subnet mask (/16 default), subscriber IP pool, and DNS.';
+        const srv = (window._cachedPppoeData && window._cachedPppoeData.server) || {};
+        const curMask = srv.netmask || '255.255.0.0';
+        bodyEl.innerHTML = `
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+            <button type="button" class="dns-preset-pill" onclick="applyPppoeServerPreset('isp16')">ISP Default (172.0.0.1/16)</button>
+            <button type="button" class="dns-preset-pill" onclick="applyPppoeServerPreset('isp24')">Small /24 Pool (172.0.0.1/24)</button>
+            <button type="button" class="dns-preset-pill" onclick="applyPppoeServerPreset('cgnat')">ISP CGNAT (100.64.0.1/16)</button>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Server Gateway IP</label>
+              <input type="text" id="modalInput_pppoe_srv_ip" class="mh-input" value="${escapeHtml(srv.server_ip || '172.0.0.1')}" placeholder="172.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            </div>
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Subnet Mask / Prefix</label>
+              <select id="modalInput_pppoe_srv_mask" class="mh-input" style="width:100%; padding:9px 10px; font-size:12.5px; font-family:var(--font-mono);">
+                <option value="255.255.0.0" ${curMask === '255.255.0.0' ? 'selected' : ''}>/16 (255.255.0.0 ISP)</option>
+                <option value="255.255.255.0" ${curMask === '255.255.255.0' ? 'selected' : ''}>/24 (255.255.255.0)</option>
+                <option value="255.0.0.0" ${curMask === '255.0.0.0' ? 'selected' : ''}>/8 (255.0.0.0)</option>
+              </select>
+            </div>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
             <div>
               <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Pool Start IP</label>
-              <input type="text" id="modalInput_pppoe_srv_start" class="mh-input" value="${escapeHtml(srv.pool_start || '10.0.0.150')}" placeholder="10.0.0.150" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="text" id="modalInput_pppoe_srv_start" class="mh-input" value="${escapeHtml(srv.pool_start || '172.0.0.10')}" placeholder="172.0.0.10" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
             </div>
             <div>
               <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Pool End IP</label>
-              <input type="text" id="modalInput_pppoe_srv_end" class="mh-input" value="${escapeHtml(srv.pool_end || '10.0.0.220')}" placeholder="10.0.0.220" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="text" id="modalInput_pppoe_srv_end" class="mh-input" value="${escapeHtml(srv.pool_end || '172.0.1.254')}" placeholder="172.0.1.254" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
             </div>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
             <div>
               <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Primary DNS</label>
-              <input type="text" id="modalInput_pppoe_srv_dns1" class="mh-input" value="${escapeHtml(srv.dns1 || '10.0.0.1')}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="text" id="modalInput_pppoe_srv_dns1" class="mh-input" value="${escapeHtml(srv.dns1 || '172.0.0.1')}" placeholder="172.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
             </div>
             <div>
               <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Secondary DNS</label>
               <input type="text" id="modalInput_pppoe_srv_dns2" class="mh-input" value="${escapeHtml(srv.dns2 || '1.1.1.1')}" placeholder="1.1.1.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
             </div>
           </div>
-          <div style="margin-top:10px;">
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Max Concurrent Sessions</label>
-            <input type="number" id="modalInput_pppoe_srv_max" class="mh-input" value="${escapeHtml(srv.max_sessions || '32')}" placeholder="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Max Concurrent Sessions</label>
+              <input type="number" id="modalInput_pppoe_srv_max" class="mh-input" value="${escapeHtml(srv.max_sessions || '128')}" placeholder="128" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            </div>
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Service / AC Name</label>
+              <input type="text" id="modalInput_pppoe_srv_name" class="mh-input" value="${escapeHtml(srv.service_name || 'MAXNET')}" placeholder="MAXNET" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            </div>
           </div>
         `;
       } else if (key === 'usb_lb_mode') {
@@ -14948,14 +15038,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const mac = (document.getElementById('modalInput_pppoe_mac')?.value || '').trim();
         const mtu = parseInt(document.getElementById('modalInput_pppoe_mtu')?.value, 10) || 1492;
         savePppoeClientMac(mac, mtu);
+      } else if (currentModalKey === 'pppoe_client_port') {
+        const sel = document.querySelector('input[name="modal_pppoe_client_port"]:checked');
+        if (sel) savePppoeClientPort(sel.value);
+      } else if (currentModalKey === 'pppoe_server_ports') {
+        const picked = Array.from(document.querySelectorAll('.pppoe-srv-port-chk:checked')).map(el => el.value).filter(Boolean);
+        if (!picked.length) {
+          showToast('Pick at least one port (or All LAN & Wi-Fi)', 'error');
+          return;
+        }
+        savePppoeServerPorts(picked);
       } else if (currentModalKey === 'pppoe_server_config') {
-        const srv_ip = (document.getElementById('modalInput_pppoe_srv_ip')?.value || '10.0.0.1').trim();
-        const pool_start = (document.getElementById('modalInput_pppoe_srv_start')?.value || '10.0.0.150').trim();
-        const pool_end = (document.getElementById('modalInput_pppoe_srv_end')?.value || '10.0.0.220').trim();
-        const dns1 = (document.getElementById('modalInput_pppoe_srv_dns1')?.value || '10.0.0.1').trim();
+        const srv_ip = (document.getElementById('modalInput_pppoe_srv_ip')?.value || '172.0.0.1').trim();
+        const netmask = (document.getElementById('modalInput_pppoe_srv_mask')?.value || '255.255.0.0').trim();
+        const pool_start = (document.getElementById('modalInput_pppoe_srv_start')?.value || '172.0.0.10').trim();
+        const pool_end = (document.getElementById('modalInput_pppoe_srv_end')?.value || '172.0.1.254').trim();
+        const dns1 = (document.getElementById('modalInput_pppoe_srv_dns1')?.value || srv_ip).trim();
         const dns2 = (document.getElementById('modalInput_pppoe_srv_dns2')?.value || '1.1.1.1').trim();
-        const max_sess = parseInt(document.getElementById('modalInput_pppoe_srv_max')?.value, 10) || 32;
-        savePppoeServerConfig(srv_ip, pool_start, pool_end, dns1, dns2, max_sess);
+        const max_sess = parseInt(document.getElementById('modalInput_pppoe_srv_max')?.value, 10) || 128;
+        const service_name = (document.getElementById('modalInput_pppoe_srv_name')?.value || 'MAXNET').trim();
+        savePppoeServerConfig(srv_ip, pool_start, pool_end, dns1, dns2, max_sess, netmask, service_name);
       } else if (currentModalKey === 'usb_lb_mode') {
         const sel = document.querySelector('input[name="modal_usb_mode"]:checked');
         if (sel && window._cachedUsbWanData) {
@@ -17136,9 +17238,50 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    function formatPppoePortsSummary(ifaces, portsMeta) {
+      const list = Array.isArray(ifaces) && ifaces.length ? ifaces : ['br-lan'];
+      const map = {};
+      (portsMeta || []).forEach(p => { map[p.name] = p.label; });
+      return list.map(n => map[n] || (n === 'br-lan' ? 'All LAN & Wi-Fi (br-lan)' : n.toUpperCase())).join(', ');
+    }
+
+    function pppoeNetmaskToCidr(mask) {
+      if (mask === '255.0.0.0') return '/8';
+      if (mask === '255.255.0.0') return '/16';
+      if (mask === '255.255.255.0') return '/24';
+      return '';
+    }
+
+    function onPppoeSrvPortChange(chk) {
+      if (!chk || !chk.checked) return;
+      const allBoxes = Array.from(document.querySelectorAll('.pppoe-srv-port-chk'));
+      if (chk.value === 'br-lan') {
+        allBoxes.forEach(b => { if (b.value !== 'br-lan') b.checked = false; });
+      } else {
+        allBoxes.forEach(b => { if (b.value === 'br-lan') b.checked = false; });
+      }
+    }
+
+    function applyPppoeServerPreset(kind) {
+      const presets = {
+        isp16: { ip: '172.0.0.1', mask: '255.255.0.0', start: '172.0.0.10', end: '172.0.1.254', dns1: '172.0.0.1', dns2: '1.1.1.1', max: 128 },
+        isp24: { ip: '172.0.0.1', mask: '255.255.255.0', start: '172.0.0.10', end: '172.0.0.250', dns1: '172.0.0.1', dns2: '1.1.1.1', max: 64 },
+        cgnat: { ip: '100.64.0.1', mask: '255.255.0.0', start: '100.64.0.10', end: '100.64.1.254', dns1: '100.64.0.1', dns2: '1.1.1.1', max: 128 }
+      };
+      const p = presets[kind] || presets.isp16;
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setVal('modalInput_pppoe_srv_ip', p.ip);
+      setVal('modalInput_pppoe_srv_mask', p.mask);
+      setVal('modalInput_pppoe_srv_start', p.start);
+      setVal('modalInput_pppoe_srv_end', p.end);
+      setVal('modalInput_pppoe_srv_dns1', p.dns1);
+      setVal('modalInput_pppoe_srv_dns2', p.dns2);
+      setVal('modalInput_pppoe_srv_max', String(p.max));
+    }
+
     async function loadPppoeConfig() {
       try {
-        const res = await fetch('/cgi-bin/pppoe?action=get');
+        const res = await apiFetch('/cgi-bin/pppoe?action=get');
         if (!res.ok) return;
         const data = await res.json();
         if (data && data.status === 'ok') {
@@ -17195,6 +17338,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             acDesc.textContent = (client.ac || client.service) ? `AC: ${client.ac || 'Auto'} • Service: ${client.service || 'Default'}` : 'Auto Discovery • Optional ISP AC and Service Name';
           }
 
+          const cPortDesc = document.getElementById('disp_pppoe_client_port');
+          if (cPortDesc) {
+            const dev = client.device || 'wan';
+            cPortDesc.textContent = `Port: ${formatPppoePortsSummary([dev], data.available_ports)} • Tap to choose WAN or LAN port`;
+          }
+
           const macDesc = document.getElementById('disp_pppoe_mac_desc');
           if (macDesc) {
             macDesc.textContent = `MTU: ${client.mtu || 1492} • ${client.macaddr ? `Cloned MAC: ${client.macaddr.toLowerCase()}` : 'Hardware Default MAC'}`;
@@ -17204,16 +17353,27 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const serverToggle = document.getElementById('pppoeServerMasterToggle');
           if (serverToggle) serverToggle.checked = !!server.server_enabled;
 
+          const srvPortsArr = Array.isArray(server.listen_ifaces) && server.listen_ifaces.length
+            ? server.listen_ifaces
+            : String(server.listen_iface || 'br-lan').split(/\s+/).filter(Boolean);
+          const srvPortsText = formatPppoePortsSummary(srvPortsArr, data.available_ports);
+
           const serverSub = document.getElementById('pppoeServerStatusSub');
           if (serverSub) {
             serverSub.textContent = server.server_enabled
-              ? (server.running ? `Running on ${server.listen_iface || 'br-lan'} • ${server.sessions ? server.sessions.length : 0} active subscribers` : 'Starting server daemon...')
-              : 'Disabled • Local PPPoE Concentrator for LAN subscribers';
+              ? (server.running ? `Running on ${srvPortsText} • ${server.sessions ? server.sessions.length : 0} active subscribers` : 'Starting server daemon...')
+              : `Disabled • Ready for ${srvPortsText}`;
+          }
+
+          const srvPortsDesc = document.getElementById('disp_pppoe_srv_ports');
+          if (srvPortsDesc) {
+            srvPortsDesc.textContent = `${srvPortsText} • Tap to choose LAN or WAN ports`;
           }
 
           const srvNetDesc = document.getElementById('disp_pppoe_srv_network');
           if (srvNetDesc) {
-            srvNetDesc.textContent = `Gateway: ${server.server_ip || '10.0.0.1'} • Pool: ${server.pool_start || '10.0.0.150'} - ${server.pool_end || '10.0.0.220'} • DNS: ${server.dns1 || '10.0.0.1'}`;
+            const cidr = pppoeNetmaskToCidr(server.netmask || '255.255.0.0');
+            srvNetDesc.textContent = `Gateway: ${server.server_ip || '172.0.0.1'}${cidr} • Pool: ${server.pool_start || '172.0.0.10'} - ${server.pool_end || '172.0.1.254'} • DNS: ${server.dns1 || '172.0.0.1'}`;
           }
 
           const srvUsersDesc = document.getElementById('disp_pppoe_users_count');
@@ -17244,15 +17404,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       try {
         const curUser = (window._cachedPppoeData && window._cachedPppoeData.client && window._cachedPppoeData.client.username) || '';
-        const res = await fetch('/cgi-bin/pppoe?action=client_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=client_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: !!enabled, username: curUser })
         });
         const data = await res.json();
-        if (typeof showToast === 'function') showToast(data.message || 'PPPoE Client state updated', 'success');
+        if (typeof showToast === 'function') showToast(data.message || 'PPPoE Client state updated', data.status === 'ok' ? 'success' : 'error');
       } catch (e) {
         if (typeof showToast === 'function') showToast('PPPoE client toggle error: ' + e.message, 'error');
+      }
+      loadPppoeConfig();
+    }
+
+    async function savePppoeClientPort(device) {
+      if (typeof showToast === 'function') showToast(`Switching broadband port to ${device}...`, 'info');
+      try {
+        const isEn = window._cachedPppoeData && window._cachedPppoeData.client && window._cachedPppoeData.client.enabled;
+        const res = await apiFetch('/cgi-bin/pppoe?action=client_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: !!isEn, device })
+        });
+        const data = await res.json();
+        if (typeof showToast === 'function') showToast(data.message || 'Broadband port updated', data.status === 'ok' ? 'success' : 'error');
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Error changing port: ' + e.message, 'error');
       }
       loadPppoeConfig();
     }
@@ -17261,7 +17438,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (typeof showToast === 'function') showToast('Saving PPPoE credentials...', 'info');
       try {
         const isEn = window._cachedPppoeData && window._cachedPppoeData.client && window._cachedPppoeData.client.enabled;
-        const res = await fetch('/cgi-bin/pppoe?action=client_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=client_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: !!isEn, username, password })
@@ -17278,7 +17455,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (typeof showToast === 'function') showToast('Saving Access Concentrator options...', 'info');
       try {
         const isEn = window._cachedPppoeData && window._cachedPppoeData.client && window._cachedPppoeData.client.enabled;
-        const res = await fetch('/cgi-bin/pppoe?action=client_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=client_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: !!isEn, ac, service })
@@ -17295,7 +17472,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (typeof showToast === 'function') showToast('Saving MAC & MTU settings...', 'info');
       try {
         const isEn = window._cachedPppoeData && window._cachedPppoeData.client && window._cachedPppoeData.client.enabled;
-        const res = await fetch('/cgi-bin/pppoe?action=client_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=client_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: !!isEn, macaddr, mtu })
@@ -17318,26 +17495,37 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (inp) inp.value = mac;
     }
 
+    function buildPppoeServerPayload(overrides = {}) {
+      const srv = (window._cachedPppoeData && window._cachedPppoeData.server) || {};
+      const listenIfaces = Array.isArray(overrides.listen_ifaces) && overrides.listen_ifaces.length
+        ? overrides.listen_ifaces
+        : (Array.isArray(srv.listen_ifaces) && srv.listen_ifaces.length
+            ? srv.listen_ifaces
+            : String(srv.listen_iface || 'br-lan').split(/\s+/).filter(Boolean));
+      return {
+        server_enabled: overrides.server_enabled !== undefined ? !!overrides.server_enabled : !!srv.server_enabled,
+        listen_iface: listenIfaces.join(' '),
+        listen_ifaces: listenIfaces,
+        server_ip: overrides.server_ip || srv.server_ip || '172.0.0.1',
+        netmask: overrides.netmask || srv.netmask || '255.255.0.0',
+        pool_start: overrides.pool_start || srv.pool_start || '172.0.0.10',
+        pool_end: overrides.pool_end || srv.pool_end || '172.0.1.254',
+        dns1: overrides.dns1 || srv.dns1 || '172.0.0.1',
+        dns2: overrides.dns2 || srv.dns2 || '1.1.1.1',
+        max_sessions: overrides.max_sessions || srv.max_sessions || 128,
+        service_name: overrides.service_name || srv.service_name || 'MAXNET'
+      };
+    }
+
     async function togglePppoeServer(enabled) {
       if (typeof showToast === 'function') {
         showToast(enabled ? 'Starting PPPoE Access Server...' : 'Stopping PPPoE Access Server...', 'info');
       }
       try {
-        const srv = (window._cachedPppoeData && window._cachedPppoeData.server) || {};
-        const res = await fetch('/cgi-bin/pppoe?action=server_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=server_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            server_enabled: !!enabled,
-            listen_iface: srv.listen_iface || 'br-lan',
-            server_ip: srv.server_ip || '10.0.0.1',
-            pool_start: srv.pool_start || '10.0.0.150',
-            pool_end: srv.pool_end || '10.0.0.220',
-            dns1: srv.dns1 || '10.0.0.1',
-            dns2: srv.dns2 || '1.1.1.1',
-            max_sessions: srv.max_sessions || 32,
-            service_name: srv.service_name || 'MAXNET'
-          })
+          body: JSON.stringify(buildPppoeServerPayload({ server_enabled: !!enabled }))
         });
         const data = await res.json();
         if (typeof showToast === 'function') showToast(data.message || 'PPPoE Server state updated', data.status === 'ok' ? 'success' : 'error');
@@ -17347,28 +17535,41 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       loadPppoeConfig();
     }
 
-    async function savePppoeServerConfig(server_ip, pool_start, pool_end, dns1, dns2, max_sessions) {
-      if (typeof showToast === 'function') showToast('Saving PPPoE Server configuration...', 'info');
+    async function savePppoeServerPorts(listen_ifaces) {
+      if (typeof showToast === 'function') showToast('Updating PPPoE server listen ports...', 'info');
       try {
-        const srv = (window._cachedPppoeData && window._cachedPppoeData.server) || {};
-        const isEn = !!srv.server_enabled;
-        const res = await fetch('/cgi-bin/pppoe?action=server_set', {
+        const res = await apiFetch('/cgi-bin/pppoe?action=server_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            server_enabled: isEn,
-            listen_iface: srv.listen_iface || 'br-lan',
+          body: JSON.stringify(buildPppoeServerPayload({ listen_ifaces }))
+        });
+        const data = await res.json();
+        if (typeof showToast === 'function') showToast(data.message || 'PPPoE ports updated', data.status === 'ok' ? 'success' : 'error');
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('PPPoE ports save error: ' + e.message, 'error');
+      }
+      loadPppoeConfig();
+    }
+
+    async function savePppoeServerConfig(server_ip, pool_start, pool_end, dns1, dns2, max_sessions, netmask, service_name) {
+      if (typeof showToast === 'function') showToast('Saving PPPoE Server configuration...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/pppoe?action=server_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildPppoeServerPayload({
             server_ip,
+            netmask: netmask || '255.255.0.0',
             pool_start,
             pool_end,
             dns1,
             dns2,
             max_sessions,
-            service_name: srv.service_name || 'MAXNET'
-          })
+            service_name: service_name || 'MAXNET'
+          }))
         });
         const data = await res.json();
-        if (typeof showToast === 'function') showToast(data.message || 'PPPoE Server updated', 'success');
+        if (typeof showToast === 'function') showToast(data.message || 'PPPoE Server updated', data.status === 'ok' ? 'success' : 'error');
       } catch (e) {
         if (typeof showToast === 'function') showToast('PPPoE server save error: ' + e.message, 'error');
       }
@@ -26842,12 +27043,18 @@ if (typeof window !== 'undefined') {
     generateRandomWanMacInModal,
     resetWanMacToDefault,
     loadPppoeConfig,
+    applyPppoeServerPreset,
+    onPppoeSrvPortChange,
+    pppoeNetmaskToCidr,
+    formatPppoePortsSummary,
     togglePppoeClient,
+    savePppoeClientPort,
     savePppoeClientCreds,
     savePppoeClientAc,
     savePppoeClientMac,
     generateRandomPppoeMac,
     togglePppoeServer,
+    savePppoeServerPorts,
     savePppoeServerConfig,
     addPppoeUserFromModal,
     deletePppoeUser,
@@ -27414,12 +27621,18 @@ export {
   generateRandomWanMacInModal,
   resetWanMacToDefault,
   loadPppoeConfig,
+  applyPppoeServerPreset,
+  onPppoeSrvPortChange,
+  pppoeNetmaskToCidr,
+  formatPppoePortsSummary,
   togglePppoeClient,
+  savePppoeClientPort,
   savePppoeClientCreds,
   savePppoeClientAc,
   savePppoeClientMac,
   generateRandomPppoeMac,
   togglePppoeServer,
+  savePppoeServerPorts,
   savePppoeServerConfig,
   addPppoeUserFromModal,
   deletePppoeUser,
