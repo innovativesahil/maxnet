@@ -42,12 +42,12 @@ fi
 (
     sleep 2
     [ -d "/sys/class/net/$DEV" ] || exit 0
-    ethtool -K "$DEV" gro on 2>/dev/null || true
-    ip link set dev "$DEV" txqueuelen 2000 2>/dev/null || true
+    ethtool -K "$DEV" gro on rx-udp-gro-forwarding off 2>/dev/null || true
+    ip link set dev "$DEV" txqueuelen 160 2>/dev/null || true
     echo e > "/sys/class/net/$DEV/queues/rx-0/rps_cpus" 2>/dev/null || true
     echo 16384 > "/sys/class/net/$DEV/queues/rx-0/rps_flow_cnt" 2>/dev/null || true
     echo 8 > "/sys/class/net/$DEV/queues/tx-0/xps_cpus" 2>/dev/null || true
-    tc qdisc replace dev "$DEV" root fq_codel flows 1024 quantum 1514 noecn 2>/dev/null || true
+    tc qdisc replace dev "$DEV" root fq_codel limit 800 flows 1024 quantum 1514 noecn 2>/dev/null || true
     for irq in $(awk -F: '/xhci/{gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
         [ -w "/proc/irq/$irq/smp_affinity" ] && echo 8 > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
     done

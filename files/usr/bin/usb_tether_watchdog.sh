@@ -49,8 +49,8 @@ while true; do
     # Keep IPv6 RA / default route alive continuously across carrier/netifd transitions
     ensure_usb_ipv6
 
-    # 1. Check if external internet is alive
-    if ping -c 2 -W 3 8.8.8.8 >/dev/null 2>&1; then
+    # 1. Check if external internet (IPv4 or IPv6) is alive
+    if ping -c 2 -W 3 8.8.8.8 >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || ping6 -c 1 -W 2 2001:4860:4860::8888 >/dev/null 2>&1; then
         FAIL_COUNT=0
         continue
     fi
@@ -102,8 +102,8 @@ while true; do
 
         # Only renew DHCP if interface has carrier; avoid killing an in-progress udhcpc every 4s
         if ifconfig "$TETH_IF" >/dev/null 2>&1; then
-            ethtool -K "$TETH_IF" gro on 2>/dev/null || true
-            ip link set dev "$TETH_IF" txqueuelen 2000 2>/dev/null || true
+            ethtool -K "$TETH_IF" gro on rx-udp-gro-forwarding off 2>/dev/null || true
+            ip link set dev "$TETH_IF" txqueuelen 160 2>/dev/null || true
             if [ "$TETH_CARRIER" = "1" ] && [ -n "$TETH_GW" ] && ping -c 1 -W 2 "$TETH_GW" >/dev/null 2>&1; then
                 logger -t usb_watchdog "Phone gateway $TETH_GW is reachable on $TETH_IF; cellular uplink settling, skipping WAN teardown."
                 if ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 || ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then

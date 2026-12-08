@@ -425,31 +425,50 @@ sync_lan_dhcp_options() {
     uci commit dhcp 2>/dev/null || true
 }
 
-# On Wi-Fi-to-Wi-Fi modes (repeater/wisp), keep software flowtable active and pause WED HW hijack to prevent stream stalls.
+# On repeater (relayd L3 pseudo-bridge, no NAT), disable flowtable bypass so single-radio AP+STA fq_codel/AQL paces fairly without stalled flows.
+# On WISP (NAT router), keep software flowtable active and pause WED HW hijack.
 sync_flow_offload_for_mode() {
-    local mode="${1:-$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo router)}" cur_hw bak_hw cur_sw
+    local mode="${1:-$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo router)}" cur_hw bak_hw cur_sw bak_sw
     uci -q get firewall.@defaults[0] >/dev/null 2>&1 || return 0
     cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo "0")
     cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo "0")
     case "$mode" in
-        repeater|wisp)
-            if [ -z "$(uci -q get maxnet_mesh.backup.flow_offloading_hw 2>/dev/null)" ]; then
-                uci -q set maxnet_mesh.backup=backup 2>/dev/null || true
-                uci -q set maxnet_mesh.backup.flow_offloading_hw="$cur_hw" 2>/dev/null || true
-                uci -q commit maxnet_mesh 2>/dev/null || true
-            fi
-            [ "$cur_sw" = "1" ] || uci -q set firewall.@defaults[0].flow_offloading='1'
+        repeater)
+            uci -q get maxnet_mesh.backup >/dev/null 2>&1 || uci -q set maxnet_mesh.backup=backup 2>/dev/null || true
+            [ -n "$(uci -q get maxnet_mesh.backup.flow_offloading 2>/dev/null)" ] || uci -q set maxnet_mesh.backup.flow_offloading="$cur_sw" 2>/dev/null || true
+            [ -n "$(uci -q get maxnet_mesh.backup.flow_offloading_hw 2>/dev/null)" ] || uci -q set maxnet_mesh.backup.flow_offloading_hw="$cur_hw" 2>/dev/null || true
+            uci -q commit maxnet_mesh 2>/dev/null || true
+            [ "$cur_sw" = "0" ] || uci -q set firewall.@defaults[0].flow_offloading='0'
             [ "$cur_hw" = "0" ] || uci -q set firewall.@defaults[0].flow_offloading_hw='0'
             uci -q commit firewall 2>/dev/null || true
             ;;
+        wisp)
+            uci -q get maxnet_mesh.backup >/dev/null 2>&1 || uci -q set maxnet_mesh.backup=backup 2>/dev/null || true
+            [ -n "$(uci -q get maxnet_mesh.backup.flow_offloading_hw 2>/dev/null)" ] || uci -q set maxnet_mesh.backup.flow_offloading_hw="$cur_hw" 2>/dev/null || true
+            bak_sw=$(uci -q get maxnet_mesh.backup.flow_offloading 2>/dev/null || echo "")
+            if [ -n "$bak_sw" ]; then
+                [ "$cur_sw" = "$bak_sw" ] || uci -q set firewall.@defaults[0].flow_offloading="$bak_sw"
+                uci -q delete maxnet_mesh.backup.flow_offloading 2>/dev/null || true
+            else
+                [ "$cur_sw" = "1" ] || uci -q set firewall.@defaults[0].flow_offloading='1'
+            fi
+            [ "$cur_hw" = "0" ] || uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+            uci -q commit maxnet_mesh 2>/dev/null || true
+            uci -q commit firewall 2>/dev/null || true
+            ;;
         *)
+            bak_sw=$(uci -q get maxnet_mesh.backup.flow_offloading 2>/dev/null || echo "")
             bak_hw=$(uci -q get maxnet_mesh.backup.flow_offloading_hw 2>/dev/null || echo "")
+            if [ -n "$bak_sw" ]; then
+                [ "$cur_sw" = "$bak_sw" ] || uci -q set firewall.@defaults[0].flow_offloading="$bak_sw"
+                uci -q delete maxnet_mesh.backup.flow_offloading 2>/dev/null || true
+            fi
             if [ -n "$bak_hw" ]; then
                 [ "$cur_hw" = "$bak_hw" ] || uci -q set firewall.@defaults[0].flow_offloading_hw="$bak_hw"
                 uci -q delete maxnet_mesh.backup.flow_offloading_hw 2>/dev/null || true
-                uci -q commit maxnet_mesh 2>/dev/null || true
-                uci -q commit firewall 2>/dev/null || true
             fi
+            uci -q commit maxnet_mesh 2>/dev/null || true
+            uci -q commit firewall 2>/dev/null || true
             ;;
     esac
 }
@@ -678,6 +697,27 @@ apply_repeater_bridge_live() {
     [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
     [ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
+    # Tune repeater AP radios once so single-radio AP+STA bursts don't drop phones via low_ack or MU-EDCA
+    local wifi_changed=0
+    for ap_if in default_radio0 default_radio1; do
+        uci -q get "wireless.${ap_if}" >/dev/null 2>&1 || continue
+        if [ "$(uci -q get "wireless.${ap_if}.disassoc_low_ack")" != "0" ]; then
+            uci -q set "wireless.${ap_if}.disassoc_low_ack=0"
+            wifi_changed=1
+        fi
+    done
+    if uci -q get wireless.radio1 >/dev/null 2>&1; then
+        if [ "$(uci -q get wireless.radio1.he_mu_beamformer)" != "0" ]; then
+            uci -q set wireless.radio1.he_mu_beamformer='0'
+            wifi_changed=1
+        fi
+        if [ "$(uci -q get wireless.radio1.he_bss_color)" != "42" ]; then
+            uci -q set wireless.radio1.he_bss_color='42'
+            wifi_changed=1
+        fi
+    fi
+    [ "$wifi_changed" -eq 1 ] && uci commit wireless 2>/dev/null || true
+
     local prev_active_ip=""
     prev_active_ip=$(cat /tmp/maxnet_repeater_active_ip 2>/dev/null || true)
     printf '%s' "$w_ip" > /tmp/maxnet_repeater_active_ip
@@ -730,6 +770,7 @@ apply_repeater_bridge_live() {
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true
     [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+    [ "$wifi_changed" -eq 1 ] && /sbin/wifi reload >/dev/null 2>&1 || true
     touch /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
     [ "$drop_changed" -eq 1 ] && ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
     if [ "$need_reload" -eq 1 ] || [ "$boot_first_sync" -eq 1 ] || [ "$prev_active_ip" != "$w_ip" ]; then

@@ -21,7 +21,15 @@ tune_netdev() {
     [ -n "$nd" ] && [ -d "/sys/class/net/$nd" ] || return 0
     ip link set dev "$nd" txqueuelen 2000 2>/dev/null || true
     if command -v ethtool >/dev/null 2>&1; then
-        ethtool -K "$nd" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+        case "$nd" in
+            phy*|wlan*|usb*)
+                # Wi-Fi/USB lack HW tx-checksumming/GSO partial; udp-gro-forwarding stalls forwarded streams
+                ethtool -K "$nd" rx-gro-list off rx-udp-gro-forwarding off 2>/dev/null || true
+                ;;
+            *)
+                ethtool -K "$nd" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+                ;;
+        esac
         ethtool -K "$nd" gro on gso on 2>/dev/null || true
     fi
     for q in /sys/class/net/"$nd"/queues/rx-*; do
@@ -90,6 +98,9 @@ done
 sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
 sysctl -w net.core.netdev_budget=1200 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
+[ -n "$DEV" ] && sysctl -w "net.ipv4.conf.${DEV}.send_redirects=0" >/dev/null 2>&1 || true
 
 NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 if [ "${NCPU:-1}" -ge 4 ]; then
@@ -104,9 +115,19 @@ for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -w "$mtk_dir/vow_atf" ] && echo 0 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
-# Bind repeater l3_device into fw4 software flowtable immediately after wwan gets an IP
+# Balance single-radio AP+STA airtime alternation on shared phy* so download/upload never starve ACKs
+for phy_dbg in /sys/kernel/debug/ieee80211/phy*; do
+    [ -w "$phy_dbg/aql_txq_limit" ] || continue
+    echo "0 1500 3500" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "1 2000 4500" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "2 2000 5000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "3 2000 5000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    [ -w "$phy_dbg/aql_threshold" ] && echo 2400 > "$phy_dbg/aql_threshold" 2>/dev/null || true
+done
+
+# Bind repeater l3_device into fw4 lan zone rules immediately after wwan gets an IP
 if [ -n "$DEV" ] && command -v nft >/dev/null 2>&1; then
-    if ! nft list table inet fw4 2>/dev/null | grep -q "\"$DEV\""; then
+    if ! nft list chain inet fw4 forward 2>/dev/null | grep -q "\"$DEV\""; then
         ( /etc/init.d/firewall reload >/dev/null 2>&1 ) &
     fi
 fi

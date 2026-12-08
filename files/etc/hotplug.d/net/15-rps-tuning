@@ -14,12 +14,20 @@ done
 
 case "$INTERFACE" in
     lo|br-*) ;;
-    eth*|wan*|lan*|usb*|phy*|wlan*)
+    eth*|wan*|lan*)
         ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || true
         if command -v ethtool >/dev/null 2>&1; then
             ethtool -K "$INTERFACE" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
             ethtool -K "$INTERFACE" gro on gso on 2>/dev/null || true
         fi
+        ;;
+    usb*)
+        ip link set dev "$INTERFACE" txqueuelen 160 2>/dev/null || true
+        command -v ethtool >/dev/null 2>&1 && ethtool -K "$INTERFACE" rx-gro-list off rx-udp-gro-forwarding off gro on gso on 2>/dev/null || true
+        ;;
+    phy*|wlan*)
+        ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || true
+        command -v ethtool >/dev/null 2>&1 && ethtool -K "$INTERFACE" rx-gro-list off rx-udp-gro-forwarding off gro on gso on 2>/dev/null || true
         ;;
 esac
 
