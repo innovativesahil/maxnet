@@ -56,28 +56,43 @@ init_adb_context() {
 }
 
 ensure_uhttpd_tls_cert() {
-    local crt="/etc/uhttpd.crt" key="/etc/uhttpd.key" lan_ip
-    if [ -s "$crt" ] && [ -s "$key" ]; then
-        if command -v openssl >/dev/null 2>&1; then
-            if openssl x509 -in "$crt" -noout >/dev/null 2>&1 && openssl rsa -in "$key" -check -noout >/dev/null 2>&1; then
-                return 0
-            fi
-        else
-            return 0
+    local crt="/etc/uhttpd.crt" key="/etc/uhttpd.key" lan_ip san_list need_gen=0
+    lan_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    [ -n "$lan_ip" ] || lan_ip="10.0.0.1"
+
+    if [ ! -s "$crt" ] || [ ! -s "$key" ]; then
+        need_gen=1
+    elif command -v openssl >/dev/null 2>&1; then
+        if ! openssl x509 -in "$crt" -noout >/dev/null 2>&1 || ! openssl rsa -in "$key" -check -noout >/dev/null 2>&1; then
+            need_gen=1
+        elif ! openssl x509 -in "$crt" -noout -text 2>/dev/null | grep -q "Subject Alternative Name"; then
+            need_gen=1
+        elif ! openssl x509 -in "$crt" -noout -text 2>/dev/null | grep -q "IP Address:${lan_ip}"; then
+            need_gen=1
         fi
     fi
 
-    lan_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    if [ "$need_gen" -eq 0 ]; then
+        ln -sf "$crt" /www/maxnet-root-ca.crt 2>/dev/null || true
+        return 0
+    fi
+
+    if [ "$lan_ip" = "10.0.0.1" ]; then
+        san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:10.0.0.1"
+    else
+        san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip},IP:10.0.0.1"
+    fi
+
     rm -f "${crt}.tmp" "${key}.tmp"
     if command -v openssl >/dev/null 2>&1; then
         openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
             -subj "/CN=maxnet.lan/O=MAXNET/C=IN" \
-            -addext "subjectAltName=DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip}" >/dev/null 2>&1 || \
+            -addext "subjectAltName=${san_list}" >/dev/null 2>&1 || \
         openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
-            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" >/dev/null 2>&1
+            -subj "/CN=${lan_ip}/O=MAXNET/C=IN" >/dev/null 2>&1
     elif command -v px5g >/dev/null 2>&1; then
         px5g selfsigned -der -days 3650 -newkey rsa:2048 -keyout "${key}.tmp" -out "${crt}.tmp" \
-            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" >/dev/null 2>&1 || true
+            -subj "/CN=${lan_ip}/O=MAXNET/C=IN" >/dev/null 2>&1 || true
     fi
 
     if [ -s "${crt}.tmp" ] && [ -s "${key}.tmp" ]; then
@@ -85,6 +100,7 @@ ensure_uhttpd_tls_cert() {
         chmod 600 "${key}.tmp"
         mv -f "${crt}.tmp" "$crt"
         mv -f "${key}.tmp" "$key"
+        ln -sf "$crt" /www/maxnet-root-ca.crt 2>/dev/null || true
         return 0
     fi
     rm -f "${crt}.tmp" "${key}.tmp"
@@ -245,21 +261,22 @@ if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
   "syn_flood": ${SYN_DEFAULT},
   "wan_ping_drop": false,
   "brute_force": true,
-  "force_https": false
+  "force_https": true
 }
 EOF
     fi
     LIVE_HTTPS=false
-    if [ -n "$(uci -q get uhttpd.main.listen_https)" ] && port_is_listening 443; then
+    CFG_HTTPS=$(jq -r 'if has("force_https") then (.force_https | tostring) else "true" end' "$SEC_FILE" 2>/dev/null)
+    if [ "$CFG_HTTPS" = "true" ] && [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ] && port_is_listening 443; then
         LIVE_HTTPS=true
     fi
-    jq --argjson fh "$LIVE_HTTPS" '. + {"status":"ok","force_https":$fh,"https_listening":$fh}' "$SEC_FILE" 2>/dev/null || cat "$SEC_FILE"
+    jq --argjson fh "$LIVE_HTTPS" --argjson p443 "$(port_is_listening 443 && echo true || echo false)" '. + {"status":"ok","force_https":$fh,"https_listening":$p443}' "$SEC_FILE" 2>/dev/null || cat "$SEC_FILE"
     exit 0
 fi
 
 if [ "$ACTION" = "security_set" ]; then
     SEC_FILE="/etc/maxnet_security.json"
-    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":false}' > "$SEC_FILE"
+    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
     SSH_EN=$(echo "$POST_DATA" | jq -r '.ssh_enable // empty' 2>/dev/null)
     SESS_TO=$(echo "$POST_DATA" | jq -r '.session_timeout // empty' 2>/dev/null)
     SYN_FL=$(echo "$POST_DATA" | jq -r '.syn_flood // empty' 2>/dev/null)
@@ -319,35 +336,18 @@ if [ "$ACTION" = "security_set" ]; then
     fi
 
     HTTPS_ROLLBACK=""
-    NEED_UHTTPD_RESTART=0
+    NEED_WEB_CHECK=0
     if [ -n "$HTTPS_EN" ]; then
-        # Always preserve HTTP :80 listener so WebUI cannot be locked out by TLS issues
-        if [ -z "$(uci -q get uhttpd.main.listen_http)" ]; then
-            uci add_list uhttpd.main.listen_http='0.0.0.0:80'
-            uci add_list uhttpd.main.listen_http='[::]:80'
-        fi
-
         if [ "$HTTPS_EN" = "true" ]; then
-            if ensure_uhttpd_tls_cert; then
-                uci -q set uhttpd.main.cert='/etc/uhttpd.crt'
-                uci -q set uhttpd.main.key='/etc/uhttpd.key'
-                uci -q delete uhttpd.main.listen_https
-                uci add_list uhttpd.main.listen_https='0.0.0.0:443'
-                uci add_list uhttpd.main.listen_https='[::]:443'
-                uci set uhttpd.main.redirect_https=0
-                uci commit uhttpd
-                NEED_UHTTPD_RESTART=1
+            if ensure_uhttpd_tls_cert && port_is_listening 443; then
+                NEED_WEB_CHECK=1
+            elif ensure_uhttpd_tls_cert; then
+                NEED_WEB_CHECK=1
             else
-                uci -q delete uhttpd.main.listen_https
-                uci set uhttpd.main.redirect_https=0
-                uci commit uhttpd
-                HTTPS_ROLLBACK="Unable to prepare valid SSL certificate and key; HTTPS rolled back safely to HTTP."
+                HTTPS_ROLLBACK="Unable to prepare valid SSL certificate and key; kept HTTP access active."
             fi
         else
-            uci -q delete uhttpd.main.listen_https
-            uci set uhttpd.main.redirect_https=0
-            uci commit uhttpd
-            NEED_UHTTPD_RESTART=1
+            NEED_WEB_CHECK=1
         fi
     fi
 
@@ -360,13 +360,11 @@ if [ "$ACTION" = "security_set" ]; then
         exit 0
     fi
 
-    if [ "$NEED_UHTTPD_RESTART" -eq 1 ]; then
-        printf '{"status":"ok","force_https":%s,"restarting_uhttpd":true,"message":"Security policy saved; reloading web server safely."}\n' "$([ "$HTTPS_EN" = "true" ] && echo true || echo false)"
+    if [ "$NEED_WEB_CHECK" -eq 1 ]; then
         if [ -x /usr/lib/maxnet/apply_uhttpd_security.sh ]; then
             start-stop-daemon -S -b -x /usr/lib/maxnet/apply_uhttpd_security.sh -- "$HTTPS_EN" </dev/null >/dev/null 2>&1 || true
-        else
-            start-stop-daemon -S -b -x /bin/sh -- -c "sleep 1; /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true" </dev/null >/dev/null 2>&1 || true
         fi
+        printf '{"status":"ok","force_https":%s,"restarting_uhttpd":false,"message":"HTTPS redirect policy updated."}\n' "$([ "$HTTPS_EN" = "true" ] && echo true || echo false)"
         exit 0
     fi
 

@@ -248,9 +248,10 @@ normalize_tailscale_routes_csv() {
     printf '%s' "$out"
 }
 
-# Resolve effective advertised Tailscale routes from prefix preset ("auto", 8..30, "custom") and live LAN IP.
+# Resolve effective advertised Tailscale routes from prefix preset ("auto", 8..30, "custom") and live LAN IP,
+# merging any user custom CIDRs cleanly so adding extra /24 or /16 subnets never drops the router's own LAN.
 resolve_tailscale_routes() {
-    local pmode="${1:-auto}" custom_csv="${2:-}" ip="${3:-}" lan_pfx="${4:-}"
+    local pmode="${1:-auto}" custom_csv="${2:-}" ip="${3:-}" lan_pfx="${4:-}" base_cidr="" merged_raw=""
     [ -n "$ip" ] || ip=$(get_runtime_lan_ip)
     [ -n "$lan_pfx" ] || lan_pfx=$(get_runtime_lan_prefix "$ip")
     case "$pmode" in
@@ -260,14 +261,18 @@ resolve_tailscale_routes() {
             fi
             ipv4_calc_cidr "$ip" "$lan_pfx"
             ;;
-        auto|'')
-            ipv4_calc_cidr "$ip" "$lan_pfx"
-            ;;
-        [1-9]|[12][0-9]|3[0-2])
-            ipv4_calc_cidr "$ip" "$pmode"
-            ;;
         *)
-            ipv4_calc_cidr "$ip" "$lan_pfx"
+            case "$pmode" in
+                [1-9]|[12][0-9]|3[0-2]) base_cidr=$(ipv4_calc_cidr "$ip" "$pmode") ;;
+                *) base_cidr=$(ipv4_calc_cidr "$ip" "$lan_pfx") ;;
+            esac
+            if [ -n "$(printf '%s' "$custom_csv" | tr -d ' ,\t\r\n')" ]; then
+                merged_raw="${base_cidr},${custom_csv}"
+                if normalize_tailscale_routes_csv "$merged_raw" 2>/dev/null; then
+                    return 0
+                fi
+            fi
+            printf '%s' "$base_cidr"
             ;;
     esac
 }

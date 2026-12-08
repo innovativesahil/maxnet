@@ -9,12 +9,43 @@ const selectedItems = new Set();
 
 const ICONS = {
   folder: '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  video: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><polygon points="10 8 16 12 10 16 10 8"/></svg>',
+  audio: '<svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  image: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
+  apk: '<svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M12 18h.01"/><path d="M9 9h6"/><path d="M12 6v6"/></svg>',
+  arc: '<svg viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+  disk: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>',
+  pdf: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>',
+  sheet: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+  doc: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+  code: '<svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
   back: '<svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  hash: '<svg viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
-  trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+  trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+  grid: '<svg viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>'
 };
+
+const EXT_CATEGORY_MAP = {
+  video: new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts', '3gp', 'flv']),
+  audio: new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'wma']),
+  image: new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif', 'ico', 'heic']),
+  apk: new Set(['apk', 'xapk', 'apks', 'aab', 'exe', 'msi', 'deb', 'ipk']),
+  arc: new Set(['zip', 'tar', 'gz', 'tgz', 'xz', 'bz2', '7z', 'rar', 'zst']),
+  disk: new Set(['iso', 'img', 'bin', 'rom', 'dmg']),
+  pdf: new Set(['pdf']),
+  sheet: new Set(['csv', 'xls', 'xlsx', 'ods', 'tsv']),
+  doc: new Set(['doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'log']),
+  code: new Set(['html', 'htm', 'css', 'js', 'mjs', 'ts', 'jsx', 'tsx', 'json', 'xml', 'yaml', 'yml', 'sh', 'bash', 'py', 'go', 'c', 'h', 'cpp', 'rs', 'conf', 'ini', 'env', 'sql', 'toml', 'cfg'])
+};
+
+let catFilter = 'all';
+let viewMode = (function () {
+  try { return localStorage.getItem('dufs_view_mode') || 'list'; } catch (e) { return 'list'; }
+})();
 
 let uploadQueue = [];
 let uploadActive = false;
@@ -124,6 +155,57 @@ function fmtDate(ms) {
   }
 }
 
+function getExtName(name) {
+  const s = String(name || '');
+  const idx = s.lastIndexOf('.');
+  return (idx > 0 && idx < s.length - 1) ? s.slice(idx + 1).toLowerCase() : '';
+}
+
+function getFileCategory(name, isDir) {
+  if (isDir) return 'dir';
+  const ext = getExtName(name);
+  for (const [cat, set] of Object.entries(EXT_CATEGORY_MAP)) {
+    if (set.has(ext)) return cat;
+  }
+  return 'file';
+}
+
+function matchesCategoryFilter(item) {
+  if (catFilter === 'all') return true;
+  const isDir = String(item.path_type || '').toLowerCase().includes('dir');
+  const cat = getFileCategory(item.name, isDir);
+  if (catFilter === 'arc') return cat === 'arc' || cat === 'disk';
+  if (catFilter === 'doc') return cat === 'doc' || cat === 'pdf' || cat === 'sheet' || cat === 'code';
+  return cat === catFilter;
+}
+
+function copyTextSafe(text, okMsg) {
+  const s = String(text || '');
+  if (!s) return;
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(s).then(() => showToast(okMsg || 'Copied')).catch(() => fallbackCopyStr(s, okMsg));
+    return;
+  }
+  fallbackCopyStr(s, okMsg);
+}
+
+function fallbackCopyStr(s, okMsg) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = s;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast(okMsg || 'Copied');
+  } catch (e) {
+    showToast('Copy failed', 'error');
+  }
+}
+
 function isTextExt(name) {
   return /\.(txt|log|conf|sh|md|csv|ini|yaml|yml|json|js|ts|css|html|xml)$/i.test(String(name || ''));
 }
@@ -141,6 +223,7 @@ function isVideoExt(name) {
 }
 
 let toastTimer = null;
+let modalSeq = 0;
 function showToast(msg, type) {
   const el = document.getElementById('dufsToast');
   if (!el) return;
@@ -161,6 +244,7 @@ function openModal(opts) {
   if (!overlay) return;
 
   imagePreviewState = { list: [], index: -1 };
+  overlay.dataset.seq = String(++modalSeq);
   titleEl.textContent = opts.title || 'MAXNET';
   descEl.textContent = opts.desc || '';
   bodyEl.innerHTML = opts.html || '';
@@ -300,11 +384,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.target && e.target.id === 'dufsModalOverlay') closeModal(false);
   });
   document.getElementById('dufsModalSaveBtn')?.addEventListener('click', async () => {
+    const ov = document.getElementById('dufsModalOverlay');
+    const seqBefore = ov ? (ov.dataset.seq || '') : '';
     if (modalConfirmCb) {
       const keep = await modalConfirmCb();
       if (keep === false) return;
     }
-    closeModal(true);
+    if (!ov || ov.dataset.seq === seqBefore) {
+      closeModal(true);
+    }
   });
 
   document.addEventListener('keydown', (e) => {
@@ -438,6 +526,31 @@ function setupIndexUi() {
     });
   });
   renderSortBarUi();
+
+  const viewToggleBtn = document.getElementById('dufsViewToggle');
+  const syncViewToggleBtn = () => {
+    if (!viewToggleBtn) return;
+    viewToggleBtn.innerHTML = viewMode === 'grid' ? ICONS.list : ICONS.grid;
+    viewToggleBtn.title = viewMode === 'grid' ? 'Switch to List View' : 'Switch to Grid View';
+  };
+  syncViewToggleBtn();
+  viewToggleBtn?.addEventListener('click', () => {
+    viewMode = viewMode === 'grid' ? 'list' : 'grid';
+    try { localStorage.setItem('dufs_view_mode', viewMode); } catch (e) {}
+    syncViewToggleBtn();
+    renderFileList();
+  });
+
+  document.querySelectorAll('#dufsCatBar .dufs-cat-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      catFilter = btn.getAttribute('data-cat') || 'all';
+      document.querySelectorAll('#dufsCatBar .dufs-cat-chip').forEach(b => {
+        b.classList.toggle('is-active', b === btn);
+      });
+      renderFileList();
+      updateSelectionBar();
+    });
+  });
 
   if (canUp) bindDropZone();
 
@@ -627,7 +740,8 @@ function renderFileList() {
   const statsEl = document.getElementById('dufsFolderStats');
   if (!listEl) return;
 
-  const paths = getSortedPaths();
+  const allSorted = getSortedPaths();
+  const paths = allSorted.filter(matchesCategoryFilter);
   if (selAllBtn) selAllBtn.classList.toggle('hidden', paths.length === 0);
 
   let folderCount = 0;
@@ -642,8 +756,10 @@ function renderFileList() {
     }
   });
   if (statsEl) {
-    if (paths.length === 0) {
+    if (allSorted.length === 0) {
       statsEl.textContent = PARAMS.q ? '0 search results' : 'Empty folder';
+    } else if (paths.length === 0) {
+      statsEl.textContent = '0 matching items in filter';
     } else {
       const parts = [];
       if (folderCount > 0) parts.push(folderCount + ' folder' + (folderCount === 1 ? '' : 's'));
@@ -655,15 +771,16 @@ function renderFileList() {
 
   const relDir = getRelDir();
   visibleOrderedRels = paths.map(p => joinRel(relDir, p.name));
+  listEl.classList.toggle('dufs-grid-mode', viewMode === 'grid');
   let html = '';
 
-  if (relDir && !PARAMS.q) {
+  if (relDir && !PARAMS.q && viewMode !== 'grid') {
     const upRel = relDir.split('/').slice(0, -1).join('/');
     const upHref = upRel ? itemUrlForRel(upRel, true) : (DATA.uri_prefix || '/');
     html += `
       <div class="setting-row-item setting-clickable-row" data-up-href="${escapeHtml(upHref)}">
         <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-          <div class="dufs-fm-row-icon">${ICONS.back}</div>
+          <div class="dufs-fm-row-icon cat-dir">${ICONS.back}</div>
           <div class="setting-label-col">
             <span class="setting-label-bold">.. (Parent Folder)</span>
             <span class="setting-label-sub">Back up one level</span>
@@ -674,43 +791,85 @@ function renderFileList() {
   }
 
   if (paths.length === 0) {
-    html += '<div class="mn-empty-state">' + (PARAMS.q ? 'No matching files or folders found.' : 'This folder is empty. Upload files or create a new folder.') + '</div>';
+    html += '<div class="mn-empty-state" style="grid-column:1/-1;">' + (PARAMS.q ? 'No matching files or folders found.' : (allSorted.length > 0 ? 'No items in this category.' : 'This folder is empty. Drag files here or click Upload Files.')) + '</div>';
     listEl.innerHTML = html;
     bindListRowEvents();
     return;
   }
 
-  html += paths.map((item, idx) => {
-    const isDir = String(item.path_type || '').toLowerCase().includes('dir');
-    const name = String(item.name || '');
-    const relPath = joinRel(relDir, name);
-    const isSel = selectedItems.has(relPath);
-    const sizeText = isDir ? 'Folder' : fmtBytes(item.size);
-    const timeText = fmtDate(item.mtime);
-    const meta = [sizeText, timeText].filter(Boolean).join(' • ');
-    const dlHref = itemUrlForRel(relPath, false);
+  if (viewMode === 'grid') {
+    html += paths.map((item, idx) => {
+      const isDir = String(item.path_type || '').toLowerCase().includes('dir');
+      const name = String(item.name || '');
+      const relPath = joinRel(relDir, name);
+      const isSel = selectedItems.has(relPath);
+      const cat = getFileCategory(name, isDir);
+      const ext = !isDir ? getExtName(name) : '';
+      const iconSvg = ICONS[cat] || ICONS.file;
+      const extPill = ext ? `<span class="dufs-ext-badge cat-${cat}">${escapeHtml(ext)}</span>` : '';
+      const sizeText = isDir ? 'Folder' : fmtBytes(item.size);
+      const dlHref = itemUrlForRel(relPath, false);
 
-    return `
-      <div class="setting-row-item setting-clickable-row${isSel ? ' is-fm-selected' : ''}" data-idx="${idx}" data-rel="${escapeHtml(relPath)}" data-dir="${isDir ? '1' : '0'}">
-        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-          <label class="dufs-fm-check" data-stop="1" title="Select item (Shift+Click range)">
-            <input type="checkbox" ${isSel ? 'checked' : ''} data-sel-rel="${escapeHtml(relPath)}" data-idx="${idx}">
-            <span></span>
-          </label>
-          <div class="dufs-fm-row-icon${isDir ? ' is-dir' : ''}">${isDir ? ICONS.folder : ICONS.file}</div>
-          <div class="setting-label-col">
-            <span class="setting-label-bold">${escapeHtml(name)}</span>
-            <span class="setting-label-sub">${escapeHtml(meta)}</span>
+      return `
+        <div class="dufs-grid-card${isSel ? ' is-fm-selected' : ''}" data-idx="${idx}" data-rel="${escapeHtml(relPath)}" data-dir="${isDir ? '1' : '0'}">
+          <div class="dufs-grid-top">
+            <div class="dufs-fm-row-icon cat-${cat}">${iconSvg}</div>
+            <label class="dufs-fm-check" data-stop="1" title="Select item">
+              <input type="checkbox" ${isSel ? 'checked' : ''} data-sel-rel="${escapeHtml(relPath)}" data-idx="${idx}">
+              <span></span>
+            </label>
+          </div>
+          <div>
+            <div class="dufs-grid-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+            <div class="dufs-grid-meta" style="margin-top:4px;">${extPill}<span>${escapeHtml(sizeText)}</span></div>
+          </div>
+          <div class="dufs-grid-actions" data-stop="1">
+            ${!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Check File Hash (SHA-256 / MD5)" data-act="hash" data-rel="' + escapeHtml(relPath) + '">' + ICONS.hash + '</button>' : ''}
+            ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
+            ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
+            ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
           </div>
         </div>
-        <div class="dufs-fm-item-actions" data-stop="1">
-          ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
-          ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
-          ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
+      `;
+    }).join('');
+  } else {
+    html += paths.map((item, idx) => {
+      const isDir = String(item.path_type || '').toLowerCase().includes('dir');
+      const name = String(item.name || '');
+      const relPath = joinRel(relDir, name);
+      const isSel = selectedItems.has(relPath);
+      const cat = getFileCategory(name, isDir);
+      const ext = !isDir ? getExtName(name) : '';
+      const iconSvg = ICONS[cat] || ICONS.file;
+      const extPill = ext ? `<span class="dufs-ext-badge cat-${cat}">${escapeHtml(ext)}</span>` : '';
+      const sizeText = isDir ? 'Folder' : fmtBytes(item.size);
+      const timeText = fmtDate(item.mtime);
+      const meta = [sizeText, timeText].filter(Boolean).join(' • ');
+      const dlHref = itemUrlForRel(relPath, false);
+
+      return `
+        <div class="setting-row-item setting-clickable-row${isSel ? ' is-fm-selected' : ''}" data-idx="${idx}" data-rel="${escapeHtml(relPath)}" data-dir="${isDir ? '1' : '0'}">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+            <label class="dufs-fm-check" data-stop="1" title="Select item (Shift+Click range)">
+              <input type="checkbox" ${isSel ? 'checked' : ''} data-sel-rel="${escapeHtml(relPath)}" data-idx="${idx}">
+              <span></span>
+            </label>
+            <div class="dufs-fm-row-icon cat-${cat}">${iconSvg}</div>
+            <div class="setting-label-col">
+              <span class="setting-label-bold">${escapeHtml(name)}</span>
+              <span class="setting-label-sub">${extPill}${escapeHtml(meta)}</span>
+            </div>
+          </div>
+          <div class="dufs-fm-item-actions" data-stop="1">
+            ${!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Check File Hash (SHA-256 / MD5)" data-act="hash" data-rel="' + escapeHtml(relPath) + '">' + ICONS.hash + '</button>' : ''}
+            ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
+            ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
+            ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
+          </div>
         </div>
-      </div>
-    `;
-  }).join('');
+      `;
+    }).join('');
+  }
 
   listEl.innerHTML = html;
   bindListRowEvents();
@@ -745,21 +904,25 @@ function bindListRowEvents() {
           if (checked) selectedItems.add(itemRel);
           else selectedItems.delete(itemRel);
           const rowChk = listEl.querySelector('input[data-idx="' + i + '"]');
+          const rowBox = rowChk.closest('.setting-row-item, .dufs-grid-card');
           if (rowChk) {
             rowChk.checked = checked;
-            rowChk.closest('.setting-row-item')?.classList.toggle('is-fm-selected', checked);
+            rowBox?.classList.toggle('is-fm-selected', checked);
           }
         }
       } else {
         if (checked) selectedItems.add(rel);
         else selectedItems.delete(rel);
-        chk.closest('.setting-row-item')?.classList.toggle('is-fm-selected', checked);
+        chk.closest('.setting-row-item, .dufs-grid-card')?.classList.toggle('is-fm-selected', checked);
       }
       if (idx >= 0) lastClickedIdx = idx;
       updateSelectionBar();
     });
   });
 
+  listEl.querySelectorAll('button[data-act="hash"]').forEach(btn => {
+    btn.addEventListener('click', () => openFileHashModal(btn.getAttribute('data-rel') || ''));
+  });
   listEl.querySelectorAll('button[data-act="rename"]').forEach(btn => {
     btn.addEventListener('click', () => promptRename(btn.getAttribute('data-rel') || ''));
   });
@@ -767,7 +930,8 @@ function bindListRowEvents() {
     btn.addEventListener('click', () => promptDeleteSingle(btn.getAttribute('data-rel') || ''));
   });
 
-  listEl.querySelectorAll('.setting-row-item[data-rel]').forEach(row => {
+  listEl.querySelectorAll('[data-rel]').forEach(row => {
+    if (!row.classList.contains('setting-row-item') && !row.classList.contains('dufs-grid-card')) return;
     row.addEventListener('click', () => {
       const rel = row.getAttribute('data-rel') || '';
       const isDir = row.getAttribute('data-dir') === '1';
@@ -929,24 +1093,41 @@ async function openItem(relPath, isDir) {
       return;
     }
 
+    const itemObj = (DATA?.paths || []).find(p => p.name === fname);
+    const sizeLbl = (itemObj && itemObj.size) ? (fmtBytes(itemObj.size) + ' • ') : '';
     let bodyHtml = '';
     if (isVideoExt(fname)) {
       bodyHtml = `
         <video id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;max-height:60vh;border-radius:10px;background:#000;display:block;"></video>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
-          <span style="font-size:11px;color:var(--text-dim);">HTTP 206 progressive range streaming</span>
-          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download File</a>
+          <div id="dufsSpeedBar" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+            ${['0.75', '1', '1.25', '1.5', '2'].map(r => `<button type="button" class="dufs-speed-pill${r === '1' ? ' is-active' : ''}" data-rate="${r}">${r}x</button>`).join('')}
+          </div>
+          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
         </div>
       `;
     } else {
-      bodyHtml = '<audio id="dufsModalMediaPlayer" src="' + escapeHtml(streamUrl) + '" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb=\'1\';this.src=\'' + escapeHtml(directUrl) + '\';}" style="width:100%;"></audio>';
+      bodyHtml = `
+        <audio id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;"></audio>
+        <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
+        </div>
+      `;
     }
     openModal({
       title: fname,
-      desc: 'USB Storage Media Stream (Instant Seek Enabled)',
+      desc: isVideoExt(fname) ? `${sizeLbl}Video Player` : `${sizeLbl}Audio Player`,
       hideCancel: true,
       saveLabel: 'Close',
       html: '<div style="padding:8px;border-radius:12px;background:var(--card-inner);border:1px solid var(--border-main);">' + bodyHtml + '</div>'
+    });
+    document.querySelectorAll('#dufsSpeedBar .dufs-speed-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rate = parseFloat(btn.getAttribute('data-rate') || '1') || 1;
+        const vid = document.getElementById('dufsModalMediaPlayer');
+        if (vid) vid.playbackRate = rate;
+        document.querySelectorAll('#dufsSpeedBar .dufs-speed-pill').forEach(b => b.classList.toggle('is-active', b === btn));
+      });
     });
     return;
   }
@@ -957,6 +1138,91 @@ async function openItem(relPath, isDir) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+async function openFileHashModal(relPath) {
+  const fname = String(relPath || '').split('/').pop() || 'File';
+  openModal({
+    title: 'File Hash',
+    desc: fname,
+    hideCancel: true,
+    saveLabel: 'Close',
+    html: '<div id="dufsHashModalBody" style="padding:18px;text-align:center;color:var(--text-dim);font-family:var(--font-mono);font-size:12px;">Calculating SHA-256, MD5 &amp; SHA-1...</div>'
+  });
+  try {
+    const res = await wsdFetch('/files/hash?path=' + encodeURIComponent(relPath));
+    const d = await res.json().catch(() => null);
+    if (res.status === 401) return;
+    if (!res.ok || !d || d.status !== 'ok') {
+      openModal({
+        title: 'File Hash',
+        desc: fname,
+        hideCancel: true,
+        saveLabel: 'Close',
+        html: '<div style="color:#ef4444;font-size:12px;padding:8px 0;">' + escapeHtml(d?.message || 'Unable to read file hash') + '</div>'
+      });
+      return;
+    }
+    const algs = [
+      { key: 'SHA-256', val: d.sha256 || '' },
+      { key: 'MD5', val: d.md5 || '' },
+      { key: 'SHA-1', val: d.sha1 || '' }
+    ];
+    openModal({
+      title: 'File Hash',
+      desc: fname,
+      hideCancel: true,
+      saveLabel: 'Close',
+      html: `
+        <div id="dufsHashModalBody" style="display:flex;flex-direction:column;gap:8px;text-align:left;">
+          <div style="font-size:11.5px;color:var(--text-dim);font-family:var(--font-mono);">Size: ${escapeHtml(fmtBytes(d.size || 0))}</div>
+          ${algs.map(a => `
+            <div class="dufs-hash-row">
+              <div class="dufs-hash-head">
+                <span class="dufs-hash-alg">${a.key}</span>
+                <button type="button" class="dufs-speed-pill" data-copy-hash="${escapeHtml(a.val)}" data-alg="${a.key}">Copy</button>
+              </div>
+              <div class="dufs-hash-val">${escapeHtml(a.val)}</div>
+            </div>
+          `).join('')}
+          <div style="margin-top:4px;">
+            <label style="display:block;font-size:11px;font-weight:700;color:var(--text-dim);margin-bottom:5px;">Check / Compare Hash</label>
+            <input id="dufsHashVerifyInput" class="dufs-input" placeholder="Paste SHA-256, MD5, or SHA-1 to verify..." style="font-family:var(--font-mono);font-size:12px;">
+            <div id="dufsHashVerifyResult" style="font-size:11.5px;font-weight:700;margin-top:5px;"></div>
+          </div>
+        </div>
+      `
+    });
+    const box = document.getElementById('dufsHashModalBody');
+    box?.querySelectorAll('[data-copy-hash]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        copyTextSafe(btn.getAttribute('data-copy-hash'), btn.getAttribute('data-alg') + ' copied');
+      });
+    });
+    const verifyInp = document.getElementById('dufsHashVerifyInput');
+    const verifyRes = document.getElementById('dufsHashVerifyResult');
+    verifyInp?.addEventListener('input', () => {
+      const target = verifyInp.value.trim().toLowerCase();
+      if (!verifyRes) return;
+      if (!target) { verifyRes.textContent = ''; return; }
+      const hit = algs.find(a => a.val.toLowerCase() === target);
+      if (hit) {
+        verifyRes.style.color = '#10b981';
+        verifyRes.textContent = 'Matches ' + hit.key;
+      } else {
+        verifyRes.style.color = '#ef4444';
+        verifyRes.textContent = 'Does not match any hash above';
+      }
+    });
+  } catch (e) {
+    openModal({
+      title: 'File Hash',
+      desc: fname,
+      hideCancel: true,
+      saveLabel: 'Close',
+      html: '<div style="color:#ef4444;font-size:12px;padding:8px 0;">Error reading hash: ' + escapeHtml(e.message) + '</div>'
+    });
+  }
 }
 
 function promptNewFolder() {
@@ -1275,22 +1541,44 @@ function readDroppedEntries(dataTransferItems) {
 
 function bindDropZone() {
   const dz = document.getElementById('dufsDropZone');
-  if (!dz) return;
-  ['dragover', 'dragenter'].forEach(ev => {
-    dz.addEventListener(ev, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dz.classList.add('dufs-fm-drop-active');
-    });
+  const overlay = document.getElementById('dufsDropOverlay');
+  const hint = document.getElementById('dufsDropTargetHint');
+  let dragDepth = 0;
+
+  const updateDropHint = () => {
+    const rel = getRelDir();
+    if (hint) hint.textContent = 'Saving into: /' + (rel || ' (Root Folder)');
+  };
+
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    updateDropHint();
+    dz?.classList.add('dufs-fm-drop-active');
+    overlay?.classList.remove('hidden');
   });
-  ['dragleave', 'drop'].forEach(ev => {
-    dz.addEventListener(ev, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dz.classList.remove('dufs-fm-drop-active');
-    });
+
+  window.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
   });
-  dz.addEventListener('drop', async (e) => {
+
+  window.addEventListener('dragleave', (e) => {
+    if (dragDepth <= 0) return;
+    dragDepth--;
+    if (dragDepth <= 0) {
+      dragDepth = 0;
+      dz?.classList.remove('dufs-fm-drop-active');
+      overlay?.classList.add('hidden');
+    }
+  });
+
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dz?.classList.remove('dufs-fm-drop-active');
+    overlay?.classList.add('hidden');
     if (e.dataTransfer && e.dataTransfer.items && e.dataTransfer.items.length > 0) {
       const nested = await readDroppedEntries(e.dataTransfer.items);
       if (nested && nested.length > 0) {

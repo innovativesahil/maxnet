@@ -147,6 +147,11 @@ if [ -n "$TARGET_TOKEN" ] && ! is_valid_token "$TARGET_TOKEN"; then
 fi
 
 CLIENT_IP="${REMOTE_ADDR:-127.0.0.1}"
+if [ "$CLIENT_IP" = "127.0.0.1" ] || [ "$CLIENT_IP" = "::1" ] || [ "$CLIENT_IP" = "::ffff:127.0.0.1" ]; then
+    if [ -n "${HTTP_X_REAL_IP:-}" ] && printf '%s' "$HTTP_X_REAL_IP" | grep -Eq '^[0-9a-fA-F.:]+$'; then
+        CLIENT_IP="$HTTP_X_REAL_IP"
+    fi
+fi
 UA="${HTTP_USER_AGENT:-Web Browser}"
 NOW=$(date +%s)
 

@@ -7140,12 +7140,16 @@ body[data-theme="dark"] {
         font-size: 9.5px;
       }
       .topo-toolbar {
-        padding: 4px;
-        gap: 4px;
+        padding: 3px 5px !important;
+        gap: 2px !important;
       }
       .topo-tool-btn {
-        width: 30px;
-        height: 30px;
+        width: 28px !important;
+        height: 28px !important;
+      }
+      .topo-tool-icon {
+        width: 14px;
+        height: 14px;
       }
     }
 
@@ -12905,6 +12909,110 @@ input[type="time"].mh-input {
   height: 36px !important;
   padding: 0 10px !important;
   border-radius: 10px !important;
+}
+
+/* Tailscale Shared Routes Table & Folded Sections */
+.ts-routes-card {
+  margin-top: 8px;
+  border: 1px solid var(--border-main);
+  border-radius: 14px;
+  background: var(--card-inner);
+  overflow: hidden;
+}
+
+.ts-routes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-sub);
+  flex-wrap: wrap;
+}
+
+.ts-routes-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ts-routes-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ts-routes-table th {
+  text-align: left;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-sub);
+  font-family: var(--font-mono);
+}
+
+.ts-routes-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-sub);
+  color: var(--text-main);
+  vertical-align: middle;
+}
+
+.ts-routes-table tr:last-child td {
+  border-bottom: none;
+}
+
+.ts-fold-box {
+  margin-top: 10px;
+  border: 1px solid var(--border-main);
+  border-radius: 14px;
+  background: var(--card-inner);
+  overflow: hidden;
+}
+
+.ts-fold-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  user-select: none;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.ts-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ts-fold-summary:hover {
+  background: var(--card-hover);
+}
+
+.ts-fold-chevron {
+  width: 16px;
+  height: 16px;
+  stroke: var(--text-dim);
+  fill: none;
+  stroke-width: 2;
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+
+.ts-fold-box[open] .ts-fold-chevron {
+  transform: rotate(180deg);
+}
+
+.ts-fold-body {
+  padding: 4px 10px 12px;
+  border-top: 1px solid var(--border-sub);
+  display: flex;
+  flex-direction: column;
 }
 
 /* Compact Dense Mode Support (Web UI Toggle) */

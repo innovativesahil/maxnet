@@ -325,4 +325,31 @@ func TestHandleFileZipSelectionAndSafety(t *testing.T) {
 	if rrLocked.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 rate limit lockout, got %d", rrLocked.Code)
 	}
+
+	// 8. /files/hash requires auth and returns MD5/SHA1/SHA256 digests cleanly
+	reqHashUnauth := httptest.NewRequest(http.MethodGet, "/files/hash?path=clip.mp4", nil)
+	reqHashUnauth.RemoteAddr = "10.0.0.105:1234"
+	rrHashUnauth := httptest.NewRecorder()
+	handleFileHash(rrHashUnauth, reqHashUnauth)
+	if rrHashUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /files/hash, got %d", rrHashUnauth.Code)
+	}
+
+	reqHashAuth := httptest.NewRequest(http.MethodGet, "/files/hash?path=clip.mp4", nil)
+	reqHashAuth.RemoteAddr = "10.0.0.105:1234"
+	reqHashAuth.SetBasicAuth("maxnet", "SuperSecret12")
+	rrHashAuth := httptest.NewRecorder()
+	handleFileHash(rrHashAuth, reqHashAuth)
+	if rrHashAuth.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated /files/hash, got %d (%s)", rrHashAuth.Code, rrHashAuth.Body.String())
+	}
+	var hashResp struct {
+		Status string `json:"status"`
+		MD5    string `json:"md5"`
+		SHA1   string `json:"sha1"`
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.Unmarshal(rrHashAuth.Body.Bytes(), &hashResp); err != nil || len(hashResp.SHA256) != 64 || len(hashResp.MD5) != 32 || len(hashResp.SHA1) != 40 {
+		t.Fatalf("unexpected hash response: %v %+v", err, hashResp)
+	}
 }

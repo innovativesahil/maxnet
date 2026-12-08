@@ -67,8 +67,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             # Save configuration record
             echo "{\"provider\":\"duckdns\",\"domain\":\"${FULL_DOMAIN}\",\"subdomain\":\"${SUBDOMAIN}\",\"active\":true,\"updated\":$(date +%s)}" > /etc/ssl_custom_config.json
 
+            chmod 600 /etc/uhttpd.key 2>/dev/null || true
+            chmod 644 /etc/uhttpd.crt 2>/dev/null || true
+            ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
             /etc/init.d/dnsmasq restart >/dev/null 2>&1
-            /etc/init.d/uhttpd restart >/dev/null 2>&1
+            /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 
             echo "{\"status\":\"ok\",\"domain\":\"${FULL_DOMAIN}\",\"message\":\"Public Let's Encrypt certificate successfully issued and active!\"}"
         else

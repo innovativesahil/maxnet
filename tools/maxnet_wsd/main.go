@@ -637,6 +637,7 @@ func main() {
 	http.HandleFunc("/files/info", handleFileInfo)
 	http.HandleFunc("/files/transfer", handleFileTransfer)
 	http.HandleFunc("/files/session", handleFileSession)
+	http.HandleFunc("/files/hash", handleFileHash)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()
@@ -697,6 +698,7 @@ func main() {
 
 	tlsCfg := newDynamicTLSConfig()
 	go startTerminalServer(tlsCfg)
+	go startUnifiedWebFrontends(tlsCfg)
 	if _, certErr := getDynamicCertificate(nil); certErr == nil {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
 	} else {

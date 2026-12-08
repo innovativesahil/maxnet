@@ -24,6 +24,30 @@
   --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.45);
   --font-sans: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, monospace;
+  --cat-dir: #f59e0b;
+  --cat-dir-bg: rgba(245, 158, 11, 0.14);
+  --cat-video: #818cf8;
+  --cat-video-bg: rgba(129, 140, 248, 0.14);
+  --cat-image: #f472b6;
+  --cat-image-bg: rgba(244, 114, 182, 0.14);
+  --cat-audio: #fbbf24;
+  --cat-audio-bg: rgba(251, 191, 36, 0.13);
+  --cat-apk: #34d399;
+  --cat-apk-bg: rgba(52, 211, 153, 0.13);
+  --cat-arc: #2dd4bf;
+  --cat-arc-bg: rgba(45, 212, 191, 0.13);
+  --cat-disk: #a78bfa;
+  --cat-disk-bg: rgba(167, 139, 250, 0.14);
+  --cat-pdf: #f87171;
+  --cat-pdf-bg: rgba(248, 113, 113, 0.14);
+  --cat-sheet: #4ade80;
+  --cat-sheet-bg: rgba(74, 222, 128, 0.13);
+  --cat-doc: #60a5fa;
+  --cat-doc-bg: rgba(96, 165, 250, 0.14);
+  --cat-code: #38bdf8;
+  --cat-code-bg: rgba(56, 189, 248, 0.14);
+  --cat-file: #a1a1aa;
+  --cat-file-bg: rgba(161, 161, 170, 0.12);
 }
 
 [data-theme="light"],
@@ -44,6 +68,30 @@ html[data-theme="light"] {
   --accent-dim: rgba(5, 150, 105, 0.09);
   --accent-glow: rgba(5, 150, 105, 0.25);
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.06);
+  --cat-dir: #c27803;
+  --cat-dir-bg: #fef7e6;
+  --cat-video: #4f46e5;
+  --cat-video-bg: #eef2ff;
+  --cat-image: #be185d;
+  --cat-image-bg: #fdf2f8;
+  --cat-audio: #b45309;
+  --cat-audio-bg: #fffbeb;
+  --cat-apk: #047857;
+  --cat-apk-bg: #ecfdf5;
+  --cat-arc: #0f766e;
+  --cat-arc-bg: #f0fdfa;
+  --cat-disk: #6d28d9;
+  --cat-disk-bg: #f5f3ff;
+  --cat-pdf: #b91c1c;
+  --cat-pdf-bg: #fef2f2;
+  --cat-sheet: #15803d;
+  --cat-sheet-bg: #f0fdf4;
+  --cat-doc: #1d4ed8;
+  --cat-doc-bg: #eff6ff;
+  --cat-code: #0284c7;
+  --cat-code-bg: #f0f9ff;
+  --cat-file: #52525b;
+  --cat-file-bg: #f4f4f5;
 }
 
 *, *::before, *::after {
@@ -620,31 +668,64 @@ html, body {
 }
 
 .dufs-fm-row-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--card-inner);
-  border: 1px solid var(--border-sub);
-  color: var(--text-muted);
+  background: var(--cat-file-bg);
+  border: 1px solid rgba(128, 128, 128, 0.18);
+  color: var(--cat-file);
 }
 
-.dufs-fm-row-icon.is-dir {
-  color: #f59e0b;
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.25);
-}
+.dufs-fm-row-icon.cat-dir,
+.dufs-fm-row-icon.is-dir { color: var(--cat-dir); background: var(--cat-dir-bg); border-color: rgba(245, 158, 11, 0.28); }
+.dufs-fm-row-icon.cat-video { color: var(--cat-video); background: var(--cat-video-bg); border-color: rgba(129, 140, 248, 0.28); }
+.dufs-fm-row-icon.cat-audio { color: var(--cat-audio); background: var(--cat-audio-bg); border-color: rgba(251, 191, 36, 0.28); }
+.dufs-fm-row-icon.cat-image { color: var(--cat-image); background: var(--cat-image-bg); border-color: rgba(244, 114, 182, 0.28); }
+.dufs-fm-row-icon.cat-apk { color: var(--cat-apk); background: var(--cat-apk-bg); border-color: rgba(52, 211, 153, 0.28); }
+.dufs-fm-row-icon.cat-arc { color: var(--cat-arc); background: var(--cat-arc-bg); border-color: rgba(45, 212, 191, 0.28); }
+.dufs-fm-row-icon.cat-disk { color: var(--cat-disk); background: var(--cat-disk-bg); border-color: rgba(167, 139, 250, 0.28); }
+.dufs-fm-row-icon.cat-pdf { color: var(--cat-pdf); background: var(--cat-pdf-bg); border-color: rgba(248, 113, 113, 0.28); }
+.dufs-fm-row-icon.cat-sheet { color: var(--cat-sheet); background: var(--cat-sheet-bg); border-color: rgba(74, 222, 128, 0.28); }
+.dufs-fm-row-icon.cat-doc { color: var(--cat-doc); background: var(--cat-doc-bg); border-color: rgba(96, 165, 250, 0.28); }
+.dufs-fm-row-icon.cat-code { color: var(--cat-code); background: var(--cat-code-bg); border-color: rgba(56, 189, 248, 0.28); }
 
 .dufs-fm-row-icon svg {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.9;
 }
+
+.dufs-ext-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  background: var(--cat-file-bg);
+  color: var(--cat-file);
+  margin-right: 5px;
+}
+
+.dufs-ext-badge.cat-video { background: var(--cat-video-bg); color: var(--cat-video); }
+.dufs-ext-badge.cat-audio { background: var(--cat-audio-bg); color: var(--cat-audio); }
+.dufs-ext-badge.cat-image { background: var(--cat-image-bg); color: var(--cat-image); }
+.dufs-ext-badge.cat-apk { background: var(--cat-apk-bg); color: var(--cat-apk); }
+.dufs-ext-badge.cat-arc { background: var(--cat-arc-bg); color: var(--cat-arc); }
+.dufs-ext-badge.cat-disk { background: var(--cat-disk-bg); color: var(--cat-disk); }
+.dufs-ext-badge.cat-pdf { background: var(--cat-pdf-bg); color: var(--cat-pdf); }
+.dufs-ext-badge.cat-sheet { background: var(--cat-sheet-bg); color: var(--cat-sheet); }
+.dufs-ext-badge.cat-doc { background: var(--cat-doc-bg); color: var(--cat-doc); }
+.dufs-ext-badge.cat-code { background: var(--cat-code-bg); color: var(--cat-code); }
 
 .setting-label-col {
   display: flex;
@@ -1033,4 +1114,222 @@ html, body {
     width: 30px;
     height: 30px;
   }
+}
+
+/* ==================== CATEGORY FILTER BAR & GRID VIEW ==================== */
+.dufs-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  margin-bottom: 8px;
+  scrollbar-width: none;
+}
+
+.dufs-cat-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.dufs-cat-chip {
+  border: 1px solid var(--border-main);
+  background: var(--card-inner);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.dufs-cat-chip:hover {
+  border-color: var(--border-glow);
+  color: var(--text-main);
+}
+
+.dufs-cat-chip.is-active {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  color: #ffffff;
+}
+
+.dufs-grid-mode {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+
+.dufs-grid-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-main);
+  background: var(--card-inner);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.dufs-grid-card:hover {
+  border-color: var(--border-glow);
+  background: var(--card-hover);
+  transform: translateY(-1px);
+}
+
+.dufs-grid-card.is-fm-selected {
+  border-color: var(--mn-accent);
+  background: rgba(16, 185, 129, 0.10);
+}
+
+.dufs-grid-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dufs-grid-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.dufs-grid-meta {
+  font-size: 11px;
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dufs-grid-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-sub);
+}
+
+/* ==================== FULLSCREEN DRAG & DROP OVERLAY ==================== */
+.dufs-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(8, 8, 12, 0.72);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.dufs-drop-box {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 18px;
+  border: 2px dashed var(--mn-accent);
+  background: var(--panel);
+  padding: 30px 24px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.dufs-drop-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-dim);
+  color: var(--mn-accent);
+}
+
+.dufs-drop-icon svg {
+  width: 26px;
+  height: 26px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+}
+
+.dufs-drop-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.dufs-drop-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  margin-top: 6px;
+  word-break: break-all;
+}
+
+/* ==================== HASH CHECKSUM & SPEED PILLS ==================== */
+.dufs-hash-row {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--card-inner);
+  border: 1px solid var(--border-main);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dufs-hash-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.dufs-hash-alg {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--text-dim);
+  letter-spacing: 0.5px;
+  font-family: var(--font-mono);
+}
+
+.dufs-hash-val {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+  word-break: break-all;
+  user-select: all;
+}
+
+.dufs-speed-pill {
+  border: 1px solid var(--border-main);
+  background: var(--panel);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.dufs-speed-pill.is-active {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  color: #ffffff;
 }

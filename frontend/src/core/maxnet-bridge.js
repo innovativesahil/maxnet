@@ -87,6 +87,15 @@ import {
   logoutTailscale,
   restartTailscale,
   applyTailscalePrefs,
+  selectTsSubnetPrefixPreset,
+  onTsCustomRoutesInput,
+  selectTsExitNodeChoice,
+  selectTsNetfilterChoice,
+  selectTsAddRoutePrefix,
+  onTsAddRouteInput,
+  quickSwitchTsPrefix,
+  removeTsCustomRoute,
+  runTailscaleNetcheck,
   copyTsAuthUrl,
   switchDiagTool,
   toggleDiagExecution,
@@ -364,6 +373,15 @@ if (typeof window !== 'undefined') {
   window.logoutTailscale = logoutTailscale;
   window.restartTailscale = restartTailscale;
   window.applyTailscalePrefs = applyTailscalePrefs;
+  window.selectTsSubnetPrefixPreset = selectTsSubnetPrefixPreset;
+  window.onTsCustomRoutesInput = onTsCustomRoutesInput;
+  window.selectTsExitNodeChoice = selectTsExitNodeChoice;
+  window.selectTsNetfilterChoice = selectTsNetfilterChoice;
+  window.selectTsAddRoutePrefix = selectTsAddRoutePrefix;
+  window.onTsAddRouteInput = onTsAddRouteInput;
+  window.quickSwitchTsPrefix = quickSwitchTsPrefix;
+  window.removeTsCustomRoute = removeTsCustomRoute;
+  window.runTailscaleNetcheck = runTailscaleNetcheck;
   window.copyTsAuthUrl = copyTsAuthUrl;
   window.switchDiagTool = switchDiagTool;
   window.toggleDiagExecution = toggleDiagExecution;
@@ -690,6 +708,15 @@ if (typeof window !== 'undefined') {
     logoutTailscale,
     restartTailscale,
     applyTailscalePrefs,
+    selectTsSubnetPrefixPreset,
+    onTsCustomRoutesInput,
+    selectTsExitNodeChoice,
+    selectTsNetfilterChoice,
+    selectTsAddRoutePrefix,
+    onTsAddRouteInput,
+    quickSwitchTsPrefix,
+    removeTsCustomRoute,
+    runTailscaleNetcheck,
     copyTsAuthUrl,
     switchDiagTool,
     toggleDiagExecution,
@@ -819,6 +846,15 @@ export {
   logoutTailscale,
   restartTailscale,
   applyTailscalePrefs,
+  selectTsSubnetPrefixPreset,
+  onTsCustomRoutesInput,
+  selectTsExitNodeChoice,
+  selectTsNetfilterChoice,
+  selectTsAddRoutePrefix,
+  onTsAddRouteInput,
+  quickSwitchTsPrefix,
+  removeTsCustomRoute,
+  runTailscaleNetcheck,
   copyTsAuthUrl,
   switchDiagTool,
   toggleDiagExecution,

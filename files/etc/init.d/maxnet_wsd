@@ -1,12 +1,22 @@
 #!/bin/sh /etc/rc.common
-# MAXNET Real-Time WebSocket Telemetry Daemon
+# MAXNET Real-Time WebSocket & Unified HTTPS Entrypoint Daemon
 USE_PROCD=1
-START=96
+START=55
 STOP=10
 
 PROG=/usr/bin/maxnet_wsd
 
 start_service() {
+    # Ensure uhttpd serves local CGI/static backend on localhost:8080 without conflicting with :80/:443
+    if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -qE '0\.0\.0\.0:80|\[::\]:80' || [ -n "$(uci -q get uhttpd.main.listen_https 2>/dev/null)" ]; then
+        uci -q delete uhttpd.main.listen_http
+        uci add_list uhttpd.main.listen_http='127.0.0.1:8080'
+        uci add_list uhttpd.main.listen_http='[::1]:8080'
+        uci -q delete uhttpd.main.listen_https
+        uci -q set uhttpd.main.redirect_https='0'
+        uci commit uhttpd 2>/dev/null || true
+        [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+    fi
     procd_open_instance
     procd_set_param command "$PROG"
     procd_set_param respawn 3600 5 0

@@ -248,17 +248,29 @@ rm -f /usr/bin/adb-wrapper
 # Enable LED Internet Lifecycle Monitor Service if present
 [ -x /etc/init.d/led_internet_monitor ] && /etc/init.d/led_internet_monitor enable && /etc/init.d/led_internet_monitor start
 
-# Generate per-device TLS certificate and key if absent
+# Generate per-device TLS certificate and key with SAN if absent
 if [ ! -s /etc/uhttpd.key ] || [ ! -s /etc/uhttpd.crt ]; then
-	if command -v uhttpd-gencert >/dev/null 2>&1; then
-		uhttpd-gencert -d 3650 -D MAXNET -L "MAXNET Router"
-	elif command -v openssl >/dev/null 2>&1; then
+	if command -v openssl >/dev/null 2>&1; then
+		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
+			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=maxnet.lan" \
+			-addext "subjectAltName=DNS:maxnet.lan,DNS:maxnet.local,IP:10.0.0.1" 2>/dev/null || \
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
 			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=10.0.0.1" 2>/dev/null || true
+	elif command -v uhttpd-gencert >/dev/null 2>&1; then
+		uhttpd-gencert -d 3650 -D MAXNET -L "MAXNET Router"
 	fi
 	chmod 600 /etc/uhttpd.key 2>/dev/null || true
 	chmod 644 /etc/uhttpd.crt 2>/dev/null || true
+fi
+[ -s /etc/uhttpd.crt ] && ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
+
+# Enable HTTPS + safe HTTP->HTTPS redirect by default
+if [ ! -f /etc/maxnet_security.json ]; then
+	cat <<'SEC' > /etc/maxnet_security.json
+{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}
+SEC
 fi
 
 # Generate per-device Android ADB key if absent or invalid
