@@ -451,17 +451,27 @@ sync_flow_offload_for_mode() {
 
 # Place wwan/wwan6 cleanly into either lan (relayd L2 repeater) or wan (WISP/Router) zone.
 set_wwan_firewall_zone() {
-    local target_zone="${1:-wan}" wan_masq="${2:-1}" i=0 zname lan_z="" wan_z=""
+    local target_zone="${1:-wan}" wan_masq="${2:-1}" i=0 zname lan_z="" wan_z="" cur tok z
     while uci -q get "firewall.@zone[$i]" >/dev/null 2>&1; do
         zname=$(uci -q get "firewall.@zone[$i].name")
         [ "$zname" = "lan" ] && lan_z="@zone[$i]"
         [ "$zname" = "wan" ] && wan_z="@zone[$i]"
         i=$((i + 1))
     done
+    # Normalize both UCI lists and space-separated string options so wwan/wwan6 never stay stale in wan
     for z in "$lan_z" "$wan_z"; do
         [ -n "$z" ] || continue
-        uci -q del_list "firewall.${z}.network=wwan" 2>/dev/null || true
-        uci -q del_list "firewall.${z}.network=wwan6" 2>/dev/null || true
+        cur=$(uci -q get "firewall.${z}.network" 2>/dev/null || true)
+        uci -q delete "firewall.${z}.network" 2>/dev/null || true
+        for tok in $cur; do
+            tok="${tok#\'}"; tok="${tok%\'}"
+            tok="${tok#\"}"; tok="${tok%\"}"
+            [ -n "$tok" ] || continue
+            case "$tok" in
+                wwan|wwan6) continue ;;
+                *) uci -q add_list "firewall.${z}.network=${tok}" ;;
+            esac
+        done
     done
     if [ "$target_zone" = "lan" ] && [ -n "$lan_z" ]; then
         uci -q add_list "firewall.${lan_z}.network=wwan"
@@ -672,6 +682,13 @@ apply_repeater_bridge_live() {
     flush_relayd_routing_tables
     if command -v relayd >/dev/null 2>&1 && [ -x /etc/init.d/relayd ]; then
         /etc/init.d/relayd start >/dev/null 2>&1 || true
+        pgrep -x relayd >/dev/null 2>&1 || /etc/init.d/relayd restart >/dev/null 2>&1 || true
+        (
+            sleep 4
+            [ "$(uci -q get maxnet_mesh.local.mode 2>/dev/null)" = "repeater" ] || exit 0
+            [ -s /tmp/maxnet_repeater_active_ip ] || exit 0
+            pgrep -x relayd >/dev/null 2>&1 || /etc/init.d/relayd restart >/dev/null 2>&1 || true
+        ) </dev/null >/dev/null 2>&1 &
     fi
     sync_router_identity_hosts "$w_ip" >/dev/null 2>&1 || true
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true

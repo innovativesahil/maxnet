@@ -632,6 +632,7 @@ func main() {
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
 	http.HandleFunc("/ws/terminal", handleTerminalWebSocket)
+	http.HandleFunc("/files/stream", handleFileStream)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()

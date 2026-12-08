@@ -20,10 +20,23 @@ KVER=$(uname -r 2>/dev/null)
 lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
 update_samba_shares() {
-    local nb_host
+    local nb_host guest_raw guest_ok smb_users valid_line
     nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
     nb_host=$(printf '%s' "$nb_host" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9-' | cut -c1-15)
     [ -n "$nb_host" ] || nb_host="MAXNET"
+
+    guest_raw=$(uci -q get samba4.pendrive.guest_ok 2>/dev/null || echo "no")
+    case "$guest_raw" in
+        1|yes|true) guest_ok="yes" ;;
+        *) guest_ok="no" ;;
+    esac
+    smb_users=$(uci -q get samba4.pendrive.users 2>/dev/null || echo "root")
+    [ -n "$smb_users" ] || smb_users="root"
+    if [ "$guest_ok" = "yes" ]; then
+        valid_line="	force user = root"
+    else
+        valid_line="	valid users = $smb_users"
+    fi
 
     # Generate base smb.conf
     cat << EOF > "$SMB_CONF.tmp"
@@ -32,6 +45,7 @@ update_samba_shares() {
 	server string = MAXNET High-Speed Multi-Drive Storage
 	workgroup = WORKGROUP
 	security = user
+	map to guest = Bad User
 	passdb backend = smbpasswd
 	smb encrypt = auto
 	max connections = 0
@@ -59,8 +73,8 @@ EOF
 	path = $m
 	browseable = yes
 	read only = no
-	guest ok = no
-	valid users = root
+	guest ok = $guest_ok
+$valid_line
 	create mask = 0664
 	directory mask = 0775
 EOF
@@ -169,8 +183,10 @@ while true; do
         mount_target="$STORAGE_BASE/$label"
         mkdir -p "$mount_target"
 
-        # Check if already mounted
-        if ! grep -qs "$mount_target" /proc/mounts; then
+        AUTO_MOUNT="1"
+        [ -f /etc/maxnet_automount ] && AUTO_MOUNT=$(cat /etc/maxnet_automount 2>/dev/null | tr -d '[:space:]')
+        # Check if already mounted (only mount automatically if auto-mount is enabled)
+        if ! grep -qs "$mount_target" /proc/mounts && [ "$AUTO_MOUNT" != "0" ]; then
             mount -t ext4 -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
             ntfs-3g -o rw,big_writes,noatime,async "$part" "$mount_target" 2>/dev/null || \
             mount -t vfat -o rw,noatime,utf8=1 "$part" "$mount_target" 2>/dev/null || \
@@ -187,7 +203,9 @@ while true; do
             primary_mounted=1
         fi
 
-        # Drive statistics
+        # Drive statistics & live filesystem type
+        fstype=$(awk -v mp="$mount_target" '$2==mp{print $3; exit}' /proc/mounts 2>/dev/null)
+        [ -z "$fstype" ] && fstype="unknown"
         df_out=$(df -h "$mount_target" 2>/dev/null | tail -n 1)
         tot_sp=$(echo "$df_out" | awk '{print $2}')
         used_sp=$(echo "$df_out" | awk '{print $3}')

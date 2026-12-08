@@ -110,7 +110,7 @@ if [ "$ACTION" = "upload" ]; then
     exit 0
 fi
 
-# Raw download or inline preview (or ?zip=1 archive)
+# Raw download, inline preview, or HTTP 206 byte-range media stream (or ?zip=1 archive)
 if [ "$ACTION" = "download" ] || [ "$ACTION" = "preview" ]; then
     RAW_PATH=$(qs_param "path")
     REL_PATH=$(sanitize_rel_path "$RAW_PATH") || json_err "Invalid path"
@@ -144,8 +144,15 @@ if [ "$ACTION" = "download" ] || [ "$ACTION" = "preview" ]; then
             gif|GIF) CTYPE="image/gif" ;;
             webp|WEBP) CTYPE="image/webp" ;;
             svg|SVG) CTYPE="image/svg+xml" ;;
-            mp4|MP4) CTYPE="video/mp4" ;;
+            bmp|BMP) CTYPE="image/bmp" ;;
+            mp4|MP4|m4v|M4V) CTYPE="video/mp4" ;;
             webm|WEBM) CTYPE="video/webm" ;;
+            mkv|MKV) CTYPE="video/x-matroska" ;;
+            mov|MOV) CTYPE="video/quicktime" ;;
+            3gp|3GP) CTYPE="video/3gpp" ;;
+            m4a|M4A) CTYPE="audio/mp4" ;;
+            aac|AAC) CTYPE="audio/aac" ;;
+            flac|FLAC) CTYPE="audio/flac" ;;
             mp3|MP3) CTYPE="audio/mpeg" ;;
             wav|WAV) CTYPE="audio/wav" ;;
             ogg|OGG) CTYPE="audio/ogg" ;;
@@ -158,8 +165,87 @@ if [ "$ACTION" = "download" ] || [ "$ACTION" = "preview" ]; then
     DISP="attachment"
     [ "$INLINE" = "1" ] && [ "$IS_ZIP" != "1" ] && DISP="inline"
 
+    TOTAL_LEN=""
+    if [ "$IS_ZIP" != "1" ]; then
+        HDR_FILE="/tmp/dufs_head_$$"
+        if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+            curl -sI --anyauth -u "${DUFS_USER}:${DUFS_PASS}" "$TARGET_URL" > "$HDR_FILE" 2>/dev/null
+        else
+            curl -sI "$TARGET_URL" > "$HDR_FILE" 2>/dev/null
+        fi
+        TOTAL_LEN=$(awk '{ low=tolower($0); if (low ~ /^content-length:/) { v=$2; gsub(/[^0-9]/,"",v); cl=v } } END { print cl }' "$HDR_FILE" 2>/dev/null)
+        rm -f "$HDR_FILE" 2>/dev/null || true
+    fi
+
+    if [ "${REQUEST_METHOD:-GET}" = "HEAD" ]; then
+        printf "Status: 200 OK\r\n"
+        printf "Content-Type: %s\r\n" "$CTYPE"
+        printf "Content-Disposition: %s; filename=\"%s\"\r\n" "$DISP" "$SAFE_NAME"
+        if [ -n "$TOTAL_LEN" ] && [ "$IS_ZIP" != "1" ]; then
+            printf "Accept-Ranges: bytes\r\n"
+            printf "Content-Length: %s\r\n" "$TOTAL_LEN"
+        fi
+        printf "Cache-Control: no-store\r\n\r\n"
+        exit 0
+    fi
+
+    # Support HTTP 206 Partial Content streaming & seeking for media and resumable downloads
+    if [ "$IS_ZIP" != "1" ] && [ -n "${HTTP_RANGE:-}" ] && [ -n "$TOTAL_LEN" ] && [ "$TOTAL_LEN" -gt 0 ] 2>/dev/null; then
+        RANGE_SPEC=$(printf '%s' "$HTTP_RANGE" | tr -d '[:space:]' | sed -n 's/^[Bb][Yy][Tt][Ee][Ss]=\([0-9]*-[0-9]*\).*/\1/p')
+        if [ -n "$RANGE_SPEC" ]; then
+            R_START="${RANGE_SPEC%%-*}"
+            R_END="${RANGE_SPEC#*-}"
+            MAX_IDX=$((TOTAL_LEN - 1))
+            if [ -z "$R_START" ] && [ -n "$R_END" ]; then
+                # Suffix byte range: bytes=-N
+                R_START=$((TOTAL_LEN - R_END))
+                [ "$R_START" -lt 0 ] && R_START=0
+                R_END="$MAX_IDX"
+            else
+                [ -z "$R_START" ] && R_START=0
+                if [ -z "$R_END" ]; then
+                    if [ "$INLINE" = "1" ]; then
+                        # Cap open-ended streaming chunks to 2 MB so video starts & seeks immediately without full buffering
+                        R_END=$((R_START + 2097151))
+                        [ "$R_END" -gt "$MAX_IDX" ] && R_END="$MAX_IDX"
+                    else
+                        R_END="$MAX_IDX"
+                    fi
+                fi
+            fi
+            [ "$R_END" -gt "$MAX_IDX" ] 2>/dev/null && R_END="$MAX_IDX"
+
+            if [ "$R_START" -gt "$MAX_IDX" ] 2>/dev/null || [ "$R_START" -gt "$R_END" ] 2>/dev/null; then
+                printf "Status: 416 Range Not Satisfiable\r\n"
+                printf "Content-Range: bytes */%s\r\n" "$TOTAL_LEN"
+                printf "Accept-Ranges: bytes\r\n\r\n"
+                exit 0
+            fi
+
+            CHUNK_LEN=$((R_END - R_START + 1))
+            printf "Status: 206 Partial Content\r\n"
+            printf "Content-Type: %s\r\n" "$CTYPE"
+            printf "Content-Disposition: %s; filename=\"%s\"\r\n" "$DISP" "$SAFE_NAME"
+            printf "Accept-Ranges: bytes\r\n"
+            printf "Content-Range: bytes %s-%s/%s\r\n" "$R_START" "$R_END" "$TOTAL_LEN"
+            printf "Content-Length: %s\r\n" "$CHUNK_LEN"
+            printf "Cache-Control: no-store\r\n\r\n"
+
+            if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then
+                exec curl -sS --anyauth -u "${DUFS_USER}:${DUFS_PASS}" -r "${R_START}-${R_END}" "$TARGET_URL"
+            else
+                exec curl -sS -r "${R_START}-${R_END}" "$TARGET_URL"
+            fi
+        fi
+    fi
+
+    printf "Status: 200 OK\r\n"
     printf "Content-Type: %s\r\n" "$CTYPE"
     printf "Content-Disposition: %s; filename=\"%s\"\r\n" "$DISP" "$SAFE_NAME"
+    if [ -n "$TOTAL_LEN" ] && [ "$IS_ZIP" != "1" ]; then
+        printf "Accept-Ranges: bytes\r\n"
+        printf "Content-Length: %s\r\n" "$TOTAL_LEN"
+    fi
     printf "Cache-Control: no-store\r\n\r\n"
 
     if [ -n "$DUFS_USER" ] && [ -n "$DUFS_PASS" ]; then

@@ -46,6 +46,9 @@ case "$ACTION" in
             (
                 apply_repeater_bridge_live "$DELAY_SEC" >/dev/null 2>&1
                 type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
+                if command -v relayd >/dev/null 2>&1 && [ -x /etc/init.d/relayd ] && ! pgrep -x relayd >/dev/null 2>&1; then
+                    /etc/init.d/relayd restart >/dev/null 2>&1 || true
+                fi
                 release_lock
             ) >/dev/null 2>&1 </dev/null &
             exit 0

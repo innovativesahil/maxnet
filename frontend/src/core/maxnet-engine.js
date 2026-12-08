@@ -783,6 +783,9 @@ let timer = null;
         if (typeof loadDufsConfig === 'function') loadDufsConfig();
       } else if (id === 'acc-file-manager') {
         document.body.classList.remove('terminal-active');
+        if (!pushHistory && window._dufsFmState) {
+          window._dufsFmState.path = getDufsFmPathFromHash(window.location.hash);
+        }
         if (typeof loadDufsFileManager === 'function') loadDufsFileManager();
       } else if (id === 'acc-interfaces') {
         document.body.classList.remove('terminal-active');
@@ -891,7 +894,11 @@ let timer = null;
 
       if (pushHistory) {
         try {
-          history.pushState({ tab: 'settings', page: 'setting-detail', settingId: id }, '', '#setting=' + encodeURIComponent(id));
+          let targetHash = '#setting=' + encodeURIComponent(id);
+          if (id === 'acc-file-manager' && window._dufsFmState && window._dufsFmState.path) {
+            targetHash += '&path=' + encodeURIComponent(window._dufsFmState.path);
+          }
+          history.pushState({ tab: 'settings', page: 'setting-detail', settingId: id, fmPath: id === 'acc-file-manager' ? (window._dufsFmState?.path || '') : '' }, '', targetHash);
         } catch (e) {}
       }
 
@@ -1714,6 +1721,11 @@ function handleSettingsBack() {
               if (devSer) openAdbDeviceDetail(devSer, false);
             } else {
               closeAdbDeviceDetail(false);
+            }
+          } else if (newId === 'acc-file-manager') {
+            const nextPath = getDufsFmPathFromHash(hash);
+            if (nextPath !== String(window._dufsFmState?.path || '').replace(/^\/+|\/+$/g, '')) {
+              dufsFmGoPath(nextPath, false);
             }
           }
         } else if (hash === '#settings') {
@@ -13715,21 +13727,58 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         bodyEl.innerHTML = `
           <textarea id="modalInput_dufs_fm_edit" class="mh-input" rows="12" ${canSave ? '' : 'readonly'} style="font-size:12px; font-family:var(--font-mono); line-height:1.45;">${escapeHtml(window._dufsFmModalPreviewText || '')}</textarea>
         `;
+      } else if (key === 'dufs_fm_info') {
+        const st = window._dufsFmState || {};
+        const modeTxt = st.allowUpload && st.allowDelete
+          ? 'Read & Write (Upload + Delete)'
+          : (st.allowUpload ? 'Upload Only (No Delete)' : 'Read-Only');
+        const capTxt = st.totalSpace && st.totalSpace !== '--'
+          ? `${st.totalSpace} total • ${st.freeSpace || '--'} free${st.usedPct && st.usedPct !== '--' ? ' (' + st.usedPct + ' used)' : ''}`
+          : 'Mounted';
+        const davUrl = `http://${st.shareIp || window.location.hostname || '10.0.0.1'}:${st.port || 5000}/`;
+        titleEl.textContent = 'Storage Info';
+        descEl.textContent = st.mounted ? 'Connected USB disk details and File Manager quota.' : 'Router local storage details.';
+        if (saveBtn) setModalSaveLabel(saveBtn, 'CLOSE');
+        bodyEl.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div style="padding:12px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <div style="font-size:13px; font-weight:700; color:var(--text-main);">${st.mounted ? 'Connected USB Storage' : 'Router Local Storage'}</div>
+                <div style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono); margin-top:2px;">${escapeHtml(st.mountPath || '/mnt/storage')}</div>
+              </div>
+              <span class="mn-pill ${st.running ? 'mn-pill-good' : 'mn-pill-neutral'}">${st.running ? 'ONLINE' : 'STOPPED'}</span>
+            </div>
+            <div style="padding:10px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); font-size:12px; display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Capacity</span><span style="font-family:var(--font-mono); font-weight:700;">${escapeHtml(capTxt)}</span></div>
+              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Access Mode</span><span style="font-weight:600;">${escapeHtml(modeTxt)}</span></div>
+              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">WebDAV URL</span><span style="font-family:var(--font-mono); font-weight:600; color:var(--mn-accent); word-break:break-all;">${escapeHtml(davUrl)}</span></div>
+            </div>
+          </div>
+        `;
       } else if (key === 'dufs_fm_media') {
         const rel = window._dufsFmModalTargetPath || '';
         const fname = rel.split('/').pop() || 'preview';
         const tok = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
-        const srcUrl = `/cgi-bin/files?action=preview&path=${encodeURIComponent(rel)}${tok ? '&token=' + encodeURIComponent(tok) : ''}`;
+        const tokQ = tok ? `&token=${encodeURIComponent(tok)}` : '';
+        const fallbackUrl = `/cgi-bin/files?action=preview&path=${encodeURIComponent(rel)}${tokQ}`;
+        const streamUrl = `${window.location.protocol}//${window.location.hostname}:7682/files/stream?path=${encodeURIComponent(rel)}${tokQ}`;
+        const dlUrl = `/cgi-bin/files?action=download&path=${encodeURIComponent(rel)}${tokQ}`;
         titleEl.textContent = fname;
-        descEl.textContent = 'USB Storage Media Preview';
+        descEl.textContent = 'USB Storage Media Stream (Instant Seek Enabled)';
         if (saveBtn) setModalSaveLabel(saveBtn, 'CLOSE');
         let mediaHtml = '';
         if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(fname)) {
-          mediaHtml = `<img src="${srcUrl}" alt="${escapeHtml(fname)}" style="max-width:100%; max-height:380px; border-radius:10px; display:block; margin:0 auto; object-fit:contain;">`;
-        } else if (/\.(mp4|webm)$/i.test(fname)) {
-          mediaHtml = `<video src="${srcUrl}" controls style="width:100%; max-height:360px; border-radius:10px; background:#000;"></video>`;
+          mediaHtml = `<img src="${fallbackUrl}" alt="${escapeHtml(fname)}" style="max-width:100%; max-height:380px; border-radius:10px; display:block; margin:0 auto; object-fit:contain;">`;
+        } else if (/\.(mp4|m4v|mkv|webm|mov|3gp)$/i.test(fname)) {
+          mediaHtml = `
+            <video id="dufsFmMediaPlayer" src="${streamUrl}" controls autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${fallbackUrl}';}" style="width:100%; max-height:64vh; border-radius:10px; background:#000; display:block;"></video>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+              <span style="font-size:11px; color:var(--text-dim);">HTTP 206 progressive range streaming</span>
+              <a href="${dlUrl}" download="${escapeHtml(fname)}" class="mn-btn" style="height:28px; padding:0 10px; font-size:11px; text-decoration:none;">Download File</a>
+            </div>
+          `;
         } else {
-          mediaHtml = `<audio src="${srcUrl}" controls style="width:100%;"></audio>`;
+          mediaHtml = `<audio id="dufsFmMediaPlayer" src="${streamUrl}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${fallbackUrl}';}" style="width:100%;"></audio>`;
         }
         bodyEl.innerHTML = `
           <div style="padding:8px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main);">${mediaHtml}</div>
@@ -13808,6 +13857,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function closeSettingModal(triggerHistoryBack = true) {
       const overlay = document.getElementById('settingEditModalOverlay');
       if (overlay) {
+        overlay.querySelectorAll('video, audio').forEach(el => {
+          try {
+            el.pause();
+            el.removeAttribute('src');
+            el.load();
+          } catch (e) {}
+        });
         overlay.classList.remove('active');
         overlay.classList.add('closing');
         clearTimeout(window._settingModalCloseTimer);
@@ -13815,6 +13871,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (!overlay.classList.contains('active')) {
             overlay.style.display = 'none';
             overlay.classList.remove('closing');
+            const bodyEl = document.getElementById('settingModalBody');
+            if (bodyEl && !window._isSettingModalOpen) bodyEl.innerHTML = '';
           }
         }, 260);
       }
@@ -15133,8 +15191,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const content = document.getElementById('modalInput_dufs_fm_edit')?.value ?? '';
           await saveDufsFmEditedFile(targetPath, content);
         }
-      } else if (currentModalKey === 'dufs_fm_media') {
-        // Preview closed cleanly
+      } else if (currentModalKey === 'dufs_fm_media' || currentModalKey === 'dufs_fm_info') {
+        // Closed cleanly
       } else if (currentModalKey.startsWith('rem_node_')) {
         const ok = await saveRemNodeFieldModal(currentModalKey);
         if (!ok) return;
@@ -17476,10 +17534,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       mountPath: '/mnt/storage',
       totalSpace: '--',
       freeSpace: '--',
+      usedPct: '--',
+      shareIp: '',
+      port: 5000,
       allowUpload: true,
       allowDelete: true,
       dropBound: false
     };
+
+    function getDufsFmPathFromHash(hashStr) {
+      const raw = String(hashStr || '');
+      if (!raw.includes('&path=')) return '';
+      try {
+        return decodeURIComponent(raw.split('&path=')[1].split('&')[0]).replace(/^\/+|\/+$/g, '');
+      } catch (e) {
+        return '';
+      }
+    }
 
     function openDufsFileManager(startPath = '') {
       if (typeof startPath === 'string') {
@@ -17520,7 +17591,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function dufsFmIsMediaExt(name) {
-      return /\.(mp4|webm|mp3|wav|ogg|m4a)$/i.test(String(name || ''));
+      return /\.(mp4|m4v|mkv|webm|mov|3gp|mp3|wav|ogg|m4a|aac|flac)$/i.test(String(name || ''));
     }
 
     function bindDufsFmDropZone() {
@@ -17564,13 +17635,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       _dufsFmSearchTimer = setTimeout(() => loadDufsFileManager(), clearNow ? 10 : 250);
     }
 
-    function dufsFmGoPath(relPath) {
-      window._dufsFmState.path = String(relPath || '').replace(/^\/+|\/+$/g, '');
+    function dufsFmGoPath(relPath, pushHistory = true) {
+      const prevPath = String(window._dufsFmState.path || '').replace(/^\/+|\/+$/g, '');
+      const nextPath = String(relPath || '').replace(/^\/+|\/+$/g, '');
+      window._dufsFmState.path = nextPath;
       window._dufsFmState.query = '';
       const inp = document.getElementById('dufsFmSearchInput');
       const clr = document.getElementById('dufsFmClearSearchBtn');
       if (inp) inp.value = '';
       if (clr) clr.style.display = 'none';
+      if (pushHistory && window._currentSettingPage === 'acc-file-manager') {
+        const targetHash = '#setting=acc-file-manager' + (nextPath ? '&path=' + encodeURIComponent(nextPath) : '');
+        try {
+          if (window.location.hash !== targetHash && nextPath !== prevPath) {
+            history.pushState({ tab: 'settings', page: 'setting-detail', settingId: 'acc-file-manager', fmPath: nextPath }, '', targetHash);
+          } else {
+            history.replaceState({ tab: 'settings', page: 'setting-detail', settingId: 'acc-file-manager', fmPath: nextPath }, '', targetHash);
+          }
+        } catch (e) {}
+      }
       loadDufsFileManager();
     }
 
@@ -17618,22 +17701,19 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         st.mountPath = data.mount_path || st.mountPath;
         st.totalSpace = data.total_space || '--';
         st.freeSpace = data.free_space || '--';
+        st.usedPct = data.used_pct || '--';
+        st.shareIp = data.share_ip || window.location.hostname || '';
+        st.port = data.port || 5000;
         st.allowUpload = data.allow_upload !== false;
         st.allowDelete = data.allow_delete !== false;
         st.paths = Array.isArray(data.paths) ? data.paths : [];
 
-        const titleEl = document.getElementById('dufsFmMountTitle');
-        const subEl = document.getElementById('dufsFmMountSub');
-        const capPill = document.getElementById('dufsFmCapacityPill');
         const statusBadge = document.getElementById('dufsFmStatusBadge');
         const disNotice = document.getElementById('dufsFmDisabledNotice');
         const btnUp = document.getElementById('dufsFmBtnUpload');
         const btnDir = document.getElementById('dufsFmBtnNewFolder');
         const btnFile = document.getElementById('dufsFmBtnNewFile');
 
-        if (titleEl) titleEl.textContent = st.mounted ? 'Connected USB Storage' : 'Router Local Storage';
-        if (subEl) subEl.textContent = `${st.mountPath} • ${st.allowUpload && st.allowDelete ? 'Read & Write' : (st.allowUpload ? 'Upload Only' : 'Read-Only')}`;
-        if (capPill) capPill.textContent = st.totalSpace !== '--' ? `${st.totalSpace} (${st.freeSpace} free)` : 'Mounted';
         if (statusBadge) {
           statusBadge.textContent = st.running ? 'ONLINE' : 'STOPPED';
           statusBadge.className = st.running ? 'card-badge emerald' : 'card-badge';
@@ -20411,11 +20491,39 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const devStateEl = document.getElementById('smbDevState');
           if (devStateEl) {
-            devStateEl.textContent = data.mounted ? `${data.device || 'USB Drive'} mounted on ${data.share_path || '/mnt/pendrive'}` : 'No external USB disk detected';
+            if (data.mounted) {
+              const fsTxt = data.fs_type && data.fs_type !== '--' && data.fs_type !== 'unknown' ? ` • ${String(data.fs_type).toUpperCase()}` : '';
+              devStateEl.textContent = `${data.device || 'USB Drive'} mounted on ${data.share_path || '/mnt/pendrive'}${fsTxt}`;
+            } else {
+              devStateEl.textContent = 'No external USB disk detected';
+            }
           }
           const capBadge = document.getElementById('smbCapacityBadge');
           if (capBadge) {
             capBadge.textContent = data.mounted ? `${data.total_space || '--'} (${data.free_space || '--'} free)` : 'No Storage';
+            capBadge.className = data.mounted ? 'mn-pill mn-pill-good mn-pill-mono' : 'mn-pill mn-pill-neutral mn-pill-mono';
+          }
+          const extraList = document.getElementById('smbExtraDrivesList');
+          if (extraList) {
+            const drives = Array.isArray(data.drives) ? data.drives : [];
+            if (drives.length > 1) {
+              extraList.style.display = 'flex';
+              extraList.style.flexDirection = 'column';
+              extraList.innerHTML = drives.map(d => `
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">${escapeHtml(d.label || d.partition || 'USB Volume')}</span>
+                    <span class="setting-label-sub">/dev/${escapeHtml(d.partition || '')} mounted on ${escapeHtml(d.mount || '')}</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <span class="mn-pill mn-pill-mono mn-pill-neutral">${escapeHtml(d.total_space || '--')} (${escapeHtml(d.free_space || '--')} free)</span>
+                  </div>
+                </div>
+              `).join('');
+            } else {
+              extraList.style.display = 'none';
+              extraList.innerHTML = '';
+            }
           }
           const shareAddrEl = document.getElementById('smbShareAddressText');
           if (shareAddrEl) {
@@ -20423,9 +20531,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             const shareName = data.share_name || 'Pendrive';
             shareAddrEl.textContent = data.share_url || `smb://${ip}/${shareName}`;
           }
+          const guestToggle = document.getElementById('smbGuestToggle');
+          if (guestToggle && data.guest_ok !== undefined) guestToggle.checked = !!data.guest_ok;
+          const autoMountToggle = document.getElementById('smbAutoMountToggle');
+          if (autoMountToggle && data.auto_mount !== undefined) autoMountToggle.checked = !!data.auto_mount;
           const userDescEl = document.getElementById('disp_smb_user_desc');
           if (userDescEl) {
-            userDescEl.textContent = 'Open Guest Access (No Password Required) • Click to configure credentials';
+            userDescEl.textContent = data.guest_ok
+              ? `Open Guest Access Enabled • User: ${data.username || 'root'} • Click to set credentials`
+              : `Credentials Required (User: ${data.username || 'root'}) • Click to update password`;
           }
           const masterToggle = document.getElementById('smbMasterToggle');
           if (masterToggle) masterToggle.checked = isUp;
@@ -20465,6 +20579,38 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof fetchData === 'function') fetchData();
       } catch (e) {
         showToast('Failed to toggle SMB: ' + e.message, 'error');
+      }
+    }
+
+    async function saveSmbGuestSetting(enabled) {
+      try {
+        const res = await apiFetch('/cgi-bin/smb_config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_guest', guest_ok: !!enabled })
+        });
+        const d = await res.json();
+        showToast(d.message || (enabled ? 'Guest access enabled' : 'Guest access disabled'), d.status === 'ok' ? 'success' : 'error');
+        await fetchSmbConfig();
+      } catch (e) {
+        showToast('Failed to update Samba guest policy: ' + e.message, 'error');
+        await fetchSmbConfig();
+      }
+    }
+
+    async function saveSmbAutoMount(enabled) {
+      try {
+        const res = await apiFetch('/cgi-bin/smb_config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_automount', auto_mount: !!enabled })
+        });
+        const d = await res.json();
+        showToast(d.message || (enabled ? 'Auto-mount enabled' : 'Auto-mount disabled'), d.status === 'ok' ? 'success' : 'error');
+        await fetchSmbConfig();
+      } catch (e) {
+        showToast('Failed to update auto-mount: ' + e.message, 'error');
+        await fetchSmbConfig();
       }
     }
 
@@ -20515,9 +20661,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function copySmbPath(type) {
-      const storDev = (window._lastDataCache && window._lastDataCache.usb_devices && window._lastDataCache.usb_devices.find(d => d.device_type === 'storage' || d.device_type === 'pendrive' || d.has_storage));
-      const ip = (storDev && storDev.virtual_ip) || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
-      const path = `smb://${ip}/Pendrive`;
+      const displayed = (document.getElementById('smbShareAddressText')?.textContent || '').trim();
+      const ip = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+      const path = (displayed && displayed.startsWith('smb://')) ? displayed : `smb://${ip}/Pendrive`;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(path).then(() => {
           if (typeof showToast === 'function') showToast(`Copied ${path} to clipboard`, 'success');
@@ -26830,6 +26976,8 @@ if (typeof window !== 'undefined') {
     reauthTailscale,
     fetchSmbConfig,
     toggleSmbService,
+    saveSmbGuestSetting,
+    saveSmbAutoMount,
     saveSmbCredentials,
     copySmbPath,
     fallbackCopyText,
@@ -27403,6 +27551,8 @@ export {
   reauthTailscale,
   fetchSmbConfig,
   toggleSmbService,
+  saveSmbGuestSetting,
+  saveSmbAutoMount,
   saveSmbCredentials,
   copySmbPath,
   fallbackCopyText,

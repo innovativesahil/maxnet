@@ -7,6 +7,15 @@ require_auth
 printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
 
 SMB_USER=$(uci -q get samba4.pendrive.users || echo "root")
+GUEST_RAW=$(uci -q get samba4.pendrive.guest_ok || echo "no")
+case "$GUEST_RAW" in
+    1|yes|true) GUEST_OK=true ;;
+    *) GUEST_OK=false ;;
+esac
+AUTOMOUNT_FILE="/etc/maxnet_automount"
+AUTO_MOUNT=true
+[ -f "$AUTOMOUNT_FILE" ] && [ "$(cat "$AUTOMOUNT_FILE" 2>/dev/null | tr -d '[:space:]')" = "0" ] && AUTO_MOUNT=false
+
 LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
 [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
@@ -19,24 +28,32 @@ SMB_HOST="$SYS_HOST"
 MOUNTED=false
 FREE_SPACE="--"
 TOTAL_SPACE="--"
+USED_PCT="0"
+FS_TYPE="--"
 DEV_NAME="--"
 SHARE_NAME="Pendrive"
 MOUNT_POINT="/mnt/pendrive"
+DRIVES_JSON="[]"
+[ -s /tmp/storage_status.json ] && DRIVES_JSON=$(jq -c '.drives // []' /tmp/storage_status.json 2>/dev/null || echo "[]")
 
-STORAGE_MOUNT_LINE=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || index($2, "/mnt/storage/") == 1 || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/) { print $1 " " $2; exit }' /proc/mounts 2>/dev/null)
+STORAGE_MOUNT_LINE=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || index($2, "/mnt/storage/") == 1 || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/) { print $1 " " $2 " " $3; exit }' /proc/mounts 2>/dev/null)
 if [ -n "$STORAGE_MOUNT_LINE" ]; then
     MOUNTED=true
     MOUNT_POINT=$(printf '%s' "$STORAGE_MOUNT_LINE" | awk '{print $2}')
+    FS_TYPE=$(printf '%s' "$STORAGE_MOUNT_LINE" | awk '{print $3}')
     DF_OUT=$(df -h "$MOUNT_POINT" 2>/dev/null | tail -n1)
     DEV_NAME=$(echo "$DF_OUT" | awk '{print $1}')
     TOTAL_SPACE=$(echo "$DF_OUT" | awk '{print $2}')
     FREE_SPACE=$(echo "$DF_OUT" | awk '{print $4}')
+    USED_PCT=$(echo "$DF_OUT" | awk '{print $5}' | tr -d '%')
     [ -n "$MOUNT_POINT" ] && SHARE_NAME=$(basename "$MOUNT_POINT")
     [ "$SHARE_NAME" = "storage" ] || [ "$SHARE_NAME" = "pendrive" ] && SHARE_NAME="Pendrive"
 elif [ -s /tmp/storage_status.json ] && [ "$(jq -r '.total_drives // 0' /tmp/storage_status.json 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null; then
     MOUNTED=true
     DEV_NAME=$(jq -r '.drives[0].partition // "sda"' /tmp/storage_status.json 2>/dev/null)
     case "$DEV_NAME" in /*) ;; *) DEV_NAME="/dev/$DEV_NAME" ;; esac
+    FS_TYPE=$(jq -r '.drives[0].fs // "--"' /tmp/storage_status.json 2>/dev/null)
+    USED_PCT=$(jq -r '.drives[0].used_pct // "0"' /tmp/storage_status.json 2>/dev/null)
     TOTAL_SPACE=$(jq -r '.drives[0].total_space // "--"' /tmp/storage_status.json 2>/dev/null)
     FREE_SPACE=$(jq -r '.drives[0].free_space // "--"' /tmp/storage_status.json 2>/dev/null)
     MOUNT_POINT=$(jq -r '.drives[0].mount // "/mnt/pendrive"' /tmp/storage_status.json 2>/dev/null)
@@ -105,6 +122,28 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         exit 0
     fi
 
+    if [ "$ACTION" = "set_guest" ]; then
+        GUEST_REQ=$(printf '%s' "$POST_DATA" | jq -r 'if has("guest_ok") then (.guest_ok|tostring) else "" end' 2>/dev/null)
+        case "$GUEST_REQ" in
+            true|1|yes) uci set samba4.pendrive.guest_ok="yes"; GUEST_OK=true ;;
+            *) uci set samba4.pendrive.guest_ok="no"; GUEST_OK=false ;;
+        esac
+        uci commit samba4 2>/dev/null
+        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+        jq -cn --argjson guest_ok "$GUEST_OK" '{status:"ok",guest_ok:$guest_ok,message:(if $guest_ok then "Samba guest anonymous access enabled" else "Samba guest access disabled (credentials required)" end)}'
+        exit 0
+    fi
+
+    if [ "$ACTION" = "set_automount" ]; then
+        AM_REQ=$(printf '%s' "$POST_DATA" | jq -r 'if has("auto_mount") then (.auto_mount|tostring) else "" end' 2>/dev/null)
+        case "$AM_REQ" in
+            false|0) printf '0\n' > "$AUTOMOUNT_FILE"; AUTO_MOUNT=false ;;
+            *) printf '1\n' > "$AUTOMOUNT_FILE"; AUTO_MOUNT=true; /etc/init.d/maxnet_storage restart >/dev/null 2>&1 || true ;;
+        esac
+        jq -cn --argjson auto_mount "$AUTO_MOUNT" '{status:"ok",auto_mount:$auto_mount,message:(if $auto_mount then "USB storage auto-mount enabled" else "USB storage auto-mount disabled" end)}'
+        exit 0
+    fi
+
     if [ "$ACTION" = "set" ]; then
         if [ -z "$NEW_USER" ] || [ -z "$NEW_PASS" ]; then
             printf "{\"status\":\"error\",\"message\":\"Username and password cannot be empty\"}\n"
@@ -119,9 +158,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         # Set Samba password
         printf "%s\n%s\n" "$NEW_PASS" "$NEW_PASS" | smbpasswd -s -a "$NEW_USER" >/dev/null 2>&1
 
-        # Update UCI if changed
+        # Update UCI and sync generated smb.conf
         uci set samba4.pendrive.users="$NEW_USER"
         uci commit samba4
+        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
         /etc/init.d/samba4 restart >/dev/null 2>&1
 
         printf "{\"status\":\"ok\",\"message\":\"SMB credentials updated successfully for user %s\"}\n" "$NEW_USER"
@@ -164,6 +204,8 @@ jq -cn \
   --argjson running "$RUNNING" \
   --argjson smb_running "$RUNNING" \
   --arg username "$SMB_USER" \
+  --argjson guest_ok "$GUEST_OK" \
+  --argjson auto_mount "$AUTO_MOUNT" \
   --arg share_name "$SHARE_NAME" \
   --arg share_path "$MOUNT_POINT" \
   --arg share_ip "$SMB_IP" \
@@ -171,6 +213,9 @@ jq -cn \
   --arg hostname "$SMB_HOST" \
   --argjson mounted "$MOUNTED" \
   --arg device "$DEV_NAME" \
+  --arg fs_type "${FS_TYPE:---}" \
+  --arg used_pct "${USED_PCT:-0}" \
   --arg total_space "${TOTAL_SPACE:---}" \
   --arg free_space "${FREE_SPACE:---}" \
-  '{status:"ok",running:$running,smb_running:$smb_running,username:$username,share_name:$share_name,share_path:$share_path,share_ip:$share_ip,share_url:$share_url,hostname:$hostname,mounted:$mounted,device:$device,total_space:$total_space,free_space:$free_space}'
+  --argjson drives "${DRIVES_JSON:-[]}" \
+  '{status:"ok",running:$running,smb_running:$smb_running,username:$username,guest_ok:$guest_ok,auto_mount:$auto_mount,share_name:$share_name,share_path:$share_path,share_ip:$share_ip,share_url:$share_url,hostname:$hostname,mounted:$mounted,device:$device,fs_type:$fs_type,used_pct:$used_pct,total_space:$total_space,free_space:$free_space,drives:$drives}'
