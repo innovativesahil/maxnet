@@ -6,7 +6,15 @@ require_auth
 
 printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
 
-SMB_USER=$(uci -q get samba4.pendrive.users || echo "root")
+[ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+
+SMB_USER=$(uci -q get samba4.pendrive.users || echo "maxnet")
+[ -n "$SMB_USER" ] || SMB_USER="maxnet"
+DEF_KEY=""
+[ -s /etc/maxnet_storage.key ] && DEF_KEY=$(tr -d '\r\n' < /etc/maxnet_storage.key 2>/dev/null)
+HAS_SMB_PASS=false
+[ -s /etc/samba/smbpasswd ] && grep -q "^${SMB_USER}:" /etc/samba/smbpasswd 2>/dev/null && HAS_SMB_PASS=true
 GUEST_RAW=$(uci -q get samba4.pendrive.guest_ok || echo "no")
 case "$GUEST_RAW" in
     1|yes|true) GUEST_OK=true ;;
@@ -82,7 +90,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         ENABLE_REQ=$(echo "$POST_DATA" | jq -r ".enable // empty" 2>/dev/null)
         if [ "$ENABLE_REQ" = "true" ]; then
             mkdir -p /mnt/pendrive /mnt/storage 2>/dev/null
-            chmod 777 /mnt/pendrive /mnt/storage 2>/dev/null
+            chmod 775 /mnt/pendrive /mnt/storage 2>/dev/null
+            rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
             uci set samba4.@samba[0].enabled="1" 2>/dev/null
             uci commit samba4 2>/dev/null
             /etc/init.d/samba4 enable >/dev/null 2>&1
@@ -90,6 +99,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             /etc/init.d/samba4 restart >/dev/null 2>&1 || /etc/init.d/samba4 start >/dev/null 2>&1
             pgrep smbd >/dev/null || smbd -D 2>/dev/null || true
         elif [ "$ENABLE_REQ" = "false" ]; then
+            touch /etc/maxnet_smb_manual_off 2>/dev/null || true
             uci set samba4.@samba[0].enabled="0" 2>/dev/null
             uci commit samba4 2>/dev/null
             /etc/init.d/samba4 stop >/dev/null 2>&1
@@ -97,6 +107,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             killall smbd 2>/dev/null || true
         else
             if pgrep smbd >/dev/null; then
+                touch /etc/maxnet_smb_manual_off 2>/dev/null || true
                 uci set samba4.@samba[0].enabled="0" 2>/dev/null
                 uci commit samba4 2>/dev/null
                 /etc/init.d/samba4 stop >/dev/null 2>&1
@@ -104,7 +115,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
                 killall smbd 2>/dev/null || true
             else
                 mkdir -p /mnt/pendrive /mnt/storage 2>/dev/null
-                chmod 777 /mnt/pendrive /mnt/storage 2>/dev/null
+                chmod 775 /mnt/pendrive /mnt/storage 2>/dev/null
+                rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
                 uci set samba4.@samba[0].enabled="1" 2>/dev/null
                 uci commit samba4 2>/dev/null
                 /etc/init.d/samba4 enable >/dev/null 2>&1
@@ -144,6 +156,22 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         exit 0
     fi
 
+    if [ "$ACTION" = "reset_default" ]; then
+        DEF_PASS=$(type get_or_init_storage_key >/dev/null 2>&1 && get_or_init_storage_key || echo "")
+        [ -n "$DEF_PASS" ] || { printf '{"status":"error","message":"Unable to load storage default key"}\n'; exit 0; }
+        type ensure_storage_system_user >/dev/null 2>&1 && ensure_storage_system_user "maxnet" || true
+        printf "%s\n%s\n" "$DEF_PASS" "$DEF_PASS" | smbpasswd -s -a "maxnet" >/dev/null 2>&1
+        uci set samba4.pendrive.users="maxnet"
+        uci set samba4.pendrive.guest_ok="no"
+        uci set samba4.pendrive.force_root="1"
+        uci commit samba4
+        printf '0\n' > /etc/maxnet_smb_custom 2>/dev/null || rm -f /etc/maxnet_smb_custom
+        /etc/init.d/samba4 restart >/dev/null 2>&1
+        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+        jq -cn --arg pass "$DEF_PASS" '{status:"ok",username:"maxnet",default_key:$pass,message:"Samba reset to secure default credentials (user: maxnet)"}'
+        exit 0
+    fi
+
     if [ "$ACTION" = "set" ]; then
         if [ -z "$NEW_USER" ] || [ -z "$NEW_PASS" ]; then
             printf "{\"status\":\"error\",\"message\":\"Username and password cannot be empty\"}\n"
@@ -160,9 +188,12 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 
         # Update UCI and sync generated smb.conf
         uci set samba4.pendrive.users="$NEW_USER"
+        uci set samba4.pendrive.guest_ok="no"
+        uci set samba4.pendrive.force_root="1"
         uci commit samba4
-        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+        printf '1\n' > /etc/maxnet_smb_custom 2>/dev/null || true
         /etc/init.d/samba4 restart >/dev/null 2>&1
+        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
 
         printf "{\"status\":\"ok\",\"message\":\"SMB credentials updated successfully for user %s\"}\n" "$NEW_USER"
         exit 0
@@ -199,11 +230,18 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 fi
 
+IS_CUSTOM_PASS=false
+[ -f /etc/maxnet_smb_custom ] && [ "$(cat /etc/maxnet_smb_custom 2>/dev/null | tr -d '[:space:]')" = "1" ] && IS_CUSTOM_PASS=true
+[ "$SMB_USER" != "maxnet" ] && IS_CUSTOM_PASS=true
+
 # Default response
 jq -cn \
   --argjson running "$RUNNING" \
   --argjson smb_running "$RUNNING" \
   --arg username "$SMB_USER" \
+  --argjson has_password "$HAS_SMB_PASS" \
+  --arg default_key "$([ "$IS_CUSTOM_PASS" = "true" ] && echo "" || echo "$DEF_KEY")" \
+  --argjson is_custom_pass "$IS_CUSTOM_PASS" \
   --argjson guest_ok "$GUEST_OK" \
   --argjson auto_mount "$AUTO_MOUNT" \
   --arg share_name "$SHARE_NAME" \
@@ -218,4 +256,4 @@ jq -cn \
   --arg total_space "${TOTAL_SPACE:---}" \
   --arg free_space "${FREE_SPACE:---}" \
   --argjson drives "${DRIVES_JSON:-[]}" \
-  '{status:"ok",running:$running,smb_running:$smb_running,username:$username,guest_ok:$guest_ok,auto_mount:$auto_mount,share_name:$share_name,share_path:$share_path,share_ip:$share_ip,share_url:$share_url,hostname:$hostname,mounted:$mounted,device:$device,fs_type:$fs_type,used_pct:$used_pct,total_space:$total_space,free_space:$free_space,drives:$drives}'
+  '{status:"ok",running:$running,smb_running:$smb_running,username:$username,has_password:$has_password,default_key:$default_key,is_custom_pass:$is_custom_pass,guest_ok:$guest_ok,auto_mount:$auto_mount,share_name:$share_name,share_path:$share_path,share_ip:$share_ip,share_url:$share_url,hostname:$hostname,mounted:$mounted,device:$device,fs_type:$fs_type,used_pct:$used_pct,total_space:$total_space,free_space:$free_space,drives:$drives}'

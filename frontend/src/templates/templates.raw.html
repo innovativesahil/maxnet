@@ -3954,7 +3954,7 @@
             <div class="settings-card-body">
               <!-- HIDDEN FORM BINDINGS FOR SAMBA & DUFS -->
               <div style="display:none;">
-                <input type="text" id="smbUsernameInput" value="root">
+                <input type="text" id="smbUsernameInput" value="maxnet">
                 <input type="password" id="smbPasswordInput" value="">
                 <input type="number" id="dufsPortInput" value="5000">
                 <input type="text" id="dufsPathInput" value="/mnt/storage">
@@ -3999,12 +3999,12 @@
 
               <div class="setting-row-item">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Dufs WebDAV &amp; File Manager</span>
-                  <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Local WebDAV storage server &amp; browser file manager</span>
+                  <span class="setting-label-bold">Dufs WebDAV &amp; Port 5000 UI</span>
+                  <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Standalone Port 5000 file explorer &amp; WebDAV server</span>
                 </div>
                 <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
-                  <button type="button" id="dufsOpenBtn" class="round-action-btn" onclick="openDufsFileManager()" title="Open File Manager inside MAXNET">
-                    <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  <button type="button" id="dufsOpenBtn" class="round-action-btn" onclick="openDufsPortal()" title="Open Standalone File Manager on Port 5000">
+                    <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                   </button>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
@@ -4015,13 +4015,13 @@
                 </div>
               </div>
 
-              <div class="setting-row-item setting-clickable-row" onclick="openDufsFileManager()" id="dufsBrowseRow">
+              <div class="setting-row-item setting-clickable-row" onclick="openDufsPortal()" id="dufsBrowseRow">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Open File Manager</span>
-                  <span class="setting-label-sub" id="disp_dufs_browse_sub">Browse, stream, upload, download and organize USB files inside MAXNET</span>
+                  <span class="setting-label-bold">Open File Manager (Port 5000)</span>
+                  <span class="setting-label-sub" id="disp_dufs_browse_sub">Direct wire-speed Dufs explorer on Port 5000 with streaming &amp; batch tools</span>
                 </div>
                 <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
-                  <span class="mn-pill mn-pill-neutral mn-pill-mono" id="dufsBrowsePill">Built-in</span>
+                  <span class="mn-pill mn-pill-neutral mn-pill-mono" id="dufsBrowsePill">:5000</span>
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
               </div>
@@ -4069,7 +4069,7 @@
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_auth')">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">WebDAV Access Authentication</span>
-                  <span class="setting-label-sub" id="disp_dufs_auth">Open Access (No Password Required)</span>
+                  <span class="setting-label-sub" id="disp_dufs_auth">Protected by device key (Default)</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -4132,112 +4132,7 @@
           </div>
         </div>
 
-        <!-- 3B. EMBEDDED FILE MANAGER (DUFS IN-APP BROWSER) -->
-        <div class="settings-card settings-detail-panel accordion-item" id="acc-file-manager">
-          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-file-manager')">
-            <div class="acc-title-left">
-              <div class="acc-icon-box" style="color:#c084fc;">
-                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              </div>
-              <span class="acc-main-title">File Manager</span>
-            </div>
-            <div class="acc-right-action">
-              <span class="card-badge" id="dufsFmStatusBadge">STORAGE</span>
-              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-            </div>
-          </div>
-          <div class="accordion-content">
-            <div class="settings-card-body">
-              <input type="file" id="dufsFmUploadInput" multiple style="display:none;" onchange="handleDufsFmFileSelect(this.files); this.value='';">
-
-              <div id="dufsFmDisabledNotice" style="display:none; margin-bottom:10px; padding:12px 14px; border-radius:12px; border:1px solid rgba(245,158,11,0.3); background:rgba(245,158,11,0.08); align-items:center; justify-content:space-between; gap:10px;">
-                <div style="font-size:12px; color:var(--text-main);">
-                  <strong>Dufs File Service is Stopped</strong><br>
-                  <span style="color:var(--text-muted); font-size:11.5px;">Start Dufs WebDAV to browse and transfer files inside MAXNET.</span>
-                </div>
-                <button type="button" class="mn-btn mn-btn-primary" style="flex-shrink:0; height:32px; padding:0 14px; font-size:12px;" onclick="startDufsFromFileManager()">Start Service</button>
-              </div>
-
-              <div class="dufs-fm-toolbar">
-                <button type="button" id="dufsFmBtnUpload" class="dufs-fm-action-pill is-primary" onclick="document.getElementById('dufsFmUploadInput')?.click()">
-                  <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  <span>Upload</span>
-                </button>
-                <button type="button" id="dufsFmBtnNewFolder" class="dufs-fm-action-pill" onclick="promptDufsFmNewFolder()">
-                  <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
-                  <span>New Folder</span>
-                </button>
-                <button type="button" id="dufsFmBtnNewFile" class="dufs-fm-action-pill" onclick="promptDufsFmNewFile()">
-                  <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-                  <span>New File</span>
-                </button>
-                <button type="button" id="dufsFmBtnSelectAll" class="dufs-fm-action-pill" onclick="toggleDufsFmSelectAll()" title="Select all items in current folder">
-                  <svg viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-                  <span>Select All</span>
-                </button>
-                <button type="button" class="dufs-fm-action-pill" onclick="refreshDufsFileManager()" title="Reload folder">
-                  <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                  <span>Refresh</span>
-                </button>
-                <button type="button" id="dufsFmBtnInfo" class="dufs-fm-action-pill" onclick="openSettingModal('dufs_fm_info')" title="Storage &amp; Volume Info">
-                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                  <span>Info</span>
-                </button>
-              </div>
-
-              <div id="dufsFmSelectionBar" class="dufs-fm-selection-bar" style="display:none;">
-                <div class="dufs-fm-sel-meta">
-                  <span id="dufsFmSelCount" class="dufs-fm-sel-count">0 selected</span>
-                  <button type="button" class="dufs-fm-sel-clear" onclick="clearDufsFmSelection()">Clear</button>
-                </div>
-                <div class="dufs-fm-sel-actions">
-                  <button type="button" id="dufsFmSelZipBtn" class="dufs-fm-action-pill is-primary" onclick="downloadDufsFmSelectedZip()">
-                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    <span>Zip</span>
-                  </button>
-                  <button type="button" id="dufsFmSelCopyBtn" class="dufs-fm-action-pill" onclick="promptDufsFmBulkTransfer('copy')">
-                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    <span>Copy</span>
-                  </button>
-                  <button type="button" id="dufsFmSelMoveBtn" class="dufs-fm-action-pill" onclick="promptDufsFmBulkTransfer('move')">
-                    <svg viewBox="0 0 24 24"><path d="M5 12h14"/><polyline points="12 5 19 12 12 19"/></svg>
-                    <span>Move</span>
-                  </button>
-                  <button type="button" id="dufsFmSelDeleteBtn" class="dufs-fm-action-pill is-danger" onclick="deleteDufsFmSelected()">
-                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                    <span>Delete</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="dhcp-search-bar" style="margin-bottom:8px;">
-                <svg viewBox="0 0 24 24" class="dhcp-search-icon"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="dufsFmSearchInput" class="dhcp-search-input" placeholder="Search files and folders..." oninput="onDufsFmSearchInput(this.value)">
-                <button type="button" id="dufsFmClearSearchBtn" onclick="onDufsFmSearchInput('', true)" style="display:none; background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:14px; padding:2px 6px;" title="Clear search">&times;</button>
-              </div>
-
-              <div id="dufsFmBreadcrumbs" class="dufs-fm-breadcrumbs"></div>
-
-              <div id="dufsFmUploadBar" style="display:none; margin-bottom:8px; padding:10px 14px; border-radius:12px; border:1px solid var(--border-main); background:var(--card-inner);">
-                <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:6px;">
-                  <span id="dufsFmUploadLabel" style="font-weight:600;">Uploading...</span>
-                  <span id="dufsFmUploadPct" style="font-family:var(--font-mono); font-weight:700;">0%</span>
-                </div>
-                <div style="width:100%; height:5px; border-radius:99px; background:rgba(128,128,128,0.2); overflow:hidden;">
-                  <div id="dufsFmUploadFill" style="height:100%; width:0%; background:var(--mn-accent, #10b981); transition:width 0.15s ease;"></div>
-                </div>
-              </div>
-
-              <div id="dufsFmDropZone" class="mn-surface-group dufs-fm-dropzone">
-                <div id="dufsFmListContainer">
-                  <div class="mn-empty-state">Loading storage files...</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-                <!-- 4. GATEWAY SECURITY -->
+        <!-- 4. GATEWAY SECURITY -->
         <div class="settings-card settings-detail-panel accordion-item" id="acc-security">
           <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-security')">
             <div class="acc-title-left">

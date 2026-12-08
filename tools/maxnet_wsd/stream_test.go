@@ -129,7 +129,7 @@ func TestHandleFileZipSelectionAndSafety(t *testing.T) {
 	}()
 
 	confPath := filepath.Join(tmpRoot, "dufs.json")
-	if err := os.WriteFile(confPath, []byte(`{"enabled":true,"port":5000,"path":"`+tmpRoot+`","allow_upload":true,"allow_delete":true}`), 0o644); err != nil {
+	if err := os.WriteFile(confPath, []byte(`{"enabled":true,"port":5000,"path":"`+tmpRoot+`","allow_upload":true,"allow_delete":true,"allow_open":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	streamDufsConfPath = confPath
@@ -252,5 +252,77 @@ func TestHandleFileZipSelectionAndSafety(t *testing.T) {
 	handleFileInfo(rrWan, reqWan)
 	if rrWan.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for non-private IP on /files/info, got %d", rrWan.Code)
+	}
+
+	// 7. Strict default mode: require password & /files/session rate limit
+	if err := os.WriteFile(confPath, []byte(`{"enabled":true,"port":5000,"path":"`+tmpRoot+`","user":"maxnet","pass":"SuperSecret12","has_auth":true,"allow_open":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reqAnonLan := httptest.NewRequest(http.MethodGet, "/files/info", nil)
+	reqAnonLan.RemoteAddr = "10.0.0.105:1234"
+	rrAnonLan := httptest.NewRecorder()
+	handleFileInfo(rrAnonLan, reqAnonLan)
+	if rrAnonLan.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when auth required even on LAN, got %d", rrAnonLan.Code)
+	}
+
+	// Successful /files/session issues cookie & authorizes subsequent requests
+	reqLogin := httptest.NewRequest(http.MethodPost, "/files/session", bytes.NewBufferString(`{"username":"maxnet","password":"SuperSecret12"}`))
+	reqLogin.RemoteAddr = "10.0.0.105:1234"
+	reqLogin.Header.Set("Content-Type", "application/json")
+	rrLogin := httptest.NewRecorder()
+	handleFileSession(rrLogin, reqLogin)
+	if rrLogin.Code != http.StatusOK {
+		t.Fatalf("expected 200 on session login, got %d (%s)", rrLogin.Code, rrLogin.Body.String())
+	}
+	var loginResp struct {
+		Status string `json:"status"`
+		Token  string `json:"token"`
+	}
+	if err := json.Unmarshal(rrLogin.Body.Bytes(), &loginResp); err != nil || loginResp.Token == "" {
+		t.Fatalf("expected session token, got %v %+v", err, loginResp)
+	}
+	reqWithSess := httptest.NewRequest(http.MethodGet, "/files/info", nil)
+	reqWithSess.RemoteAddr = "10.0.0.105:1234"
+	reqWithSess.Header.Set("X-Files-Token", loginResp.Token)
+	rrWithSess := httptest.NewRecorder()
+	handleFileInfo(rrWithSess, reqWithSess)
+	if rrWithSess.Code != http.StatusOK {
+		t.Fatalf("expected 200 with files session token, got %d", rrWithSess.Code)
+	}
+
+	// Logout revokes session token
+	reqLogout := httptest.NewRequest(http.MethodDelete, "/files/session", nil)
+	reqLogout.Header.Set("X-Files-Token", loginResp.Token)
+	rrLogout := httptest.NewRecorder()
+	handleFileSession(rrLogout, reqLogout)
+	if rrLogout.Code != http.StatusOK {
+		t.Fatalf("expected 200 on session delete, got %d", rrLogout.Code)
+	}
+	reqAfterRevoke := httptest.NewRequest(http.MethodGet, "/files/info", nil)
+	reqAfterRevoke.RemoteAddr = "10.0.0.105:1234"
+	reqAfterRevoke.Header.Set("X-Files-Token", loginResp.Token)
+	rrAfterRevoke := httptest.NewRecorder()
+	handleFileInfo(rrAfterRevoke, reqAfterRevoke)
+	if rrAfterRevoke.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after session revoke, got %d", rrAfterRevoke.Code)
+	}
+
+	// Rate limit brute force after maxFilesLoginFailsPerMin bad attempts
+	for i := 0; i < maxFilesLoginFailsPerMin; i++ {
+		reqBad := httptest.NewRequest(http.MethodPost, "/files/session", bytes.NewBufferString(`{"username":"maxnet","password":"wrong"}`))
+		reqBad.RemoteAddr = "10.0.0.222:5555"
+		rrBad := httptest.NewRecorder()
+		handleFileSession(rrBad, reqBad)
+		if rrBad.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on try %d, got %d", i+1, rrBad.Code)
+		}
+	}
+	reqLocked := httptest.NewRequest(http.MethodPost, "/files/session", bytes.NewBufferString(`{"username":"maxnet","password":"SuperSecret12"}`))
+	reqLocked.RemoteAddr = "10.0.0.222:5556"
+	rrLocked := httptest.NewRecorder()
+	handleFileSession(rrLocked, reqLocked)
+	if rrLocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 rate limit lockout, got %d", rrLocked.Code)
 	}
 }

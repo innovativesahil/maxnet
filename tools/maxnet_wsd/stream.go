@@ -43,6 +43,7 @@ type dufsDiskConfig struct {
 	User        string `json:"user"`
 	Pass        string `json:"pass"`
 	HasAuth     bool   `json:"has_auth"`
+	AllowOpen   bool   `json:"allow_open"`
 }
 
 type zipTicketEntry struct {
@@ -51,9 +52,15 @@ type zipTicketEntry struct {
 	Expires time.Time
 }
 
+const maxFilesLoginFailsPerMin = 10
+
 var (
-	zipTicketMu sync.Mutex
-	zipTickets  = map[string]zipTicketEntry{}
+	zipTicketMu     sync.Mutex
+	zipTickets      = map[string]zipTicketEntry{}
+	filesSessionMu  sync.Mutex
+	filesSessions   = map[string]time.Time{}
+	filesFailMu     sync.Mutex
+	filesFailByIP   = map[string][]time.Time{}
 )
 
 func loadDufsDiskConfig() dufsDiskConfig {
@@ -80,7 +87,7 @@ func applyStorageCORS(w http.ResponseWriter, r *http.Request, methods string) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 	}
 	w.Header().Set("Access-Control-Allow-Methods", methods)
-	w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, Content-Type")
+	w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, X-Files-Token, Content-Type")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Disposition")
 }
 
@@ -109,7 +116,7 @@ func extractStreamToken(r *http.Request) string {
 	return ""
 }
 
-func isPrivateClientAddr(remoteAddr string) bool {
+func clientHostOnly(remoteAddr string) string {
 	host := strings.TrimSpace(remoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -117,11 +124,121 @@ func isPrivateClientAddr(remoteAddr string) bool {
 	if idx := strings.IndexByte(host, '%'); idx >= 0 {
 		host = host[:idx]
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return strings.Trim(host, "[]")
+}
+
+func isPrivateClientAddr(remoteAddr string) bool {
+	ip := net.ParseIP(clientHostOnly(remoteAddr))
 	if ip == nil {
 		return false
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func extractFilesSessionID(r *http.Request) string {
+	if tok := strings.TrimSpace(r.Header.Get("X-Files-Token")); tok != "" {
+		return tok
+	}
+	if ft := strings.TrimSpace(r.URL.Query().Get("ft")); ft != "" {
+		return ft
+	}
+	if c, err := r.Cookie("maxnet_files_sid"); err == nil && strings.TrimSpace(c.Value) != "" {
+		return strings.TrimSpace(c.Value)
+	}
+	return ""
+}
+
+func issueFilesSession() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	sid := hex.EncodeToString(raw[:])
+	now := time.Now()
+	filesSessionMu.Lock()
+	for k, exp := range filesSessions {
+		if now.After(exp) {
+			delete(filesSessions, k)
+		}
+	}
+	filesSessions[sid] = now.Add(12 * time.Hour)
+	filesSessionMu.Unlock()
+	return sid
+}
+
+func isFilesSessionValid(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	now := time.Now()
+	filesSessionMu.Lock()
+	defer filesSessionMu.Unlock()
+	exp, ok := filesSessions[sid]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(filesSessions, sid)
+		return false
+	}
+	return true
+}
+
+func revokeFilesSession(sid string) {
+	if sid == "" {
+		return
+	}
+	filesSessionMu.Lock()
+	delete(filesSessions, sid)
+	filesSessionMu.Unlock()
+}
+
+func isFilesLoginRateLimited(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now()
+	cutoff := now.Add(-1 * time.Minute)
+	filesFailMu.Lock()
+	defer filesFailMu.Unlock()
+	prev := filesFailByIP[ip]
+	var active []time.Time
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			active = append(active, ts)
+		}
+	}
+	if len(active) == 0 {
+		delete(filesFailByIP, ip)
+		return false
+	}
+	filesFailByIP[ip] = active
+	return len(active) >= maxFilesLoginFailsPerMin
+}
+
+func recordFilesLoginFail(ip string) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now()
+	cutoff := now.Add(-1 * time.Minute)
+	filesFailMu.Lock()
+	defer filesFailMu.Unlock()
+	prev := filesFailByIP[ip]
+	var active []time.Time
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			active = append(active, ts)
+		}
+	}
+	active = append(active, now)
+	filesFailByIP[ip] = active
+}
+
+func clearFilesLoginFail(ip string) {
+	filesFailMu.Lock()
+	delete(filesFailByIP, ip)
+	filesFailMu.Unlock()
 }
 
 func authorizeDufsOrSessionRequest(r *http.Request) bool {
@@ -132,6 +249,9 @@ func authorizeDufsOrSessionRequest(r *http.Request) bool {
 	if !cfg.Enabled {
 		return false
 	}
+	if isFilesSessionValid(extractFilesSessionID(r)) {
+		return true
+	}
 	if cfg.User != "" && cfg.Pass != "" {
 		u, p, ok := r.BasicAuth()
 		if !ok {
@@ -141,7 +261,102 @@ func authorizeDufsOrSessionRequest(r *http.Request) bool {
 		pOk := subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Pass)) == 1
 		return uOk && pOk
 	}
-	return isPrivateClientAddr(r.RemoteAddr)
+	return cfg.AllowOpen && isPrivateClientAddr(r.RemoteAddr)
+}
+
+func handleFileSession(w http.ResponseWriter, r *http.Request) {
+	applyStorageCORS(w, r, "GET, POST, DELETE, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method == http.MethodGet {
+		ok := authorizeDufsOrSessionRequest(r)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"error","authenticated":false,"message":"Authentication required"}`))
+			return
+		}
+		cfg := loadDufsDiskConfig()
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":        "ok",
+			"authenticated": true,
+			"user":          cfg.User,
+		})
+		return
+	}
+	if r.Method == http.MethodDelete {
+		revokeFilesSession(extractFilesSessionID(r))
+		http.SetCookie(w, &http.Cookie{
+			Name:     "maxnet_files_sid",
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","message":"Session cleared"}`))
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	clientIP := clientHostOnly(r.RemoteAddr)
+	if isFilesLoginRateLimited(clientIP) {
+		writeZipJSONError(w, http.StatusTooManyRequests, "Too many failed storage login attempts. Try again in 60 seconds.")
+		return
+	}
+
+	cfg := loadDufsDiskConfig()
+	if !cfg.Enabled || cfg.User == "" || cfg.Pass == "" {
+		writeZipJSONError(w, http.StatusForbidden, "Storage credentials not configured")
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		if u, p, ok := r.BasicAuth(); ok {
+			req.Username = u
+			req.Password = p
+		} else {
+			writeZipJSONError(w, http.StatusBadRequest, "Invalid login payload")
+			return
+		}
+	}
+
+	uOk := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(cfg.User)) == 1
+	pOk := subtle.ConstantTimeCompare([]byte(req.Password), []byte(cfg.Pass)) == 1
+	if !uOk || !pOk {
+		recordFilesLoginFail(clientIP)
+		writeZipJSONError(w, http.StatusUnauthorized, "Invalid storage username or password")
+		return
+	}
+
+	clearFilesLoginFail(clientIP)
+	sid := issueFilesSession()
+	http.SetCookie(w, &http.Cookie{
+		Name:     "maxnet_files_sid",
+		Value:    sid,
+		Path:     "/",
+		MaxAge:   12 * 3600,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status": "ok",
+		"user":   cfg.User,
+		"token":  sid,
+	})
 }
 
 func resolveMountDetails() (mountPath string, mounted bool, fsType string) {

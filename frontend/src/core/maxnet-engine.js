@@ -513,11 +513,6 @@ let timer = null;
         badge: 'NAS STORAGE',
         badgeColor: '#c084fc'
       },
-      'acc-file-manager': {
-        title: 'File Manager',
-        badge: 'STORAGE BROWSER',
-        badgeColor: '#c084fc'
-      },
       'acc-security': {
         title: 'Security',
         badge: 'PROTECTION',
@@ -700,6 +695,7 @@ let timer = null;
       if (!id) return;
       if (id.includes('&')) id = id.split('&')[0];
       if (id === 'acc-access-points') id = 'acc-mesh-network';
+      if (id === 'acc-file-manager') id = 'acc-smb-storage';
       const wasRepeaterAlias = (id === 'acc-repeater');
       if (wasRepeaterAlias) id = 'acc-operation-mode';
       const activeRole = _opModeState ? (_opModeState.mode || 'router') : 'router';
@@ -781,12 +777,6 @@ let timer = null;
         document.body.classList.remove('terminal-active');
         if (typeof fetchSmbConfig === 'function') fetchSmbConfig();
         if (typeof loadDufsConfig === 'function') loadDufsConfig();
-      } else if (id === 'acc-file-manager') {
-        document.body.classList.remove('terminal-active');
-        if (!pushHistory && window._dufsFmState) {
-          window._dufsFmState.path = getDufsFmPathFromHash(window.location.hash);
-        }
-        if (typeof loadDufsFileManager === 'function') loadDufsFileManager();
       } else if (id === 'acc-interfaces') {
         document.body.classList.remove('terminal-active');
         if (typeof loadWanInterfaceConfig === 'function') loadWanInterfaceConfig();
@@ -894,11 +884,8 @@ let timer = null;
 
       if (pushHistory) {
         try {
-          let targetHash = '#setting=' + encodeURIComponent(id);
-          if (id === 'acc-file-manager' && window._dufsFmState && window._dufsFmState.path) {
-            targetHash += '&path=' + encodeURIComponent(window._dufsFmState.path);
-          }
-          history.pushState({ tab: 'settings', page: 'setting-detail', settingId: id, fmPath: id === 'acc-file-manager' ? (window._dufsFmState?.path || '') : '' }, '', targetHash);
+          const targetHash = '#setting=' + encodeURIComponent(id);
+          history.pushState({ tab: 'settings', page: 'setting-detail', settingId: id }, '', targetHash);
         } catch (e) {}
       }
 
@@ -1721,11 +1708,6 @@ function handleSettingsBack() {
               if (devSer) openAdbDeviceDetail(devSer, false);
             } else {
               closeAdbDeviceDetail(false);
-            }
-          } else if (newId === 'acc-file-manager') {
-            const nextPath = getDufsFmPathFromHash(hash);
-            if (nextPath !== String(window._dufsFmState?.path || '').replace(/^\/+|\/+$/g, '')) {
-              dufsFmGoPath(nextPath, false);
             }
           }
         } else if (hash === '#settings') {
@@ -2704,9 +2686,9 @@ function handleSettingsBack() {
             </div>
           </div>
           <div style="display:flex; gap:8px; margin-top:12px; width:100%; box-sizing:border-box;">
-            <button type="button" onclick="closeTopoNodeDetail(); openDufsFileManager();" class="mh-btn" style="flex:1; text-align:center; display:inline-flex; align-items:center; justify-content:center; gap:6px; font-size:11.5px; font-weight:700; background:rgba(192,132,252,0.15); color:#c084fc; border:1px solid rgba(192,132,252,0.3); border-radius:8px; padding:8px 12px; cursor:pointer;">
-              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              <span>Open File Manager</span>
+            <button type="button" onclick="closeTopoNodeDetail(); openDufsPortal();" class="mh-btn" style="flex:1; text-align:center; display:inline-flex; align-items:center; justify-content:center; gap:6px; font-size:11.5px; font-weight:700; background:rgba(192,132,252,0.15); color:#c084fc; border:1px solid rgba(192,132,252,0.3); border-radius:8px; padding:8px 12px; cursor:pointer;">
+              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span>Open Port 5000 UI</span>
             </button>
             <button onclick="closeTopoNodeDetail(); openSettingPage('acc-smb-storage');" class="mh-btn" style="flex:1; text-align:center; font-size:11.5px; font-weight:700; background:var(--panel-inner); color:var(--text-main); border:1px solid var(--border-main); border-radius:8px; padding:8px 12px; cursor:pointer;">
               <span>Storage Settings</span>
@@ -3908,7 +3890,7 @@ function handleSettingsBack() {
           actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-usb-wan')">USB WAN</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-operation-mode')">Operation Mode</button>`);
         } else if (target.type === 'storage' || target.device_type === 'storage') {
-          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail(); openDufsFileManager();">File Manager</button>`);
+          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail(); openDufsPortal();">Port 5000 UI</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-smb-storage')">Storage Settings</button>`);
         } else if (isPort || target.portId || target.label?.startsWith('LAN') || target.label?.startsWith('WAN')) {
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="openTopoNodeSettings()">Topology Mapping</button>`);
@@ -12742,17 +12724,45 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
         }).catch(() => {});
       } else if (key === 'smb_credentials') {
+        const sc = window._smbConfigCache || {};
         titleEl.textContent = 'Samba Share Credentials';
-        descEl.textContent = 'Configure authenticated Samba / CIFS login user and password for /mnt/pendrive.';
-        const curUser = (document.getElementById('smbUsernameInput') ? document.getElementById('smbUsernameInput').value : 'max') || 'max';
+        descEl.textContent = `Authenticated SMB access is protected by default. Share path: ${sc.share_path || '/mnt/pendrive'}.`;
+        const curUser = (document.getElementById('smbUsernameInput')?.value || sc.username || 'maxnet') || 'maxnet';
+        const defKey = (!sc.is_custom_pass && sc.default_key) ? sc.default_key : '';
+        const keyBanner = defKey
+          ? `
+            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px; margin-bottom:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                <span style="font-size:11px; font-weight:700; color:var(--mn-accent); font-family:var(--font-mono);">DEFAULT AUTO-KEY ACTIVE</span>
+                <span class="mn-pill mn-pill-good mn-pill-mono">PROTECTED</span>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="password" id="modalInput_smb_default_key" class="mh-input" readonly value="${escapeHtml(defKey)}" style="flex:1; padding:7px 10px; font-size:12.5px; font-family:var(--font-mono);">
+                <button type="button" class="mn-btn" style="height:34px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_smb_default_key', this)">Show</button>
+                <button type="button" class="mn-btn mn-btn-primary" style="height:34px; padding:0 10px; font-size:11.5px;" onclick="copyModalSecretValue('modalInput_smb_default_key', 'Copied Samba password')">Copy</button>
+              </div>
+            </div>
+          `
+          : `
+            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:9px 12px; margin-bottom:10px; font-size:11.5px; color:var(--text-dim);">
+              Custom Samba password is active for <strong style="color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(curUser)}</strong>. Set a new password below or restore the router default key.
+            </div>
+          `;
         bodyEl.innerHTML = `
+          ${keyBanner}
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Share Username</label>
-            <input type="text" id="modalInput_smb_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="e.g. max" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_smb_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="e.g. maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">New Share Password</label>
-            <input type="password" id="modalInput_smb_pass" class="mh-input" placeholder="Enter share password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="password" id="modalInput_smb_pass" class="mh-input" placeholder="Enter new custom password" style="flex:1; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_smb_pass', this)">Show</button>
+            </div>
+          </div>
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="resetSmbDefaultPassword()">Reset to Default Key (maxnet)</button>
           </div>
         `;
       } else if (key === 'pkg_install') {
@@ -13024,10 +13034,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
         `;
       } else if (key === 'dufs_url') {
-        titleEl.textContent = 'WebDAV Network Share';
-        descEl.textContent = 'Browse files right inside MAXNET or connect desktop/mobile WebDAV clients over your LAN.';
-        const host = window.location.hostname || '10.0.0.1';
-        const port = document.getElementById('dufsPortInput')?.value || 5000;
+        titleEl.textContent = 'WebDAV & Port 5000 Explorer';
+        descEl.textContent = 'Open the standalone Port 5000 explorer at wire speed or mount via WebDAV.';
+        const cfg = window._dufsConfigCache || {};
+        const host = cfg.share_ip || window.location.hostname || '10.0.0.1';
+        const port = document.getElementById('dufsPortInput')?.value || cfg.port || 5000;
         const webdavUrl = `http://${host}:${port}/`;
         if (saveBtn) setModalSaveLabel(saveBtn, 'DONE');
         bodyEl.innerHTML = `
@@ -13035,7 +13046,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <span style="font-size:13px; font-weight:700; color:var(--mn-accent); font-family:var(--font-mono); word-break:break-all;">${webdavUrl}</span>
             <div style="display:flex; gap:6px;">
               <button type="button" class="mn-btn" style="height:32px; padding:0 12px; font-size:12px;" onclick="navigator.clipboard.writeText('${webdavUrl}'); if(typeof showToast==='function')showToast('Copied WebDAV URL','success');">Copy</button>
-              <button type="button" class="mn-btn mn-btn-primary" style="height:32px; padding:0 12px; font-size:12px;" onclick="closeSettingModal(); openDufsFileManager();">Open in MAXNET</button>
+              <button type="button" class="mn-btn mn-btn-primary" style="height:32px; padding:0 12px; font-size:12px;" onclick="closeSettingModal(); openDufsPortal();">Open Port ${port} UI</button>
             </div>
           </div>
           <div style="font-size:11.5px; color:var(--text-dim); line-height:1.5;">
@@ -13101,20 +13112,32 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
         `;
       } else if (key === 'dufs_auth') {
-        titleEl.textContent = 'WebDAV Access Authentication';
-        descEl.textContent = 'Configure login credentials for WebDAV and File Manager. Leave blank for open anonymous access.';
-        const curUser = (document.getElementById('dufsUserInput') ? document.getElementById('dufsUserInput').value : '') || '';
+        const dc = window._dufsConfigCache || {};
+        const hasAuth = !!dc.has_auth;
+        const curUser = (dc.user || document.getElementById('dufsUserInput')?.value || 'maxnet');
+        const curPass = (dc.pass || document.getElementById('dufsPassInput')?.value || '');
+        titleEl.textContent = 'Port 5000 & WebDAV Credentials';
+        descEl.textContent = 'Password protection is enabled automatically when USB storage plugs in. Use these credentials for Port 5000 and WebDAV.';
         bodyEl.innerHTML = `
+          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:9px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span style="font-size:11.5px; color:var(--text-dim);">Authentication Policy</span>
+            <span class="mn-pill ${hasAuth ? 'mn-pill-good' : 'mn-pill-warn'} mn-pill-mono">${hasAuth ? 'PROTECTED' : 'OPEN ACCESS'}</span>
+          </div>
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">WebDAV Username</label>
-            <input type="text" id="modalInput_dufs_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="Leave blank for open access" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_dufs_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="margin-top:10px;">
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">WebDAV Password</label>
-            <input type="password" id="modalInput_dufs_pass" class="mh-input" placeholder="Leave blank for open access" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="password" id="modalInput_dufs_pass" class="mh-input" value="${escapeHtml(curPass)}" placeholder="Enter password" style="flex:1; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_dufs_pass', this)">Show</button>
+              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="copyModalSecretValue('modalInput_dufs_pass', 'Copied Dufs password')">Copy</button>
+            </div>
           </div>
-          <div style="margin-top:12px; display:flex; gap:8px;">
-            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="document.getElementById('modalInput_dufs_user').value=''; document.getElementById('modalInput_dufs_pass').value=''; if(typeof showToast==='function')showToast('Fields cleared — tap Save to apply','info');">Clear Credentials (Open Access)</button>
+          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="resetDufsDefaultAuth()">Use Default Key (maxnet)</button>
+            <button type="button" class="mn-btn" style="height:34px; font-size:12px; color:#f59e0b;" onclick="disableDufsAuth()">Disable Password (Open Access)</button>
           </div>
         `;
       } else if (key === 'pppoe_client_creds') {
@@ -13678,132 +13701,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               </div>
             </div>
           </div>
-        `;
-      } else if (key === 'dufs_fm_mkdir') {
-        titleEl.textContent = 'New Folder';
-        descEl.textContent = 'Create a new directory inside the current USB storage folder.';
-        if (saveBtn) setModalSaveLabel(saveBtn, 'CREATE');
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Folder Name</label>
-            <input type="text" id="modalInput_dufs_fm_mkdir" class="mh-input" placeholder="e.g. Backups" style="width:100%; padding:9px 12px; font-size:13px;">
-          </div>
-        `;
-      } else if (key === 'dufs_fm_newfile') {
-        titleEl.textContent = 'Create New File';
-        descEl.textContent = 'Create a plain text, config, or script file inside the current folder.';
-        if (saveBtn) setModalSaveLabel(saveBtn, 'CREATE');
-        bodyEl.innerHTML = `
-          <div style="display:flex; flex-direction:column; gap:10px;">
-            <div>
-              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">File Name</label>
-              <input type="text" id="modalInput_dufs_fm_newfile" class="mh-input" placeholder="e.g. notes.txt" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-            </div>
-            <div>
-              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Initial Content (Optional)</label>
-              <textarea id="modalInput_dufs_fm_content" class="mh-input" rows="5" placeholder="File contents..."></textarea>
-            </div>
-          </div>
-        `;
-      } else if (key === 'dufs_fm_rename') {
-        const curName = (window._dufsFmModalTargetPath || '').split('/').pop() || '';
-        titleEl.textContent = 'Rename Item';
-        descEl.textContent = 'Enter the updated name for this file or folder.';
-        if (saveBtn) setModalSaveLabel(saveBtn, 'RENAME');
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">New Name</label>
-            <input type="text" id="modalInput_dufs_fm_rename" class="mh-input" value="${escapeHtml(curName)}" style="width:100%; padding:9px 12px; font-size:13px;">
-          </div>
-        `;
-      } else if (key === 'dufs_fm_edit') {
-        const fname = (window._dufsFmModalTargetPath || '').split('/').pop() || 'file.txt';
-        const canSave = window._dufsFmState?.allowUpload !== false;
-        titleEl.textContent = fname;
-        descEl.textContent = canSave ? 'View or edit text file directly inside MAXNET storage browser.' : 'Read-only preview.';
-        if (saveBtn) {
-          setModalSaveLabel(saveBtn, canSave ? 'SAVE' : 'CLOSE');
-        }
-        bodyEl.innerHTML = `
-          <textarea id="modalInput_dufs_fm_edit" class="mh-input" rows="12" ${canSave ? '' : 'readonly'} style="font-size:12px; font-family:var(--font-mono); line-height:1.45;">${escapeHtml(window._dufsFmModalPreviewText || '')}</textarea>
-        `;
-      } else if (key === 'dufs_fm_transfer') {
-        const mode = window._dufsFmTransferMode === 'move' ? 'move' : 'copy';
-        const items = Array.isArray(window._dufsFmTransferItems) ? window._dufsFmTransferItems : [];
-        titleEl.textContent = mode === 'move' ? `Move ${items.length} Item${items.length === 1 ? '' : 's'}` : `Copy ${items.length} Item${items.length === 1 ? '' : 's'}`;
-        descEl.textContent = `Choose the destination folder on USB storage to ${mode} selected files or folders.`;
-        if (saveBtn) setModalSaveLabel(saveBtn, mode === 'move' ? 'MOVE HERE' : 'COPY HERE');
-        bodyEl.innerHTML = `
-          <div style="display:flex; flex-direction:column; gap:10px;">
-            <div style="padding:8px 11px; border-radius:10px; background:var(--card-inner); border:1px solid var(--border-main); font-size:12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-              <span style="color:var(--text-dim);">Destination</span>
-              <span id="dufsFmPickerPathLabel" style="font-family:var(--font-mono); font-weight:700; color:var(--mn-accent);">/</span>
-            </div>
-            <div style="display:flex; gap:6px;">
-              <input type="text" id="dufsFmPickerNewFolderInput" class="mh-input" placeholder="New folder name in destination..." style="flex:1; padding:7px 10px; font-size:12px;">
-              <button type="button" class="mn-btn" style="height:34px; padding:0 12px; font-size:12px; flex-shrink:0;" onclick="createDufsFmPickerFolder()">+ Folder</button>
-            </div>
-            <div id="dufsFmPickerList" class="dufs-fm-picker-list">
-              <div class="mn-empty-state">Loading folders...</div>
-            </div>
-          </div>
-        `;
-        setTimeout(() => loadDufsFmPickerDir(window._dufsFmPickerPath || ''), 20);
-      } else if (key === 'dufs_fm_info') {
-        const st = window._dufsFmState || {};
-        const modeTxt = st.allowUpload && st.allowDelete
-          ? 'Read & Write (Upload + Delete)'
-          : (st.allowUpload ? 'Upload Only (No Delete)' : 'Read-Only');
-        const capTxt = st.totalSpace && st.totalSpace !== '--'
-          ? `${st.totalSpace} total • ${st.freeSpace || '--'} free${st.usedPct && st.usedPct !== '--' ? ' (' + st.usedPct + ' used)' : ''}`
-          : 'Mounted';
-        const davUrl = `http://${st.shareIp || window.location.hostname || '10.0.0.1'}:${st.port || 5000}/`;
-        titleEl.textContent = 'Storage Info';
-        descEl.textContent = st.mounted ? 'Connected USB disk details and File Manager quota.' : 'Router local storage details.';
-        if (saveBtn) setModalSaveLabel(saveBtn, 'CLOSE');
-        bodyEl.innerHTML = `
-          <div style="display:flex; flex-direction:column; gap:10px;">
-            <div style="padding:12px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-              <div>
-                <div style="font-size:13px; font-weight:700; color:var(--text-main);">${st.mounted ? 'Connected USB Storage' : 'Router Local Storage'}</div>
-                <div style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono); margin-top:2px;">${escapeHtml(st.mountPath || '/mnt/storage')}</div>
-              </div>
-              <span class="mn-pill ${st.running ? 'mn-pill-good' : 'mn-pill-neutral'}">${st.running ? 'ONLINE' : 'STOPPED'}</span>
-            </div>
-            <div style="padding:10px 14px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main); font-size:12px; display:flex; flex-direction:column; gap:6px;">
-              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Capacity</span><span style="font-family:var(--font-mono); font-weight:700;">${escapeHtml(capTxt)}</span></div>
-              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">Access Mode</span><span style="font-weight:600;">${escapeHtml(modeTxt)}</span></div>
-              <div style="display:flex; justify-content:space-between; gap:8px;"><span style="color:var(--text-dim);">WebDAV URL</span><span style="font-family:var(--font-mono); font-weight:600; color:var(--mn-accent); word-break:break-all;">${escapeHtml(davUrl)}</span></div>
-            </div>
-          </div>
-        `;
-      } else if (key === 'dufs_fm_media') {
-        const rel = window._dufsFmModalTargetPath || '';
-        const fname = rel.split('/').pop() || 'preview';
-        const tok = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
-        const tokQ = tok ? `&token=${encodeURIComponent(tok)}` : '';
-        const fallbackUrl = `/cgi-bin/files?action=preview&path=${encodeURIComponent(rel)}${tokQ}`;
-        const streamUrl = `${window.location.protocol}//${window.location.hostname}:7682/files/stream?path=${encodeURIComponent(rel)}${tokQ}`;
-        const dlUrl = `/cgi-bin/files?action=download&path=${encodeURIComponent(rel)}${tokQ}`;
-        titleEl.textContent = fname;
-        descEl.textContent = 'USB Storage Media Stream (Instant Seek Enabled)';
-        if (saveBtn) setModalSaveLabel(saveBtn, 'CLOSE');
-        let mediaHtml = '';
-        if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(fname)) {
-          mediaHtml = `<img src="${fallbackUrl}" alt="${escapeHtml(fname)}" style="max-width:100%; max-height:380px; border-radius:10px; display:block; margin:0 auto; object-fit:contain;">`;
-        } else if (/\.(mp4|m4v|mkv|webm|mov|3gp)$/i.test(fname)) {
-          mediaHtml = `
-            <video id="dufsFmMediaPlayer" src="${streamUrl}" controls autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${fallbackUrl}';}" style="width:100%; max-height:64vh; border-radius:10px; background:#000; display:block;"></video>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
-              <span style="font-size:11px; color:var(--text-dim);">HTTP 206 progressive range streaming</span>
-              <a href="${dlUrl}" download="${escapeHtml(fname)}" class="mn-btn" style="height:28px; padding:0 10px; font-size:11px; text-decoration:none;">Download File</a>
-            </div>
-          `;
-        } else {
-          mediaHtml = `<audio id="dufsFmMediaPlayer" src="${streamUrl}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${fallbackUrl}';}" style="width:100%;"></audio>`;
-        }
-        bodyEl.innerHTML = `
-          <div style="padding:8px; border-radius:12px; background:var(--card-inner); border:1px solid var(--border-main);">${mediaHtml}</div>
         `;
       } else if (key === 'dhcp_retention_days') {
         titleEl.textContent = 'DHCP Client History Retention';
@@ -14712,12 +14609,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('confirmPasswordInput')) document.getElementById('confirmPasswordInput').value = confP;
         if (typeof changeAdminPassword === 'function') changeAdminPassword();
       } else if (currentModalKey === 'smb_credentials') {
-        const u = (document.getElementById('modalInput_smb_user').value || 'max').trim();
+        const u = (document.getElementById('modalInput_smb_user').value || 'maxnet').trim();
         const p = document.getElementById('modalInput_smb_pass').value;
+        if (!u || !p) {
+          showToast('Enter both username and password, or click Reset to Default Key', 'error');
+          return;
+        }
         if (document.getElementById('smbUsernameInput')) document.getElementById('smbUsernameInput').value = u;
         if (document.getElementById('smbPasswordInput')) document.getElementById('smbPasswordInput').value = p;
-        const disp = document.getElementById('disp_smb_creds');
-        if (disp) disp.textContent = `User: ${u} • Password configured`;
+        const disp = document.getElementById('disp_smb_user_desc');
+        if (disp) disp.textContent = `Protected • User "${u}" • Updating...`;
         if (typeof saveSmbCredentials === 'function') saveSmbCredentials();
       } else if (currentModalKey === 'pkg_install') {
         const pkg = (document.getElementById('modalInput_pkg_name').value || '').trim();
@@ -14901,9 +14802,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (currentModalKey === 'dufs_auth') {
         const user = (document.getElementById('modalInput_dufs_user')?.value || '').trim();
         const pass = (document.getElementById('modalInput_dufs_pass')?.value || '').trim();
+        if (!user && !pass) {
+          if (typeof disableDufsAuth === 'function') disableDufsAuth();
+          return;
+        }
+        if (!user || !pass) {
+          showToast('Both username and password are required (or click Disable Password)', 'error');
+          return;
+        }
         if (document.getElementById('dufsUserInput')) document.getElementById('dufsUserInput').value = user;
         if (document.getElementById('dufsPassInput')) document.getElementById('dufsPassInput').value = pass;
-        saveDufsConfig();
+        saveDufsConfig({ auth_action: 'set', user, pass });
       } else if (currentModalKey === 'pppoe_client_creds') {
         const u = (document.getElementById('modalInput_pppoe_user')?.value || '').trim();
         const p = document.getElementById('modalInput_pppoe_pass')?.value || '';
@@ -15184,39 +15093,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const hidden = document.getElementById('autoRebootTime');
         if (hidden) hidden.value = chosen;
         await saveScheduledAutoReboot(true, chosen);
-      } else if (currentModalKey === 'dufs_fm_mkdir') {
-        const name = (document.getElementById('modalInput_dufs_fm_mkdir')?.value || '').trim().replace(/[\\/]/g, '');
-        if (!name) {
-          showToast('Folder name is required', 'error');
-          return;
-        }
-        await createDufsFmFolder(name);
-      } else if (currentModalKey === 'dufs_fm_newfile') {
-        const name = (document.getElementById('modalInput_dufs_fm_newfile')?.value || '').trim().replace(/[\\/]/g, '');
-        const content = document.getElementById('modalInput_dufs_fm_content')?.value || '';
-        if (!name) {
-          showToast('File name is required', 'error');
-          return;
-        }
-        await saveDufsFmNewFile(name, content);
-      } else if (currentModalKey === 'dufs_fm_rename') {
-        const newName = (document.getElementById('modalInput_dufs_fm_rename')?.value || '').trim().replace(/[\\/]/g, '');
-        const srcPath = window._dufsFmModalTargetPath || '';
-        if (!newName) {
-          showToast('New name is required', 'error');
-          return;
-        }
-        await renameDufsFmItem(srcPath, newName);
-      } else if (currentModalKey === 'dufs_fm_edit') {
-        if (window._dufsFmState?.allowUpload !== false) {
-          const targetPath = window._dufsFmModalTargetPath || '';
-          const content = document.getElementById('modalInput_dufs_fm_edit')?.value ?? '';
-          await saveDufsFmEditedFile(targetPath, content);
-        }
-      } else if (currentModalKey === 'dufs_fm_transfer') {
-        await executeDufsFmBulkTransfer();
-      } else if (currentModalKey === 'dufs_fm_media' || currentModalKey === 'dufs_fm_info') {
-        // Closed cleanly
       } else if (currentModalKey.startsWith('rem_node_')) {
         const ok = await saveRemNodeFieldModal(currentModalKey);
         if (!ok) return;
@@ -17417,18 +17293,44 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
-    /* ==================== DUFS WEBDAV & STORAGE CONTROLLER ==================== */
+    /* ==================== DUFS WEBDAV & PORT 5000 STORAGE CONTROLLER ==================== */
+    function toggleModalSecretVisibility(inputId, btn) {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      const toText = el.type === 'password';
+      el.type = toText ? 'text' : 'password';
+      if (btn) btn.textContent = toText ? 'Hide' : 'Show';
+    }
+
+    function copyModalSecretValue(inputId, msg) {
+      const el = document.getElementById(inputId);
+      const val = el ? String(el.value || '') : '';
+      if (!val) {
+        if (typeof showToast === 'function') showToast('Nothing to copy yet', 'info');
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(() => {
+          if (typeof showToast === 'function') showToast(msg || 'Copied to clipboard', 'success');
+        }).catch(() => fallbackCopyText(val, msg || 'Copied to clipboard'));
+      } else {
+        fallbackCopyText(val, msg || 'Copied to clipboard');
+      }
+    }
+
     async function loadDufsConfig() {
       try {
         const res = await apiFetch('/cgi-bin/device?action=dufs_get');
         if (!res.ok) return;
         const data = await res.json();
         if (data && data.status === 'ok') {
+          window._dufsConfigCache = data;
           const port = data.port || 5000;
           const path = data.path || '/mnt/storage';
           const allowUp = data.allow_upload !== false;
           const allowDel = data.allow_delete !== false;
           const user = data.user || '';
+          const pass = data.pass || '';
           const hasAuth = !!data.has_auth;
 
           if (document.getElementById('dufsPortInput')) document.getElementById('dufsPortInput').value = port;
@@ -17436,9 +17338,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = allowUp ? 'true' : 'false';
           if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = allowDel ? 'true' : 'false';
           if (document.getElementById('dufsUserInput')) document.getElementById('dufsUserInput').value = user;
+          if (document.getElementById('dufsPassInput')) document.getElementById('dufsPassInput').value = pass;
 
           const dispPort = document.getElementById('disp_dufs_port');
-          if (dispPort) dispPort.textContent = `Port ${port} (Standard WebDAV)`;
+          if (dispPort) dispPort.textContent = `Port ${port} (Standalone Web Explorer & WebDAV)`;
 
           const dispPath = document.getElementById('disp_dufs_path');
           if (dispPath) dispPath.textContent = `${path} (Storage Mount)`;
@@ -17452,17 +17355,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const dispAuth = document.getElementById('disp_dufs_auth');
           if (dispAuth) {
-            dispAuth.textContent = hasAuth ? `Protected: User "${user || 'root'}" (Auth Required)` : 'Open Access (No Password Required)';
+            dispAuth.textContent = hasAuth
+              ? `Protected: User "${user || 'maxnet'}" • Tap to view or change password`
+              : 'Open Access (Warning: No Password Required)';
           }
 
           const host = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
           const webdavUrl = data.url || `http://${host}:${port}/`;
 
           const urlText = document.getElementById('dufsWebdavUrlText');
-          if (urlText) urlText.innerHTML = `<strong>${escapeHtml(webdavUrl)}</strong> &bull; Tap to copy or view connection instructions`;
-
-          const openBtn = document.getElementById('dufsOpenBtn');
-          if (openBtn && openBtn.tagName === 'A') openBtn.href = webdavUrl;
+          if (urlText) urlText.innerHTML = `<strong>${escapeHtml(webdavUrl)}</strong> &bull; Tap to copy or open Port ${port} UI`;
 
           const isEnabled = !!data.enabled;
           const isRunning = data.running !== undefined ? !!data.running : isEnabled;
@@ -17471,7 +17373,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const browsePill = document.getElementById('dufsBrowsePill');
           if (browsePill) {
-            browsePill.textContent = (isEnabled && isRunning) ? 'Open' : 'Stopped';
+            browsePill.textContent = (isEnabled && isRunning) ? `:${port} Live` : 'Stopped';
             browsePill.className = (isEnabled && isRunning)
               ? 'mn-pill mn-pill-good mn-pill-mono'
               : 'mn-pill mn-pill-neutral mn-pill-mono';
@@ -17480,17 +17382,42 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const subBanner = document.getElementById('dufsServiceSub');
           if (subBanner) {
             if (isEnabled && isRunning) {
-              subBanner.textContent = `Active on Port ${port} • WebDAV & Browser File Explorer`;
+              subBanner.textContent = `Active on Port ${port} • Wire-speed standalone explorer${hasAuth ? ' (Password Protected)' : ''}`;
             } else if (isEnabled && !isRunning) {
-              subBanner.textContent = data.mounted === false ? 'Waiting for USB storage mount or starting service...' : 'Configured but daemon not listening';
+              subBanner.textContent = data.mounted === false ? 'Waiting for USB storage mount (auto-starts on plug-in)...' : 'Configured but daemon not listening';
             } else {
-              subBanner.textContent = 'Disabled • Local WebDAV storage server & browser file manager';
+              subBanner.textContent = `Disabled • Standalone Port ${port} file explorer & WebDAV server`;
             }
           }
         }
       } catch (e) {
         console.warn('loadDufsConfig error:', e);
       }
+    }
+
+    function openDufsPortal() {
+      const cfg = window._dufsConfigCache || {};
+      const host = cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+      const port = parseInt(document.getElementById('dufsPortInput')?.value, 10) || cfg.port || 5000;
+      const targetUrl = `http://${host}:${port}/`;
+      if (cfg.running === false && !cfg.enabled) {
+        if (typeof customConfirm === 'function') {
+          customConfirm(
+            `Dufs Port ${port} explorer is stopped. Start the service now and open ${targetUrl}?`,
+            'Start Dufs Explorer',
+            'Start Service'
+          ).then(async (ok) => {
+            if (!ok) return;
+            await toggleDufsService(true);
+            const w = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+            if (!w && typeof showToast === 'function') {
+              showToast(`Dufs started — open ${targetUrl}`, 'success');
+            }
+          });
+          return;
+        }
+      }
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     }
 
     async function toggleDufsService(enabled) {
@@ -17517,775 +17444,80 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       await loadDufsConfig();
     }
 
-    async function saveDufsConfig() {
+    async function saveDufsConfig(extraPayload = null) {
       const port = parseInt(document.getElementById('dufsPortInput')?.value, 10) || 5000;
       const path = (document.getElementById('dufsPathInput')?.value || '/mnt/storage').trim();
       const allow_upload = document.getElementById('dufsAllowUpload')?.value === 'true';
       const allow_delete = document.getElementById('dufsAllowDelete')?.value === 'true';
-      const user = (document.getElementById('dufsUserInput')?.value || '').trim();
-      const pass = (document.getElementById('dufsPassInput')?.value || '').trim();
+      const payload = { port, path, allow_upload, allow_delete };
+      if (extraPayload && typeof extraPayload === 'object') {
+        Object.assign(payload, extraPayload);
+      }
 
       try {
         const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            port,
-            path,
-            allow_upload,
-            allow_delete,
-            user,
-            pass
-          })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          if (typeof showToast === 'function') showToast('Dufs WebDAV & File Manager updated!', 'success');
-          loadDufsConfig();
+          if (typeof showToast === 'function') showToast('Dufs Port 5000 & WebDAV settings updated!', 'success');
+          await loadDufsConfig();
         } else {
-          if (typeof showToast === 'function') showToast('Failed to save Dufs config', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to save Dufs config', 'error');
         }
       } catch (e) {
         if (typeof showToast === 'function') showToast('Error saving Dufs: ' + e.message, 'error');
       }
     }
 
-    /* ==================== EMBEDDED MAXNET FILE MANAGER (DUFS IN-APP) ==================== */
-    window._dufsFmState = {
-      path: '',
-      query: '',
-      paths: [],
-      selected: new Set(),
-      running: false,
-      enabled: false,
-      mounted: false,
-      mountPath: '/mnt/storage',
-      totalSpace: '--',
-      freeSpace: '--',
-      usedPct: '--',
-      shareIp: '',
-      port: 5000,
-      allowUpload: true,
-      allowDelete: true,
-      dropBound: false
-    };
-
-    function getDufsFmPathFromHash(hashStr) {
-      const raw = String(hashStr || '');
-      if (!raw.includes('&path=')) return '';
+    async function resetDufsDefaultAuth() {
       try {
-        return decodeURIComponent(raw.split('&path=')[1].split('&')[0]).replace(/^\/+|\/+$/g, '');
-      } catch (e) {
-        return '';
-      }
-    }
-
-    function openDufsFileManager(startPath = '') {
-      if (typeof startPath === 'string') {
-        window._dufsFmState.path = startPath.replace(/^\/+|\/+$/g, '');
-      }
-      window._dufsFmState.query = '';
-      const searchEl = document.getElementById('dufsFmSearchInput');
-      if (searchEl) searchEl.value = '';
-      openSettingPage('acc-file-manager');
-    }
-
-    function dufsFmJoinPath(base, name) {
-      const b = String(base || '').replace(/^\/+|\/+$/g, '');
-      const n = String(name || '').replace(/^\/+|\/+$/g, '');
-      if (!b) return n;
-      if (!n) return b;
-      return `${b}/${n}`;
-    }
-
-    function dufsFmFormatTime(ms) {
-      if (!ms) return '';
-      try {
-        const d = new Date(Number(ms));
-        if (Number.isNaN(d.getTime())) return '';
-        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
-          d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      } catch (e) {
-        return '';
-      }
-    }
-
-    function dufsFmIsTextExt(name) {
-      return /\.(txt|log|conf|sh|md|csv|ini|yaml|yml|json|js|ts|css|html|xml)$/i.test(String(name || ''));
-    }
-
-    function dufsFmIsImageExt(name) {
-      return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(String(name || ''));
-    }
-
-    function dufsFmIsMediaExt(name) {
-      return /\.(mp4|m4v|mkv|webm|mov|3gp|mp3|wav|ogg|m4a|aac|flac)$/i.test(String(name || ''));
-    }
-
-    function bindDufsFmDropZone() {
-      const dz = document.getElementById('dufsFmDropZone');
-      if (!dz || window._dufsFmState.dropBound) return;
-      window._dufsFmState.dropBound = true;
-      dz.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        dz.classList.add('dufs-fm-drop-active');
-      });
-      dz.addEventListener('dragleave', () => {
-        dz.classList.remove('dufs-fm-drop-active');
-      });
-      dz.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dz.classList.remove('dufs-fm-drop-active');
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleDufsFmFileSelect(e.dataTransfer.files);
-        }
-      });
-    }
-
-    async function startDufsFromFileManager() {
-      await toggleDufsService(true);
-      await loadDufsFileManager();
-    }
-
-    function refreshDufsFileManager() {
-      loadDufsFileManager();
-    }
-
-    let _dufsFmSearchTimer = null;
-    function onDufsFmSearchInput(val, clearNow = false) {
-      const inp = document.getElementById('dufsFmSearchInput');
-      const clr = document.getElementById('dufsFmClearSearchBtn');
-      const next = clearNow ? '' : String(val || '');
-      if (clearNow && inp) inp.value = '';
-      if (clr) clr.style.display = next ? 'inline-block' : 'none';
-      window._dufsFmState.query = next.trim();
-      clearTimeout(_dufsFmSearchTimer);
-      _dufsFmSearchTimer = setTimeout(() => loadDufsFileManager(), clearNow ? 10 : 250);
-    }
-
-    function dufsFmGoPath(relPath, pushHistory = true) {
-      const prevPath = String(window._dufsFmState.path || '').replace(/^\/+|\/+$/g, '');
-      const nextPath = String(relPath || '').replace(/^\/+|\/+$/g, '');
-      window._dufsFmState.path = nextPath;
-      window._dufsFmState.query = '';
-      if (window._dufsFmState.selected instanceof Set) {
-        window._dufsFmState.selected.clear();
-      } else {
-        window._dufsFmState.selected = new Set();
-      }
-      updateDufsFmSelectionBar();
-      const inp = document.getElementById('dufsFmSearchInput');
-      const clr = document.getElementById('dufsFmClearSearchBtn');
-      if (inp) inp.value = '';
-      if (clr) clr.style.display = 'none';
-      if (pushHistory && window._currentSettingPage === 'acc-file-manager') {
-        const targetHash = '#setting=acc-file-manager' + (nextPath ? '&path=' + encodeURIComponent(nextPath) : '');
-        try {
-          if (window.location.hash !== targetHash && nextPath !== prevPath) {
-            history.pushState({ tab: 'settings', page: 'setting-detail', settingId: 'acc-file-manager', fmPath: nextPath }, '', targetHash);
-          } else {
-            history.replaceState({ tab: 'settings', page: 'setting-detail', settingId: 'acc-file-manager', fmPath: nextPath }, '', targetHash);
+        const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auth_action: 'reset_default' })
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (typeof showToast === 'function') showToast('Dufs reset to router default key (user: maxnet)', 'success');
+          await loadDufsConfig();
+          if (window._isSettingModalOpen && window._currentSettingModalKey === 'dufs_auth') {
+            openSettingModal('dufs_auth');
           }
-        } catch (e) {}
+        } else {
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset Dufs key', 'error');
+        }
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Error resetting Dufs auth: ' + e.message, 'error');
       }
-      loadDufsFileManager();
     }
 
-    function renderDufsFmBreadcrumbs() {
-      const bc = document.getElementById('dufsFmBreadcrumbs');
-      if (!bc) return;
-      const st = window._dufsFmState;
-      const rootLabel = (st.mountPath || '/mnt/storage').split('/').filter(Boolean).pop() || 'Storage';
-      const parts = (st.path || '').split('/').filter(Boolean);
-      let html = `<button type="button" class="dufs-fm-crumb${parts.length === 0 ? ' is-current' : ''}" onclick="dufsFmGoPath('')">${escapeHtml(rootLabel)}</button>`;
-      let acc = '';
-      parts.forEach((part, idx) => {
-        acc = dufsFmJoinPath(acc, part);
-        const isLast = idx === parts.length - 1;
-        const safeAcc = escapeHtml(acc).replace(/'/g, '&#39;');
-        html += `<span class="dufs-fm-crumb-sep">/</span>`;
-        html += `<button type="button" class="dufs-fm-crumb${isLast ? ' is-current' : ''}" onclick="dufsFmGoPath('${safeAcc}')">${escapeHtml(part)}</button>`;
-      });
-      if (st.query) {
-        html += `<span class="dufs-fm-crumb-sep">&bull;</span><span style="color:var(--mn-accent);font-weight:700;">Search: ${escapeHtml(st.query)}</span>`;
-      }
-      bc.innerHTML = html;
-    }
-
-    async function loadDufsFileManager() {
-      bindDufsFmDropZone();
-      const listEl = document.getElementById('dufsFmListContainer');
-      if (listEl) listEl.innerHTML = '<div class="mn-empty-state">Loading storage files...</div>';
-
-      const st = window._dufsFmState;
-      renderDufsFmBreadcrumbs();
-
+    async function disableDufsAuth() {
+      const ok = await customConfirm(
+        'Disable password protection on Port 5000 and WebDAV? Any device on your Wi-Fi or LAN will be able to access storage without logging in.',
+        'Enable Open Access?',
+        'Disable Password',
+        true
+      );
+      if (!ok) return;
       try {
-        let url = `/cgi-bin/files?action=list&path=${encodeURIComponent(st.path || '')}`;
-        if (st.query) url += `&q=${encodeURIComponent(st.query)}`;
-        const res = await apiFetch(url);
+        const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auth_action: 'open' })
+        });
         const data = await res.json();
-        if (!res.ok || data.status === 'error') {
-          throw new Error(data.message || 'Unable to load storage files');
+        if (data && data.status === 'ok') {
+          if (typeof showToast === 'function') showToast('Open access enabled on Dufs Port 5000', 'info');
+          await loadDufsConfig();
+          closeSettingModal();
+        } else {
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to disable Dufs auth', 'error');
         }
-
-        st.running = !!data.running;
-        st.enabled = !!data.enabled;
-        st.mounted = !!data.mounted;
-        st.mountPath = data.mount_path || st.mountPath;
-        st.totalSpace = data.total_space || '--';
-        st.freeSpace = data.free_space || '--';
-        st.usedPct = data.used_pct || '--';
-        st.shareIp = data.share_ip || window.location.hostname || '';
-        st.port = data.port || 5000;
-        st.allowUpload = data.allow_upload !== false;
-        st.allowDelete = data.allow_delete !== false;
-        st.paths = Array.isArray(data.paths) ? data.paths : [];
-
-        const statusBadge = document.getElementById('dufsFmStatusBadge');
-        const disNotice = document.getElementById('dufsFmDisabledNotice');
-        const btnUp = document.getElementById('dufsFmBtnUpload');
-        const btnDir = document.getElementById('dufsFmBtnNewFolder');
-        const btnFile = document.getElementById('dufsFmBtnNewFile');
-        const btnSelAll = document.getElementById('dufsFmBtnSelectAll');
-
-        if (statusBadge) {
-          statusBadge.textContent = st.running ? 'ONLINE' : 'STOPPED';
-          statusBadge.className = st.running ? 'card-badge emerald' : 'card-badge';
-        }
-        if (disNotice) disNotice.style.display = st.running ? 'none' : 'flex';
-        if (btnUp) btnUp.style.display = (st.running && st.allowUpload) ? 'inline-flex' : 'none';
-        if (btnDir) btnDir.style.display = (st.running && st.allowUpload) ? 'inline-flex' : 'none';
-        if (btnFile) btnFile.style.display = (st.running && st.allowUpload) ? 'inline-flex' : 'none';
-        if (btnSelAll) btnSelAll.style.display = (st.running && st.paths.length > 0) ? 'inline-flex' : 'none';
-
-        if (!(st.selected instanceof Set)) st.selected = new Set();
-        const visibleSet = new Set(st.paths.map(p => st.query ? String(p.name || '').replace(/^\/+|\/+$/g, '') : dufsFmJoinPath(st.path, String(p.name || ''))));
-        st.selected.forEach(p => { if (!visibleSet.has(p)) st.selected.delete(p); });
-
-        renderDufsFmBreadcrumbs();
-        renderDufsFmList();
-        updateDufsFmSelectionBar();
-      } catch (err) {
-        if (listEl) {
-          listEl.innerHTML = `<div class="mn-empty-state" style="color:#ef4444;">${escapeHtml(err.message || 'Unable to load files.')}</div>`;
-        }
-      }
-    }
-
-    function getDufsFmVisibleItemPaths() {
-      const st = window._dufsFmState;
-      return (st.paths || []).map(item => {
-        const name = String(item.name || '');
-        return st.query ? name.replace(/^\/+|\/+$/g, '') : dufsFmJoinPath(st.path, name);
-      }).filter(Boolean);
-    }
-
-    function updateDufsFmSelectionBar() {
-      const st = window._dufsFmState;
-      if (!(st.selected instanceof Set)) st.selected = new Set();
-      const count = st.selected.size;
-      const bar = document.getElementById('dufsFmSelectionBar');
-      const lbl = document.getElementById('dufsFmSelCount');
-      const copyBtn = document.getElementById('dufsFmSelCopyBtn');
-      const moveBtn = document.getElementById('dufsFmSelMoveBtn');
-      const delBtn = document.getElementById('dufsFmSelDeleteBtn');
-      const btnSelAll = document.getElementById('dufsFmBtnSelectAll');
-      const totalItems = (st.paths || []).length;
-
-      if (bar) bar.style.display = (st.running && count > 0) ? 'flex' : 'none';
-      if (lbl) lbl.textContent = `${count} selected`;
-      if (copyBtn) copyBtn.style.display = st.allowUpload ? 'inline-flex' : 'none';
-      if (moveBtn) moveBtn.style.display = (st.allowUpload && st.allowDelete) ? 'inline-flex' : 'none';
-      if (delBtn) delBtn.style.display = st.allowDelete ? 'inline-flex' : 'none';
-      if (btnSelAll) {
-        const allSel = totalItems > 0 && count === totalItems;
-        btnSelAll.classList.toggle('is-primary', allSel);
-        const span = btnSelAll.querySelector('span');
-        if (span) span.textContent = allSel ? 'Deselect All' : 'Select All';
-      }
-    }
-
-    function toggleDufsFmSelect(relPath, isChecked) {
-      const st = window._dufsFmState;
-      if (!(st.selected instanceof Set)) st.selected = new Set();
-      const norm = String(relPath || '').replace(/^\/+|\/+$/g, '');
-      if (!norm) return;
-      if (isChecked) st.selected.add(norm);
-      else st.selected.delete(norm);
-      renderDufsFmList();
-      updateDufsFmSelectionBar();
-    }
-
-    function toggleDufsFmSelectAll() {
-      const st = window._dufsFmState;
-      if (!(st.selected instanceof Set)) st.selected = new Set();
-      const allPaths = getDufsFmVisibleItemPaths();
-      if (allPaths.length === 0) return;
-      if (st.selected.size === allPaths.length) {
-        st.selected.clear();
-      } else {
-        allPaths.forEach(p => st.selected.add(p));
-      }
-      renderDufsFmList();
-      updateDufsFmSelectionBar();
-    }
-
-    function clearDufsFmSelection() {
-      if (window._dufsFmState.selected instanceof Set) {
-        window._dufsFmState.selected.clear();
-      } else {
-        window._dufsFmState.selected = new Set();
-      }
-      renderDufsFmList();
-      updateDufsFmSelectionBar();
-    }
-
-    function renderDufsFmList() {
-      const listEl = document.getElementById('dufsFmListContainer');
-      if (!listEl) return;
-      const st = window._dufsFmState;
-      if (!st.running) {
-        listEl.innerHTML = '<div class="mn-empty-state">Dufs service is currently stopped. Click Start Service above to browse files.</div>';
-        return;
-      }
-
-      const items = [...(st.paths || [])].sort((a, b) => {
-        const ad = String(a.path_type || '').toLowerCase().includes('dir') ? 0 : 1;
-        const bd = String(b.path_type || '').toLowerCase().includes('dir') ? 0 : 1;
-        if (ad !== bd) return ad - bd;
-        return String(a.name || '').localeCompare(String(b.name || ''));
-      });
-
-      if (items.length === 0) {
-        listEl.innerHTML = `<div class="mn-empty-state">${st.query ? 'No matching files or folders found.' : 'This folder is empty. Upload files or create a new folder.'}</div>`;
-        return;
-      }
-
-      const iconFolder = '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-      const iconFile = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
-      const iconDownload = '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
-      const iconEdit = '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
-      const iconTrash = '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
-
-      let rowsHtml = '';
-      if (st.path && !st.query) {
-        const upPath = st.path.split('/').slice(0, -1).join('/');
-        const safeUp = escapeHtml(upPath).replace(/'/g, '&#39;');
-        rowsHtml += `
-          <div class="setting-row-item setting-clickable-row" onclick="dufsFmGoPath('${safeUp}')">
-            <div style="display:flex; align-items:center; gap:12px; min-width:0; flex:1;">
-              <div class="dufs-fm-row-icon"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></div>
-              <div class="setting-label-col">
-                <span class="setting-label-bold">.. (Parent Folder)</span>
-                <span class="setting-label-sub">Back up one level</span>
-              </div>
-            </div>
-          </div>`;
-      }
-
-      rowsHtml += items.map(item => {
-        const isDir = String(item.path_type || '').toLowerCase().includes('dir');
-        const name = String(item.name || '');
-        const itemPath = st.query ? name.replace(/^\/+|\/+$/g, '') : dufsFmJoinPath(st.path, name);
-        const safeItemPath = escapeHtml(itemPath).replace(/'/g, '&#39;');
-        const isSel = st.selected instanceof Set && st.selected.has(itemPath);
-        const sizeLabel = isDir ? 'Folder' : (typeof fmtBytes === 'function' ? fmtBytes(Number(item.size) || 0) : `${item.size || 0} B`);
-        const timeLabel = dufsFmFormatTime(item.mtime);
-        const meta = [sizeLabel, timeLabel].filter(Boolean).join(' • ');
-
-        return `
-          <div class="setting-row-item setting-clickable-row${isSel ? ' is-fm-selected' : ''}" onclick="openDufsFmItem('${safeItemPath}', ${isDir})">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-              <label class="dufs-fm-check" onclick="event.stopPropagation()" title="Select item">
-                <input type="checkbox" ${isSel ? 'checked' : ''} onchange="toggleDufsFmSelect('${safeItemPath}', this.checked)">
-                <span></span>
-              </label>
-              <div class="dufs-fm-row-icon${isDir ? ' is-dir' : ''}">${isDir ? iconFolder : iconFile}</div>
-              <div class="setting-label-col" style="min-width:0;">
-                <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(name)}</span>
-                <span class="setting-label-sub">${escapeHtml(meta)}</span>
-              </div>
-            </div>
-            <div class="dufs-fm-item-actions" onclick="event.stopPropagation()">
-              ${!isDir ? `<button type="button" class="dufs-fm-mini-btn" title="Download" onclick="downloadDufsFmItem('${safeItemPath}', false)">${iconDownload}</button>` : ''}
-              ${(st.allowUpload && st.allowDelete) ? `<button type="button" class="dufs-fm-mini-btn" title="Rename" onclick="promptDufsFmRename('${safeItemPath}')">${iconEdit}</button>` : ''}
-              ${st.allowDelete ? `<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" onclick="deleteDufsFmItem('${safeItemPath}')">${iconTrash}</button>` : ''}
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      listEl.innerHTML = rowsHtml;
-    }
-
-    async function openDufsFmItem(relPath, isDir) {
-      if (isDir) {
-        dufsFmGoPath(relPath);
-        return;
-      }
-      if (dufsFmIsTextExt(relPath)) {
-        try {
-          const res = await apiFetch(`/cgi-bin/files?action=preview&path=${encodeURIComponent(relPath)}`);
-          if (!res.ok) throw new Error('Unable to load file');
-          const txt = await res.text();
-          window._dufsFmModalTargetPath = relPath;
-          window._dufsFmModalPreviewText = txt;
-          openSettingModal('dufs_fm_edit');
-        } catch (e) {
-          showToast(e.message || 'Unable to preview file', 'error');
-        }
-        return;
-      }
-      if (dufsFmIsImageExt(relPath) || dufsFmIsMediaExt(relPath)) {
-        window._dufsFmModalTargetPath = relPath;
-        openSettingModal('dufs_fm_media');
-        return;
-      }
-      downloadDufsFmItem(relPath, false);
-    }
-
-    function downloadDufsFmItem(relPath, isZip = false) {
-      if (isZip) {
-        downloadDufsFmSelectedZip(relPath ? [relPath] : []);
-        return;
-      }
-      const tok = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
-      const qTok = tok ? `&token=${encodeURIComponent(tok)}` : '';
-      const url = `/cgi-bin/files?action=download&path=${encodeURIComponent(relPath || '')}${qTok}`;
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = '';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    }
-
-    function downloadDufsFmZip() {
-      downloadDufsFmSelectedZip();
-    }
-
-    async function downloadDufsFmSelectedZip(explicitItems) {
-      const items = Array.isArray(explicitItems) && explicitItems.length > 0
-        ? explicitItems
-        : Array.from(window._dufsFmState?.selected || []);
-      if (items.length === 0) {
-        if (typeof showToast === 'function') showToast('Select files or folders first to download ZIP', 'warning');
-        return;
-      }
-      const archiveName = items.length === 1
-        ? `${items[0].split('/').pop() || 'archive'}.zip`
-        : `maxnet_selected_${items.length}.zip`;
-      const tok = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
-      const base = `${window.location.protocol}//${window.location.hostname}:7682`;
-      try {
-        if (typeof showToast === 'function') showToast(`Preparing ZIP for ${items.length} selected item(s)...`, 'info');
-        const checkRes = await fetch(`${base}/files/zip?check=1`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(tok ? { Authorization: `Bearer ${tok}` } : {})
-          },
-          body: JSON.stringify({ items, name: archiveName })
-        });
-        const checkData = await checkRes.json().catch(() => ({}));
-        if (!checkRes.ok || checkData.status !== 'ok' || !checkData.ticket) {
-          throw new Error(checkData.message || `ZIP check failed (${checkRes.status})`);
-        }
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = `${base}/files/zip`;
-        form.style.display = 'none';
-        const inp = document.createElement('input');
-        inp.type = 'hidden';
-        inp.name = 'ticket';
-        inp.value = checkData.ticket;
-        form.appendChild(inp);
-        document.body.appendChild(form);
-        form.submit();
-        form.remove();
-        clearDufsFmSelection();
       } catch (e) {
-        if (typeof showToast === 'function') showToast(e.message || 'Unable to create ZIP archive', 'error');
-      }
-    }
-
-    function promptDufsFmBulkTransfer(mode) {
-      const items = Array.from(window._dufsFmState?.selected || []);
-      if (items.length === 0) {
-        if (typeof showToast === 'function') showToast('Select files or folders first', 'warning');
-        return;
-      }
-      window._dufsFmTransferMode = mode === 'move' ? 'move' : 'copy';
-      window._dufsFmTransferItems = items;
-      window._dufsFmPickerPath = window._dufsFmState.path || '';
-      openSettingModal('dufs_fm_transfer');
-    }
-
-    async function loadDufsFmPickerDir(dirPath) {
-      const cleanDir = String(dirPath || '').replace(/^\/+|\/+$/g, '');
-      window._dufsFmPickerPath = cleanDir;
-      const lbl = document.getElementById('dufsFmPickerPathLabel');
-      const listEl = document.getElementById('dufsFmPickerList');
-      if (lbl) lbl.textContent = cleanDir ? `/${cleanDir}` : '/';
-      if (!listEl) return;
-      listEl.innerHTML = '<div class="mn-empty-state">Loading folders...</div>';
-      try {
-        const res = await apiFetch(`/cgi-bin/files?action=list&path=${encodeURIComponent(cleanDir)}`);
-        const data = await res.json();
-        const selectedSet = new Set(window._dufsFmTransferItems || []);
-        const dirs = (Array.isArray(data.paths) ? data.paths : []).filter(p => String(p.path_type || '').toLowerCase().includes('dir'));
-        const folderSvg = '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-        const upSvg = '<svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>';
-        let html = '';
-        if (cleanDir) {
-          const parent = cleanDir.split('/').slice(0, -1).join('/');
-          const safeParent = escapeHtml(parent).replace(/'/g, '&#39;');
-          html += `<div class="dufs-fm-picker-row" onclick="loadDufsFmPickerDir('${safeParent}')">${upSvg}<span>.. (Parent Folder)</span></div>`;
-        }
-        dirs.forEach(d => {
-          const next = dufsFmJoinPath(cleanDir, String(d.name || ''));
-          const safeNext = escapeHtml(next).replace(/'/g, '&#39;');
-          const blocked = Array.from(selectedSet).some(s => next === s || next.startsWith(`${s}/`));
-          html += `<div class="dufs-fm-picker-row" style="${blocked ? 'opacity:0.45;pointer-events:none;' : ''}" onclick="loadDufsFmPickerDir('${safeNext}')">${folderSvg}<span>${escapeHtml(d.name || '')}</span></div>`;
-        });
-        if (!html) {
-          html = '<div class="mn-empty-state">No subfolders here. Transferring directly into this folder.</div>';
-        }
-        listEl.innerHTML = html;
-      } catch (e) {
-        listEl.innerHTML = `<div class="mn-empty-state" style="color:#ef4444;">${escapeHtml(e.message || 'Unable to list folders')}</div>`;
-      }
-    }
-
-    async function createDufsFmPickerFolder() {
-      const inp = document.getElementById('dufsFmPickerNewFolderInput');
-      const name = (inp?.value || '').trim().replace(/[\\/]/g, '');
-      if (!name) {
-        if (typeof showToast === 'function') showToast('Enter a folder name', 'warning');
-        return;
-      }
-      const target = dufsFmJoinPath(window._dufsFmPickerPath || '', name);
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=mkdir', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: target })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Failed to create folder');
-        if (inp) inp.value = '';
-        await loadDufsFmPickerDir(target);
-      } catch (e) {
-        if (typeof showToast === 'function') showToast(e.message || 'Failed to create folder', 'error');
-      }
-    }
-
-    async function executeDufsFmBulkTransfer() {
-      const mode = window._dufsFmTransferMode === 'move' ? 'move' : 'copy';
-      const srcItems = Array.isArray(window._dufsFmTransferItems) ? window._dufsFmTransferItems : [];
-      const destDir = String(window._dufsFmPickerPath || '').replace(/^\/+|\/+$/g, '');
-      if (srcItems.length === 0) return;
-
-      const pairs = srcItems.map(src => ({
-        src,
-        dst: dufsFmJoinPath(destDir, src.split('/').pop() || '')
-      }));
-      try {
-        if (typeof showToast === 'function') showToast(`${mode === 'move' ? 'Moving' : 'Copying'} ${pairs.length} item(s)...`, 'info');
-        const res = await apiFetch(`/cgi-bin/files?action=${mode}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: pairs })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || `${mode} failed`);
-        if (typeof showToast === 'function') showToast(d.message || `${mode === 'move' ? 'Moved' : 'Copied'} successfully`, d.failed > 0 ? 'warning' : 'success');
-        clearDufsFmSelection();
-        await loadDufsFileManager();
-      } catch (e) {
-        if (typeof showToast === 'function') showToast(e.message || `${mode} failed`, 'error');
-      }
-    }
-
-    async function deleteDufsFmSelected() {
-      const items = Array.from(window._dufsFmState?.selected || []);
-      if (items.length === 0) return;
-      const msg = `Delete ${items.length} selected item${items.length === 1 ? '' : 's'} permanently from USB storage?`;
-      if (typeof customConfirm === 'function') {
-        const ok = await customConfirm(msg, 'Delete Selected Items', 'Delete', true);
-        if (!ok) return;
-      } else if (!confirm(msg)) {
-        return;
-      }
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paths: items })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Batch delete failed');
-        if (typeof showToast === 'function') showToast(d.message || `Deleted ${items.length} item(s)`, d.failed > 0 ? 'warning' : 'info');
-        clearDufsFmSelection();
-        await loadDufsFileManager();
-      } catch (e) {
-        if (typeof showToast === 'function') showToast(e.message || 'Delete failed', 'error');
-      }
-    }
-
-    function promptDufsFmNewFolder() {
-      openSettingModal('dufs_fm_mkdir');
-    }
-
-    function promptDufsFmNewFile() {
-      openSettingModal('dufs_fm_newfile');
-    }
-
-    function promptDufsFmRename(relPath) {
-      window._dufsFmModalTargetPath = relPath;
-      openSettingModal('dufs_fm_rename');
-    }
-
-    async function createDufsFmFolder(name) {
-      const target = dufsFmJoinPath(window._dufsFmState.path, name);
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=mkdir', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: target })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Failed to create folder');
-        showToast(`Created folder: ${name}`, 'success');
-        await loadDufsFileManager();
-      } catch (e) {
-        showToast(e.message || 'Failed to create folder', 'error');
-      }
-    }
-
-    async function saveDufsFmNewFile(name, content) {
-      const target = dufsFmJoinPath(window._dufsFmState.path, name);
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=newfile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: target, content })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Failed to create file');
-        showToast(`Created file: ${name}`, 'success');
-        await loadDufsFileManager();
-      } catch (e) {
-        showToast(e.message || 'Failed to create file', 'error');
-      }
-    }
-
-    async function saveDufsFmEditedFile(relPath, content) {
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=savefile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: relPath, content })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Failed to save file');
-        showToast(`Saved ${relPath.split('/').pop()}`, 'success');
-        await loadDufsFileManager();
-      } catch (e) {
-        showToast(e.message || 'Failed to save file', 'error');
-      }
-    }
-
-    async function renameDufsFmItem(srcPath, newName) {
-      const dir = srcPath.split('/').slice(0, -1).join('/');
-      const dstPath = dufsFmJoinPath(dir, newName);
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=rename', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ src: srcPath, dst: dstPath })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Rename failed');
-        showToast(`Renamed to ${newName}`, 'success');
-        await loadDufsFileManager();
-      } catch (e) {
-        showToast(e.message || 'Rename failed', 'error');
-      }
-    }
-
-    async function deleteDufsFmItem(relPath) {
-      const name = relPath.split('/').pop() || relPath;
-      if (typeof customConfirm === 'function') {
-        const ok = await customConfirm(`Delete "${name}" permanently from USB storage?`, 'Delete Item', 'Delete', true);
-        if (!ok) return;
-      } else if (!confirm(`Delete "${name}"?`)) {
-        return;
-      }
-      try {
-        const res = await apiFetch('/cgi-bin/files?action=delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: relPath })
-        });
-        const d = await res.json();
-        if (!res.ok || d.status !== 'ok') throw new Error(d.message || 'Delete failed');
-        showToast(`Deleted ${name}`, 'info');
-        await loadDufsFileManager();
-      } catch (e) {
-        showToast(e.message || 'Delete failed', 'error');
-      }
-    }
-
-    async function handleDufsFmFileSelect(fileList) {
-      const files = Array.from(fileList || []);
-      if (files.length === 0) return;
-      const bar = document.getElementById('dufsFmUploadBar');
-      const lbl = document.getElementById('dufsFmUploadLabel');
-      const pct = document.getElementById('dufsFmUploadPct');
-      const fill = document.getElementById('dufsFmUploadFill');
-      const tok = (typeof localStorage !== 'undefined' ? localStorage.getItem('maxnet_token') : '') || '';
-
-      if (bar) bar.style.display = 'block';
-      try {
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
-          const dstPath = dufsFmJoinPath(window._dufsFmState.path, file.name);
-          if (lbl) lbl.textContent = `Uploading ${file.name} (${i + 1}/${files.length})...`;
-          if (pct) pct.textContent = '0%';
-          if (fill) fill.style.width = '0%';
-
-          await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open('PUT', `/cgi-bin/files?action=upload&path=${encodeURIComponent(dstPath)}`, true);
-            if (tok) xhr.setRequestHeader('Authorization', `Bearer ${tok}`);
-            xhr.upload.onprogress = (ev) => {
-              if (ev.lengthComputable && ev.total > 0) {
-                const p = Math.round((ev.loaded * 100) / ev.total);
-                if (pct) pct.textContent = `${p}%`;
-                if (fill) fill.style.width = `${p}%`;
-              }
-            };
-            xhr.onload = () => {
-              try {
-                const d = JSON.parse(xhr.responseText || '{}');
-                if (xhr.status >= 200 && xhr.status < 300 && d.status === 'ok') resolve();
-                else reject(new Error(d.message || `Upload failed (${xhr.status})`));
-              } catch (e) {
-                reject(new Error(`Upload failed (${xhr.status})`));
-              }
-            };
-            xhr.onerror = () => reject(new Error('Network upload error'));
-            xhr.send(file);
-          });
-        }
-        showToast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''}`, 'success');
-      } catch (e) {
-        showToast(e.message || 'File upload failed', 'error');
-      } finally {
-        if (bar) bar.style.display = 'none';
-        await loadDufsFileManager();
+        if (typeof showToast === 'function') showToast('Error updating Dufs auth: ' + e.message, 'error');
       }
     }
 
@@ -20818,15 +20050,22 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             const shareName = data.share_name || 'Pendrive';
             shareAddrEl.textContent = data.share_url || `smb://${ip}/${shareName}`;
           }
+          window._smbConfigCache = data;
+          const smbUserInput = document.getElementById('smbUsernameInput');
+          if (smbUserInput) smbUserInput.value = data.username || 'maxnet';
           const guestToggle = document.getElementById('smbGuestToggle');
           if (guestToggle && data.guest_ok !== undefined) guestToggle.checked = !!data.guest_ok;
           const autoMountToggle = document.getElementById('smbAutoMountToggle');
           if (autoMountToggle && data.auto_mount !== undefined) autoMountToggle.checked = !!data.auto_mount;
           const userDescEl = document.getElementById('disp_smb_user_desc');
           if (userDescEl) {
-            userDescEl.textContent = data.guest_ok
-              ? `Open Guest Access Enabled • User: ${data.username || 'root'} • Click to set credentials`
-              : `Credentials Required (User: ${data.username || 'root'}) • Click to update password`;
+            if (data.guest_ok) {
+              userDescEl.textContent = `Open Guest Access Enabled • User: ${data.username || 'maxnet'} • Tap to manage`;
+            } else if (!data.is_custom_pass && data.default_key) {
+              userDescEl.textContent = `Protected • Default user "${data.username || 'maxnet'}" • Tap to view or copy key`;
+            } else {
+              userDescEl.textContent = `Protected • User "${data.username || 'maxnet'}" • Tap to update or reset`;
+            }
           }
           const masterToggle = document.getElementById('smbMasterToggle');
           if (masterToggle) masterToggle.checked = isUp;
@@ -20928,22 +20167,48 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           body: JSON.stringify({ action: 'set', username: user, password: pass })
         });
         const data = await res.json();
-        if (statusEl) {
-          if (data.status === 'ok') {
+        if (data.status === 'ok') {
+          if (statusEl) {
             statusEl.style.color = '#10b981';
             statusEl.innerText = data.message || 'Credentials saved and Samba restarted';
-            if (passEl) passEl.value = '';
-          } else {
+          }
+          if (passEl) passEl.value = '';
+          if (typeof showToast === 'function') showToast('Samba credentials updated', 'success');
+        } else {
+          if (statusEl) {
             statusEl.style.color = '#ef4444';
             statusEl.innerText = data.message || 'Failed to update Samba credentials';
           }
+          if (typeof showToast === 'function') showToast(data.message || 'Failed to update Samba credentials', 'error');
         }
-        fetchSmbConfig();
+        await fetchSmbConfig();
       } catch (e) {
         if (statusEl) {
           statusEl.style.color = '#ef4444';
           statusEl.innerText = 'Update failed: ' + e.message;
         }
+      }
+    }
+
+    async function resetSmbDefaultPassword() {
+      try {
+        const res = await apiFetch('/cgi-bin/smb_config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reset_default' })
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (typeof showToast === 'function') showToast(data.message || 'Samba reset to default key', 'success');
+          await fetchSmbConfig();
+          if (window._isSettingModalOpen && window._currentSettingModalKey === 'smb_credentials') {
+            openSettingModal('smb_credentials');
+          }
+        } else {
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset Samba key', 'error');
+        }
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Samba reset failed: ' + e.message, 'error');
       }
     }
 
@@ -27317,28 +26582,12 @@ if (typeof window !== 'undefined') {
     saveSystemSettingsPage,
     toggleScheduledAutoReboot,
     saveScheduledAutoRebootTime,
-    openDufsFileManager,
-    refreshDufsFileManager,
-    startDufsFromFileManager,
-    handleDufsFmFileSelect,
-    promptDufsFmNewFolder,
-    promptDufsFmNewFile,
-    downloadDufsFmZip,
-    onDufsFmSearchInput,
-    openDufsFmItem,
-    downloadDufsFmItem,
-    promptDufsFmRename,
-    deleteDufsFmItem,
-    dufsFmGoPath,
-    saveDufsFmEditedFile,
-    toggleDufsFmSelect,
-    toggleDufsFmSelectAll,
-    clearDufsFmSelection,
-    downloadDufsFmSelectedZip,
-    promptDufsFmBulkTransfer,
-    deleteDufsFmSelected,
-    loadDufsFmPickerDir,
-    createDufsFmPickerFolder,
+    openDufsPortal,
+    resetDufsDefaultAuth,
+    disableDufsAuth,
+    resetSmbDefaultPassword,
+    copyModalSecretValue,
+    toggleModalSecretVisibility,
     saveWifiSettings,
     toggleWifiMasterPower,
     togglePasswordVisibility,
@@ -27370,28 +26619,12 @@ if (typeof window !== 'undefined') {
     currentTheme,
     currentThemeMode,
     confirmOpenPortUrl,
-  openDufsFileManager,
-  refreshDufsFileManager,
-  startDufsFromFileManager,
-  handleDufsFmFileSelect,
-  promptDufsFmNewFolder,
-  promptDufsFmNewFile,
-  downloadDufsFmZip,
-  onDufsFmSearchInput,
-  openDufsFmItem,
-  downloadDufsFmItem,
-  promptDufsFmRename,
-  deleteDufsFmItem,
-  dufsFmGoPath,
-  saveDufsFmEditedFile,
-  toggleDufsFmSelect,
-  toggleDufsFmSelectAll,
-  clearDufsFmSelection,
-  downloadDufsFmSelectedZip,
-  promptDufsFmBulkTransfer,
-  deleteDufsFmSelected,
-  loadDufsFmPickerDir,
-  createDufsFmPickerFolder,
+  openDufsPortal,
+  resetDufsDefaultAuth,
+  disableDufsAuth,
+  resetSmbDefaultPassword,
+  copyModalSecretValue,
+  toggleModalSecretVisibility,
     sendTerminalKey,
     clearTerminalScreen,
     submitMobileTermCmd,
@@ -27962,28 +27195,12 @@ export {
   closeDhcpHistoryModal,
   clearDhcpHistoryLedger,
   confirmOpenPortUrl,
-  openDufsFileManager,
-  refreshDufsFileManager,
-  startDufsFromFileManager,
-  handleDufsFmFileSelect,
-  promptDufsFmNewFolder,
-  promptDufsFmNewFile,
-  downloadDufsFmZip,
-  onDufsFmSearchInput,
-  openDufsFmItem,
-  downloadDufsFmItem,
-  promptDufsFmRename,
-  deleteDufsFmItem,
-  dufsFmGoPath,
-  saveDufsFmEditedFile,
-  toggleDufsFmSelect,
-  toggleDufsFmSelectAll,
-  clearDufsFmSelection,
-  downloadDufsFmSelectedZip,
-  promptDufsFmBulkTransfer,
-  deleteDufsFmSelected,
-  loadDufsFmPickerDir,
-  createDufsFmPickerFolder,
+  openDufsPortal,
+  resetDufsDefaultAuth,
+  disableDufsAuth,
+  resetSmbDefaultPassword,
+  copyModalSecretValue,
+  toggleModalSecretVisibility,
   sendTerminalKey,
   clearTerminalScreen,
   submitMobileTermCmd,

@@ -13,6 +13,8 @@ SMB_TEMPLATE="/etc/samba/smb.conf.template"
 STATUS_FILE="/tmp/storage_status.json"
 PREV_DISKS_FILE="/tmp/storage_prev_disks.tmp"
 
+[ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+
 mkdir -p "$STORAGE_BASE" "$LEGACY_BASE"
 
 # Ensure FUSE kernel module is loaded for high-speed NTFS
@@ -21,6 +23,8 @@ lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || mod
 
 update_samba_shares() {
     local nb_host guest_raw guest_ok smb_users valid_line
+    type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+
     nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
     nb_host=$(printf '%s' "$nb_host" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9-' | cut -c1-15)
     [ -n "$nb_host" ] || nb_host="MAXNET"
@@ -30,12 +34,13 @@ update_samba_shares() {
         1|yes|true) guest_ok="yes" ;;
         *) guest_ok="no" ;;
     esac
-    smb_users=$(uci -q get samba4.pendrive.users 2>/dev/null || echo "root")
-    [ -n "$smb_users" ] || smb_users="root"
+    smb_users=$(uci -q get samba4.pendrive.users 2>/dev/null || echo "maxnet")
+    [ -n "$smb_users" ] || smb_users="maxnet"
     if [ "$guest_ok" = "yes" ]; then
         valid_line="	force user = root"
     else
-        valid_line="	valid users = $smb_users"
+        valid_line="	valid users = $smb_users
+	force user = root"
     fi
 
     # Generate base smb.conf
@@ -89,7 +94,7 @@ EOF
         fi
         if [ "$samba_user_enabled" -eq 1 ]; then
             mkdir -p "$LEGACY_BASE"
-            chmod 777 "$LEGACY_BASE" 2>/dev/null
+            chmod 775 "$LEGACY_BASE" 2>/dev/null
             cat << EOF >> "$SMB_CONF.tmp"
 
 [Pendrive]
@@ -97,7 +102,8 @@ EOF
 	path = $LEGACY_BASE
 	browseable = yes
 	read only = no
-	guest ok = yes
+	guest ok = $guest_ok
+$valid_line
 	create mask = 0664
 	directory mask = 0775
 
@@ -106,7 +112,8 @@ EOF
 	path = $LEGACY_BASE
 	browseable = yes
 	read only = no
-	guest ok = yes
+	guest ok = $guest_ok
+$valid_line
 	create mask = 0664
 	directory mask = 0775
 EOF
@@ -152,6 +159,9 @@ if [ "$1" = "--update" ] || [ "$1" = "-u" ]; then
     exit 0
 fi
 
+# Always reconcile Samba & Dufs configs on daemon startup
+rm -f "$PREV_DISKS_FILE" 2>/dev/null || true
+
 while true; do
     CURR_DISKS=""
     DISKS_JSON="["
@@ -193,7 +203,7 @@ while true; do
             mount -t exfat -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
             mount "$part" "$mount_target" 2>/dev/null
         fi
-        chmod 777 "$mount_target" 2>/dev/null
+        chmod 775 "$mount_target" 2>/dev/null
 
         # Maintain legacy /mnt/pendrive symlink / bind for the primary drive
         if [ "$primary_mounted" -eq 0 ] && grep -qs "$mount_target" /proc/mounts; then
@@ -242,6 +252,7 @@ while true; do
     # Check if disk state or samba user-enabled state changed
     PREV_STATE_KEY=""
     [ -f "$PREV_DISKS_FILE" ] && PREV_STATE_KEY=$(cat "$PREV_DISKS_FILE" 2>/dev/null)
+    PREV_DISKS_PART="${PREV_STATE_KEY%%__*}"
     samba_user_enabled=0
     [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" = "1" ] && samba_user_enabled=1
     if [ "$samba_user_enabled" -eq 0 ] && /etc/init.d/samba4 enabled 2>/dev/null; then
@@ -252,9 +263,34 @@ while true; do
     if [ "$STATE_KEY" != "$PREV_STATE_KEY" ]; then
         echo "$STATE_KEY" > "$PREV_DISKS_FILE"
         PREV_STATE_KEY="$STATE_KEY"
+        if [ -n "$CURR_DISKS" ]; then
+            type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+            # Newly plugged USB drive: automatically bring Samba and Dufs (:5000) live with password auth
+            if [ -z "$PREV_DISKS_PART" ]; then
+                if [ ! -f /etc/maxnet_smb_manual_off ]; then
+                    uci -q set samba4.@samba[0].enabled="1" 2>/dev/null || true
+                    uci commit samba4 2>/dev/null || true
+                    /etc/init.d/samba4 enable >/dev/null 2>&1 || true
+                fi
+                if ! jq -e '.manual_disabled == true' /etc/dufs.json >/dev/null 2>&1; then
+                    if [ -f /etc/dufs.json ]; then
+                        jq '. + {enabled:true, manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
+                    fi
+                    /etc/init.d/dufs enable >/dev/null 2>&1 || true
+                fi
+            fi
+        else
+            # Drive removed: clear manual-off locks so the next USB plug-in auto-starts securely
+            rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
+            if [ -f /etc/dufs.json ] && jq -e '.manual_disabled == true' /etc/dufs.json >/dev/null 2>&1; then
+                jq '. + {manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
+            fi
+        fi
         update_samba_shares
-        if jq -e '.enabled == true' /etc/dufs.json >/dev/null 2>&1; then
-            /etc/init.d/dufs restart >/dev/null 2>&1 || true
+        if [ -n "$CURR_DISKS" ] && jq -e '.enabled == true' /etc/dufs.json >/dev/null 2>&1; then
+            /etc/init.d/dufs restart >/dev/null 2>&1 || /etc/init.d/dufs start >/dev/null 2>&1 || true
+        elif [ -z "$CURR_DISKS" ] && ! jq -e '.force_local == true' /etc/dufs.json >/dev/null 2>&1; then
+            /etc/init.d/dufs stop >/dev/null 2>&1 || true
         fi
     fi
 

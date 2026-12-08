@@ -6,87 +6,68 @@ USE_PROCD=1
 CONF_FILE="/etc/dufs.json"
 
 start_service() {
+    [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+    type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+
     ENABLED=false
+    MANUAL_OFF=false
     if [ -f "$CONF_FILE" ]; then
         ENABLED=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null)
+        MANUAL_OFF=$(jq -r 'if .manual_disabled == true then true else false end' "$CONF_FILE" 2>/dev/null)
+    fi
+
+    # Use mounted external filesystem if present; only fallback to local storage if explicitly enabled
+    EXT_MOUNT=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
+    if [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; then
+        PATH_DIR="$EXT_MOUNT"
+        # Auto-go live when USB storage is attached unless admin explicitly disabled it
+        if [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
+            ENABLED=true
+            jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        fi
+    else
+        FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
+        [ "$FORCE_LOCAL" = "true" ] || return 0
+        PATH_DIR=$(jq -r '.path // "/mnt/storage"' "$CONF_FILE" 2>/dev/null)
     fi
 
     [ "$ENABLED" != "true" ] && return 0
 
-    PORT=5000
-    PATH_DIR="/mnt/storage"
-    FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
-    AUTH=""
-
     PORT=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null)
-    PATH_DIR=$(jq -r '.path // "/mnt/storage"' "$CONF_FILE" 2>/dev/null)
-    ALLOW_UPLOAD=$(jq -r '.allow_upload // true' "$CONF_FILE" 2>/dev/null)
-    ALLOW_DELETE=$(jq -r '.allow_delete // true' "$CONF_FILE" 2>/dev/null)
+    case "$PORT" in ''|*[!0-9]*) PORT=5000 ;; esac
+    ALLOW_UPLOAD=$(jq -r 'if .allow_upload == false then false else true end' "$CONF_FILE" 2>/dev/null)
+    ALLOW_DELETE=$(jq -r 'if .allow_delete == false then false else true end' "$CONF_FILE" 2>/dev/null)
     USER=$(jq -r '.user // empty' "$CONF_FILE" 2>/dev/null)
     PASS=$(jq -r '.pass // empty' "$CONF_FILE" 2>/dev/null)
+    ALLOW_OPEN=$(jq -r 'if .allow_open == true then true else false end' "$CONF_FILE" 2>/dev/null)
 
-    # Use mounted external filesystem if present; only fallback to local storage if user explicitly enabled it
-    EXT_MOUNT=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
-    if [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; then
-        PATH_DIR="$EXT_MOUNT"
-    else
-        # No USB storage drive connected: default to OFF unless user explicitly forced local storage
-        FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
-        if [ "$FORCE_LOCAL" != "true" ]; then
-            return 0
-        fi
+    [ -z "$USER" ] && [ -n "$PASS" ] && USER="maxnet"
+
+    # Security guard: require authentication unless admin explicitly set allow_open=true
+    if [ "$ALLOW_OPEN" != "true" ] && { [ -z "$USER" ] || [ -z "$PASS" ]; }; then
+        type get_or_init_storage_key >/dev/null 2>&1 && PASS=$(get_or_init_storage_key) && USER="${USER:-maxnet}"
     fi
 
-    [ -z "$USER" ] && [ -n "$PASS" ] && USER="root"
-
-    # No default password required - open/anonymous access unless user/pass configured
-    # Keep --allow-archive disabled so unbounded root ?zip cannot exhaust router RAM/CPU
-    if [ -n "$USER" ] && [ -n "$PASS" ]; then
-        if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
-            AUTH="-a $USER:$PASS@/:rw"
-        elif [ "$ALLOW_UPLOAD" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-search"
-            AUTH="-a $USER:$PASS@/:rw"
-        else
-            FLAGS="--enable-cors --allow-search"
-            AUTH="-a $USER:$PASS@/:ro"
-        fi
+    if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
+        FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
+        PERM_MODE="rw"
+    elif [ "$ALLOW_UPLOAD" = "true" ]; then
+        FLAGS="--enable-cors --allow-upload --allow-search"
+        PERM_MODE="rw"
     else
-        if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
-        elif [ "$ALLOW_UPLOAD" = "true" ]; then
-            FLAGS="--enable-cors --allow-upload --allow-search"
-        else
-            FLAGS="--enable-cors --allow-search"
-        fi
-        AUTH=""
+        FLAGS="--enable-cors --allow-search"
+        PERM_MODE="ro"
     fi
 
     mkdir -p "$PATH_DIR"
-    if [ -z "$(ls -A "$PATH_DIR" 2>/dev/null)" ]; then
-        LAN_IP="10.0.0.1"
-        [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null && LAN_IP=$(get_runtime_lan_ip 2>/dev/null || echo "10.0.0.1")
-        cat << INFO > "$PATH_DIR/README_USB_STORAGE.txt"
-MAXNET ENTERPRISE ROUTER - USB STORAGE & WEBDAV
-================================================
-Status: Fallback local storage active (No external USB drive mounted).
-
-To use high-speed network storage:
-1. Plug any USB 3.0 Pendrive, Hard Disk, or SSD into the router USB port.
-2. The router will automatically mount it and display your files here and over SMB (\\\\${LAN_IP}\\Pendrive).
-INFO
-    fi
     procd_open_instance
     procd_set_param command /usr/bin/dufs "$PATH_DIR"
     procd_append_param command -p "$PORT"
     for f in $FLAGS; do
         procd_append_param command "$f"
     done
-    if [ -n "$AUTH" ]; then
-        for a in $AUTH; do
-            procd_append_param command "$a"
-        done
+    if [ -n "$USER" ] && [ -n "$PASS" ]; then
+        procd_append_param command -a "${USER}:${PASS}@/:${PERM_MODE}"
     fi
     if [ -d "/www/dufs-assets" ]; then
         procd_append_param command --assets /www/dufs-assets

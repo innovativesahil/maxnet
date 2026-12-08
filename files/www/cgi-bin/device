@@ -101,10 +101,11 @@ dufs_active_mount() {
 }
 
 emit_dufs_state_json() {
-    local conf="/etc/dufs.json" msg="${1:-}" rt_ip port path_cfg allow_up allow_del user_val pass_val has_auth enabled_val running_val mount_dir mounted_val eff_path url
-    if [ ! -f "$conf" ]; then
-        echo '{"status":"ok","enabled":false,"port":5000,"path":"/mnt/storage","allow_upload":true,"allow_delete":true,"user":"","pass":"","has_auth":false}' > "$conf" 2>/dev/null || true
-    fi
+    local conf="/etc/dufs.json" msg="${1:-}" rt_ip port path_cfg allow_up allow_del user_val pass_val has_auth allow_open def_key enabled_val running_val mount_dir mounted_val eff_path url
+    [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+    type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+    def_key=""
+    [ -s /etc/maxnet_storage.key ] && def_key=$(tr -d '\r\n' < /etc/maxnet_storage.key 2>/dev/null)
     rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
     port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
     path_cfg=$(jq -r '.path // "/mnt/storage"' "$conf" 2>/dev/null || echo "/mnt/storage")
@@ -112,6 +113,7 @@ emit_dufs_state_json() {
     allow_del=$(jq -r 'if .allow_delete == false then false else true end' "$conf" 2>/dev/null || echo true)
     user_val=$(jq -r '.user // ""' "$conf" 2>/dev/null || echo "")
     pass_val=$(jq -r '.pass // ""' "$conf" 2>/dev/null || echo "")
+    allow_open=$(jq -r 'if .allow_open == true then true else false end' "$conf" 2>/dev/null || echo false)
     has_auth=false
     [ -n "$user_val" ] && [ -n "$pass_val" ] && has_auth=true
     enabled_val=$(jq -r 'if .enabled == true then true else false end' "$conf" 2>/dev/null || echo false)
@@ -137,9 +139,12 @@ emit_dufs_state_json() {
         --argjson allow_upload "$allow_up" \
         --argjson allow_delete "$allow_del" \
         --arg user "$user_val" \
+        --arg pass "$pass_val" \
+        --arg default_key "$def_key" \
         --argjson has_auth "$has_auth" \
+        --argjson allow_open "$allow_open" \
         --arg message "$msg" \
-        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,mounted:$mounted,share_ip:$share_ip,url:$url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,has_auth:$has_auth} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,mounted:$mounted,share_ip:$share_ip,url:$url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
 }
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
@@ -377,17 +382,42 @@ fi
 
 if [ "$ACTION" = "dufs_set" ]; then
     CONF_FILE="/etc/dufs.json"
-    if [ ! -f "$CONF_FILE" ]; then
-        echo '{"status":"ok","enabled":false,"port":5000,"path":"/mnt/storage","allow_upload":true,"allow_delete":true,"user":"","pass":"","has_auth":false}' > "$CONF_FILE"
+    [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+    type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+
+    AUTH_ACT=$(echo "$POST_DATA" | jq -r '.auth_action // empty' 2>/dev/null)
+    PATCH_DATA=$(echo "$POST_DATA" | jq 'del(.auth_action, .action) | if (.user == null or .user == "") then del(.user) else . end | if (.pass == null or .pass == "") then del(.pass) else . end' 2>/dev/null)
+    [ -n "$PATCH_DATA" ] || PATCH_DATA="{}"
+
+    MERGED=$(printf '%s' "$PATCH_DATA" | jq -s '.[0] * .[1] + {"status":"ok"}' "$CONF_FILE" - 2>/dev/null)
+    [ -n "$MERGED" ] && echo "$MERGED" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+
+    if [ "$AUTH_ACT" = "clear" ] || [ "$AUTH_ACT" = "open" ]; then
+        jq '. + {"user":"","pass":"","has_auth":false,"allow_open":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    elif [ "$AUTH_ACT" = "reset_default" ]; then
+        DEF_KEY=$(type get_or_init_storage_key >/dev/null 2>&1 && get_or_init_storage_key || echo "")
+        [ -n "$DEF_KEY" ] && jq --arg p "$DEF_KEY" '. + {"user":"maxnet","pass":$p,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    elif [ "$AUTH_ACT" = "set" ] || echo "$POST_DATA" | jq -e '((.pass // "") | length) > 0' >/dev/null 2>&1; then
+        NEW_U=$(echo "$POST_DATA" | jq -r '.user // "maxnet"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+        NEW_P=$(echo "$POST_DATA" | jq -r '.pass // empty' 2>/dev/null)
+        [ -n "$NEW_U" ] || NEW_U="maxnet"
+        if [ -z "$NEW_P" ]; then
+            echo '{"status":"error","message":"Password is required to protect Dufs WebDAV"}'
+            exit 0
+        fi
+        jq --arg u "$NEW_U" --arg p "$NEW_P" '. + {"user":$u,"pass":$p,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
     fi
 
-    # Merge incoming JSON over existing configuration
-    MERGED=$(echo "$POST_DATA" | jq -s '.[0] * .[1] + {"status":"ok"}' "$CONF_FILE" - 2>/dev/null)
-    if [ -n "$MERGED" ]; then
-        echo "$MERGED" > "$CONF_FILE"
+    # Track explicit manual disable separately so plugging in new USB still works smartly
+    if echo "$POST_DATA" | jq -e 'has("enabled")' >/dev/null 2>&1; then
+        REQ_EN=$(echo "$POST_DATA" | jq -r '.enabled' 2>/dev/null)
+        if [ "$REQ_EN" = "false" ]; then
+            jq '. + {"manual_disabled":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        elif [ "$REQ_EN" = "true" ]; then
+            jq '. + {"manual_disabled":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        fi
     fi
 
-    # Authentication: do NOT force default password; open/anonymous by default
     U_CHECK=$(jq -r '.user // empty' "$CONF_FILE" 2>/dev/null)
     P_CHECK=$(jq -r '.pass // empty' "$CONF_FILE" 2>/dev/null)
     HAS_AUTH=false
@@ -395,6 +425,7 @@ if [ "$ACTION" = "dufs_set" ]; then
         HAS_AUTH=true
     fi
     jq '. + {"has_auth": $ha}' --argjson ha "$HAS_AUTH" "$CONF_FILE" > "$CONF_FILE.tmp" && mv "$CONF_FILE.tmp" "$CONF_FILE"
+    chmod 600 "$CONF_FILE" 2>/dev/null || true
 
     ENABLED=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null)
     if [ "$ENABLED" = "true" ]; then

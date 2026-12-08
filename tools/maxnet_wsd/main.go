@@ -636,6 +636,7 @@ func main() {
 	http.HandleFunc("/files/zip", handleFileZip)
 	http.HandleFunc("/files/info", handleFileInfo)
 	http.HandleFunc("/files/transfer", handleFileTransfer)
+	http.HandleFunc("/files/session", handleFileSession)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()

@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="__ASSETS_PREFIX__index.css?v=maxnet20261208b">
+  <link rel="stylesheet" href="__ASSETS_PREFIX__index.css?v=maxnet20261208c">
 </head>
 
 <body>
@@ -73,11 +73,16 @@
 
         <div class="dufs-card-body">
           <input type="file" id="dufsUploadInput" multiple style="display:none;">
+          <input type="file" id="dufsUploadFolderInput" webkitdirectory directory multiple style="display:none;">
 
           <div class="dufs-fm-toolbar">
             <button type="button" id="dufsBtnUpload" class="dufs-fm-action-pill is-primary hidden">
               <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <span>Upload</span>
+              <span>Upload Files</span>
+            </button>
+            <button type="button" id="dufsBtnUploadFolder" class="dufs-fm-action-pill hidden" title="Upload an entire folder">
+              <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="15 13 12 10 9 13"/><line x1="12" y1="10" x2="12" y2="16"/></svg>
+              <span>Folder</span>
             </button>
             <button type="button" id="dufsBtnNewFolder" class="dufs-fm-action-pill hidden">
               <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
@@ -132,12 +137,24 @@
             <button type="button" id="dufsClearSearchBtn" class="dufs-clear-search hidden" title="Clear search">&times;</button>
           </form>
 
+          <div class="dufs-fm-meta-strip">
+            <div class="dufs-fm-stats" id="dufsFolderStats">Loading...</div>
+            <div class="dufs-sort-bar" id="dufsSortBar">
+              <button type="button" class="dufs-sort-pill is-active" data-sort="name">Name <span class="dufs-sort-arrow">&#9650;</span></button>
+              <button type="button" class="dufs-sort-pill" data-sort="size">Size <span class="dufs-sort-arrow"></span></button>
+              <button type="button" class="dufs-sort-pill" data-sort="mtime">Date <span class="dufs-sort-arrow"></span></button>
+            </div>
+          </div>
+
           <div class="dufs-fm-breadcrumbs" id="dufsBreadcrumbs"></div>
 
           <div id="dufsUploadBar" class="dufs-fm-upload-bar hidden">
             <div class="dufs-upload-bar-head">
               <span id="dufsUploadLabel">Uploading...</span>
-              <span id="dufsUploadPct">0%</span>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span id="dufsUploadPct">0%</span>
+                <button type="button" id="dufsUploadCancelBtn" class="dufs-upload-cancel-btn">Cancel</button>
+              </div>
             </div>
             <div class="dufs-upload-track">
               <div id="dufsUploadFill" class="dufs-upload-fill"></div>
@@ -215,7 +232,7 @@
       };
     })();
   </script>
-  <script src="__ASSETS_PREFIX__index.js?v=maxnet20261208b"></script>
+  <script src="__ASSETS_PREFIX__index.js?v=maxnet20261208c"></script>
 </body>
 
 </html>
