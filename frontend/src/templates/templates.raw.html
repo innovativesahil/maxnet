@@ -834,18 +834,19 @@
 
               <!-- UNIFIED WI-FI UPLINK CARD + ON-DEMAND SCANNER (SHOWN IN REPEATER / WISP MODES) -->
               <div id="opModeWifiUplinkPanel" style="display:none;">
-                <div class="setting-section-header">Active Wi-Fi Uplink</div>
+                <div class="setting-section-header">Connected Source Wi-Fi (Uplink)</div>
                 <div class="mn-surface-group">
                   <div id="repeaterActiveCard" class="mn-uplink-card">
                     <div class="mn-uplink-head" id="repeaterActiveBox">
                       <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
                         <span class="opmode-status-dot" id="repeaterActiveDot"></span>
-                        <span class="setting-label-bold" id="repeaterConnectedSsid" style="font-size:15.5px !important; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No Uplink Selected</span>
+                        <span class="setting-label-bold" id="repeaterConnectedSsid" style="font-size:15.5px !important; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No Wi-Fi Selected</span>
                       </div>
                       <span class="mn-pill mn-pill-mono mn-pill-neutral" id="repeaterSignalPill">Offline</span>
                     </div>
 
-                    <div class="mn-telemetry-line" id="repeaterConnectedInfo">Tap Switch Network to connect to an upstream access point.</div>
+                    <div class="mn-telemetry-line" id="repeaterConnectedInfo">Tap Switch Network to pick a Wi-Fi network to extend.</div>
+                    <div class="rep-meta-grid" id="repeaterPlainMetaGrid" style="display:none;"></div>
 
                     <div id="repeaterConnectProgressWrap" style="display:none; margin-top:10px;">
                       <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; margin-bottom:4px;">
@@ -4031,7 +4032,7 @@
               <div class="setting-section-divider"></div>
 
               <!-- 2. DUFS WEBDAV & FILE MANAGER GROUP (SECOND) -->
-              <div class="setting-section-header">Dufs WebDAV &amp; File Manager</div>
+              <div class="setting-section-header">Web File Explorer &amp; WebDAV</div>
 
               <div class="setting-row-item">
                 <div class="setting-label-col">
@@ -4039,8 +4040,9 @@
                   <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Standalone browser file manager and WebDAV share</span>
                 </div>
                 <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
-                  <button type="button" id="dufsOpenBtn" class="round-action-btn" onclick="openDufsPortal()" title="Open Standalone File Manager on Port 5000">
-                    <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  <button type="button" id="dufsOpenBtn" class="mn-btn mn-btn-primary" onclick="openDufsPortal()" title="Open Standalone File Manager" style="height:30px; padding:0 11px; font-size:11.5px; border-radius:999px; display:inline-flex; align-items:center; gap:5px;">
+                    <svg viewBox="0 0 24 24" style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2.1;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    <span id="dufsBrowsePill">Open :5000</span>
                   </button>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
@@ -4051,23 +4053,13 @@
                 </div>
               </div>
 
-              <div class="setting-row-item setting-clickable-row" onclick="openDufsPortal()" id="dufsBrowseRow">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Open File Manager (Port 5000)</span>
-                  <span class="setting-label-sub" id="disp_dufs_browse_sub">Browse, stream videos, upload folders, and check file hashes directly</span>
-                </div>
-                <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
-                  <span class="mn-pill mn-pill-neutral mn-pill-mono" id="dufsBrowsePill">:5000</span>
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
-              </div>
-
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_url')">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Explorer &amp; Share Address</span>
-                  <span class="setting-label-sub" id="dufsWebdavUrlText">Loading share link...</span>
+                  <span class="setting-label-bold">Quick Login URL &amp; QR Code</span>
+                  <span class="setting-label-sub" id="dufsWebdavUrlText">Loading direct login link and QR...</span>
                 </div>
-                <div class="setting-arrow-col">
+                <div class="setting-arrow-col" style="display:flex; align-items:center; gap:6px;">
+                  <span class="mn-pill mn-pill-info" style="font-size:10.5px;">QR</span>
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
               </div>
@@ -4084,12 +4076,20 @@
 
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_path')">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Shared Folder Path</span>
+                  <span class="setting-label-bold">Shared Folder</span>
                   <span class="setting-label-sub" id="disp_dufs_path">/mnt/storage (USB Storage)</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
+              </div>
+
+              <div id="dufsPathRiskWarning" class="mn-warn-banner" style="display:none;">
+                <div style="flex:1; min-width:0;">
+                  <div class="setting-label-bold" style="color:#f59e0b; font-size:12px;">System Folder Warning</div>
+                  <div class="setting-label-sub" id="dufsPathRiskSub">Sharing router system folders (like / or /tmp) with write access can affect router stability. Read-Only mode is recommended.</div>
+                </div>
+                <button type="button" id="dufsSetReadOnlyBtn" class="mn-btn" onclick="setDufsReadOnly()" style="height:28px; padding:0 10px; font-size:11px; border-color:rgba(245,158,11,0.45); color:#f59e0b; white-space:nowrap;">Use Read-Only</button>
               </div>
 
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_permissions')">

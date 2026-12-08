@@ -116,8 +116,15 @@ dufs_active_mount() {
     awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts 2>/dev/null
 }
 
+dufs_path_is_risky() {
+    case "${1:-}" in
+        /|/etc|/etc/*|/www|/www/*|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/overlay|/overlay/*|/rom|/rom/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/tmp|/tmp/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 emit_dufs_state_json() {
-    local conf="/etc/dufs.json" msg="${1:-}" rt_ip port path_cfg allow_up allow_del user_val pass_val has_auth allow_open def_key enabled_val running_val mount_dir mounted_val eff_path url
+    local conf="/etc/dufs.json" msg="${1:-}" rt_ip port path_cfg custom_path is_risky allow_up allow_del user_val pass_val has_auth allow_open def_key enabled_val running_val mount_dir mounted_val eff_path url auth_url
     [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
     type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
     def_key=""
@@ -125,6 +132,11 @@ emit_dufs_state_json() {
     rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
     port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
     path_cfg=$(jq -r '.path // "/mnt/storage"' "$conf" 2>/dev/null || echo "/mnt/storage")
+    [ -n "$path_cfg" ] || path_cfg="/mnt/storage"
+    custom_path=$(jq -r 'if .custom_path == true then true else false end' "$conf" 2>/dev/null || echo false)
+    if [ "$custom_path" != "true" ] && [ "$path_cfg" != "/mnt/storage" ] && [ "$path_cfg" != "/mnt/pendrive" ]; then
+        custom_path=true
+    fi
     allow_up=$(jq -r 'if .allow_upload == false then false else true end' "$conf" 2>/dev/null || echo true)
     allow_del=$(jq -r 'if .allow_delete == false then false else true end' "$conf" 2>/dev/null || echo true)
     user_val=$(jq -r '.user // ""' "$conf" 2>/dev/null || echo "")
@@ -135,23 +147,35 @@ emit_dufs_state_json() {
     enabled_val=$(jq -r 'if .enabled == true then true else false end' "$conf" 2>/dev/null || echo false)
     pgrep -x dufs >/dev/null 2>&1 && running_val=true || running_val=false
     mount_dir=$(dufs_active_mount)
-    if [ -n "$mount_dir" ] && [ -d "$mount_dir" ]; then
+    if [ "$custom_path" = "true" ] && [ -d "$path_cfg" ]; then
+        eff_path="$path_cfg"
+        [ -n "$mount_dir" ] && mounted_val=true || mounted_val=false
+    elif [ -n "$mount_dir" ] && [ -d "$mount_dir" ]; then
         mounted_val=true
         eff_path="$mount_dir"
     else
         mounted_val=false
         eff_path="$path_cfg"
     fi
+    dufs_path_is_risky "$eff_path" && is_risky=true || is_risky=false
     url="http://${rt_ip}:${port}/"
+    if [ "$has_auth" = "true" ]; then
+        auth_url="http://${user_val}:${pass_val}@${rt_ip}:${port}/"
+    else
+        auth_url="$url"
+    fi
     jq -cn \
         --argjson enabled "$enabled_val" \
         --argjson running "$running_val" \
         --argjson port "$port" \
         --arg path "$path_cfg" \
         --arg eff_path "$eff_path" \
+        --argjson custom_path "$custom_path" \
+        --argjson is_system_path "$is_risky" \
         --argjson mounted "$mounted_val" \
         --arg share_ip "$rt_ip" \
         --arg url "$url" \
+        --arg auth_url "$auth_url" \
         --argjson allow_upload "$allow_up" \
         --argjson allow_delete "$allow_del" \
         --arg user "$user_val" \
@@ -160,7 +184,7 @@ emit_dufs_state_json() {
         --argjson has_auth "$has_auth" \
         --argjson allow_open "$allow_open" \
         --arg message "$msg" \
-        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,mounted:$mounted,share_ip:$share_ip,url:$url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,url:$url,auth_url:$auth_url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
 }
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
@@ -389,6 +413,29 @@ if [ "$ACTION" = "dufs_set" ]; then
 
     MERGED=$(printf '%s' "$PATCH_DATA" | jq -s '.[0] * .[1] + {"status":"ok"}' "$CONF_FILE" - 2>/dev/null)
     [ -n "$MERGED" ] && echo "$MERGED" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+
+    if echo "$POST_DATA" | jq -e 'has("path")' >/dev/null 2>&1; then
+        REQ_PATH=$(echo "$POST_DATA" | jq -r '.path // "/mnt/storage"' 2>/dev/null)
+        REQ_PATH=$(printf '%s' "$REQ_PATH" | sed 's:/*$::')
+        [ -z "$REQ_PATH" ] && REQ_PATH="/"
+        case "$REQ_PATH" in
+            /*) ;;
+            *) echo '{"status":"error","message":"Folder path must start with /"}'; exit 0 ;;
+        esac
+        if [ ! -d "$REQ_PATH" ]; then
+            case "$REQ_PATH" in
+                /mnt/*|/tmp/*) mkdir -p "$REQ_PATH" 2>/dev/null || true ;;
+            esac
+        fi
+        if [ ! -d "$REQ_PATH" ]; then
+            echo '{"status":"error","message":"Selected folder does not exist on the router"}'; exit 0
+        fi
+        if [ "$REQ_PATH" = "/mnt/storage" ] || [ "$REQ_PATH" = "/mnt/pendrive" ]; then
+            jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        else
+            jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":true,"force_local":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        fi
+    fi
 
     if [ "$AUTH_ACT" = "clear" ] || [ "$AUTH_ACT" = "open" ]; then
         jq '. + {"user":"","pass":"","has_auth":false,"allow_open":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"

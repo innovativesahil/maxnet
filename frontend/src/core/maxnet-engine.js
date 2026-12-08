@@ -1,5 +1,6 @@
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { sha256 } from 'js-sha256';
+import { generateQrSvg } from './qr.js';
 
 let timer = null;
     let blockedIps = new Set();
@@ -13090,25 +13091,46 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
         `;
       } else if (key === 'dufs_url') {
-        titleEl.textContent = 'WebDAV & Port 5000 Explorer';
-        descEl.textContent = 'Open the standalone Port 5000 explorer at wire speed or mount via WebDAV.';
+        titleEl.textContent = 'Explorer Link & QR Code';
+        descEl.textContent = 'Scan with a phone or copy the quick login address for file manager apps.';
         const cfg = window._dufsConfigCache || {};
         const host = cfg.share_ip || window.location.hostname || '10.0.0.1';
         const port = document.getElementById('dufsPortInput')?.value || cfg.port || 5000;
-        const webdavUrl = `http://${host}:${port}/`;
+        const plainUrl = `http://${host}:${port}/`;
+        const user = (cfg.user || document.getElementById('dufsUserInput')?.value || '').trim();
+        const pass = (cfg.pass || document.getElementById('dufsPassInput')?.value || '').trim();
+        const hasAuth = !!(cfg.has_auth && user && pass);
+        const directUrl = hasAuth ? `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}/` : plainUrl;
+        window._dufsModalQrUrls = { plainUrl, directUrl, hasAuth };
         if (saveBtn) setModalSaveLabel(saveBtn, 'DONE');
         bodyEl.innerHTML = `
-          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:14px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-            <span style="font-size:13px; font-weight:700; color:var(--mn-accent); font-family:var(--font-mono); word-break:break-all;">${webdavUrl}</span>
-            <div style="display:flex; gap:6px;">
-              <button type="button" class="mn-btn" style="height:32px; padding:0 12px; font-size:12px;" onclick="navigator.clipboard.writeText('${webdavUrl}'); if(typeof showToast==='function')showToast('Copied WebDAV URL','success');">Copy</button>
-              <button type="button" class="mn-btn mn-btn-primary" style="height:32px; padding:0 12px; font-size:12px;" onclick="closeSettingModal(); openDufsPortal();">Open Port ${port} UI</button>
-            </div>
+          <div style="display:flex; flex-direction:column; align-items:center; gap:10px; padding:12px; background:var(--card-inner); border:1px solid var(--border-main); border-radius:14px;">
+            <div id="dufsModalQrBox">${generateQrSvg(directUrl, 168)}</div>
+            ${hasAuth ? `
+              <label style="display:inline-flex; align-items:center; gap:7px; font-size:11.5px; color:var(--text-main); cursor:pointer;">
+                <input type="checkbox" id="dufsQrIncludeCreds" checked onchange="toggleDufsQrCreds(this.checked)" style="accent-color:var(--mn-accent); width:15px; height:15px;">
+                <span>Embed login username &amp; password inside QR &amp; copy link</span>
+              </label>
+            ` : ''}
           </div>
-          <div style="font-size:11.5px; color:var(--text-dim); line-height:1.5;">
-            <strong>Windows Explorer</strong>: Right-click &quot;This PC&quot; &rarr; <em>Map Network Drive</em> &rarr; Paste <code>${webdavUrl}</code><br>
-            <strong>macOS Finder</strong>: Go &rarr; <em>Connect to Server</em> (Cmd+K) &rarr; Paste <code>${webdavUrl}</code><br>
-            <strong>Android / iOS</strong>: Open VLC, Solid Explorer, or Cx File Explorer &rarr; Add WebDAV &rarr; Server: <code>${host}</code>, Port: <code>${port}</code>.
+          ${hasAuth ? `
+            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px;">
+              <div style="font-size:10px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:4px;">Direct Login URL (File Apps / WebDAV)</div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <code style="font-size:12px; font-weight:700; color:var(--mn-accent); word-break:break-all; flex:1;">${escapeHtml(directUrl)}</code>
+                <button type="button" class="mn-btn mn-btn-primary" style="height:30px; padding:0 11px; font-size:11.5px;" onclick="copyTextToClipboard('${escapeHtml(directUrl)}', 'Direct login URL copied')">Copy</button>
+              </div>
+            </div>
+          ` : ''}
+          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:10px; font-weight:700; color:var(--text-dim); text-transform:uppercase;">Browser Explorer Link</div>
+              <code style="font-size:12px; font-weight:700; color:var(--text-main); word-break:break-all;">${escapeHtml(plainUrl)}</code>
+            </div>
+            <button type="button" class="mn-btn" style="height:30px; padding:0 11px; font-size:11.5px;" onclick="closeSettingModal(); openDufsPortal();">Open Browser</button>
+          </div>
+          <div style="font-size:11px; color:var(--text-dim); line-height:1.45;">
+            For Android apps (Solid Explorer, Cx File Explorer, VLC) or Windows Map Drive, copy the Direct Login URL above. For Chrome/Safari tabs, click <strong>Open Browser</strong>.
           </div>
         `;
       } else if (key === 'dufs_port') {
@@ -13131,23 +13153,33 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
         `;
       } else if (key === 'dufs_path') {
-        titleEl.textContent = 'Shared USB Folder';
-        descEl.textContent = 'Folder on your router or USB drive shared on Port 5000.';
+        titleEl.textContent = 'Shared Folder Path';
+        descEl.textContent = 'Choose which folder or drive is shared on Port 5000.';
         const curPath = (document.getElementById('dufsPathInput') ? document.getElementById('dufsPathInput').value : '/mnt/storage') || '/mnt/storage';
         bodyEl.innerHTML = `
           <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Mount Directory Path</label>
-            <input type="text" id="modalInput_dufs_path" class="mh-input" value="${escapeHtml(curPath)}" placeholder="/mnt/storage" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Folder Path on Router</label>
+            <input type="text" id="modalInput_dufs_path" class="mh-input" value="${escapeHtml(curPath)}" placeholder="/mnt/storage" oninput="onDufsPathModalChange(this.value)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div>
-            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Common Mount Points:</span>
+            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Presets:</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_path').value='/mnt/storage'">/mnt/storage (USB Root)</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_path').value='/mnt/pendrive'">/mnt/pendrive</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_path').value='/tmp'">/tmp (RAM Disk)</button>
+              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/mnt/storage')">USB Drive (Auto)</button>
+              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/mnt/pendrive')">/mnt/pendrive</button>
+              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/tmp')">/tmp (Temporary RAM)</button>
+              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/')">/ (Router System Root)</button>
             </div>
           </div>
+          <div id="dufsModalPathWarn" class="mn-warn-banner" style="display:none; flex-direction:column; align-items:flex-start; gap:6px;">
+            <div style="font-size:12px; font-weight:700; color:#f59e0b;">Caution: Router System Folder</div>
+            <div id="dufsModalPathWarnText" style="font-size:11.5px; color:var(--text-dim); line-height:1.4;">Modifying or deleting system files can break your router. Use Read-Only mode unless you specifically need write access.</div>
+            <label style="display:flex; align-items:center; gap:8px; font-size:12px; font-weight:600; color:var(--text-main); cursor:pointer;">
+              <input type="checkbox" id="modalChk_dufs_safe_ro" style="width:15px; height:15px; accent-color:var(--mn-accent);">
+              <span>Switch Explorer to Read-Only mode (Safe Recommended)</span>
+            </label>
+          </div>
         `;
+        setTimeout(() => onDufsPathModalChange(curPath), 10);
       } else if (key === 'dufs_permissions') {
         titleEl.textContent = 'File Access Permission';
         descEl.textContent = 'Choose whether connected devices can upload/delete files or only download.';
@@ -14865,9 +14897,22 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('dufsPortInput')) document.getElementById('dufsPortInput').value = port;
         saveDufsConfig();
       } else if (currentModalKey === 'dufs_path') {
-        const path = (document.getElementById('modalInput_dufs_path')?.value || '/mnt/storage').trim();
+        let path = (document.getElementById('modalInput_dufs_path')?.value || '/mnt/storage').trim();
+        if (path.length > 1) path = path.replace(/\/+$/, '');
+        if (!path.startsWith('/')) {
+          showToast('Folder path must start with / (for example /tmp or /mnt/pendrive)', 'error');
+          return;
+        }
         if (document.getElementById('dufsPathInput')) document.getElementById('dufsPathInput').value = path;
-        saveDufsConfig();
+        const safeRo = document.getElementById('modalChk_dufs_safe_ro');
+        const extra = { path, custom_path: (path !== '/mnt/storage' && path !== '/mnt/pendrive') };
+        if (safeRo && safeRo.checked) {
+          extra.allow_upload = false;
+          extra.allow_delete = false;
+          if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = 'false';
+          if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = 'false';
+        }
+        saveDufsConfig(extra);
       } else if (currentModalKey === 'dufs_permissions') {
         const mode = document.getElementById('modalSelect_dufs_mode')?.value || 'full';
         let allowUp = 'true';
@@ -17428,7 +17473,27 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (dispPort) dispPort.textContent = `Port ${port} (Standalone Web Explorer & WebDAV)`;
 
           const dispPath = document.getElementById('disp_dufs_path');
-          if (dispPath) dispPath.textContent = `${path} (Storage Mount)`;
+          if (dispPath) {
+            if (data.custom_path) {
+              dispPath.textContent = `${path}${data.is_system_path ? ' (System Folder — Caution)' : ' (Custom Folder)'}`;
+            } else {
+              dispPath.textContent = `${data.mount_path || path} (Auto USB Drive)`;
+            }
+          }
+
+          const riskWarn = document.getElementById('dufsPathRiskWarning');
+          if (riskWarn) {
+            const writable = allowUp || allowDel;
+            riskWarn.style.display = data.is_system_path ? 'flex' : 'none';
+            const riskBtn = document.getElementById('dufsSetReadOnlyBtn');
+            if (riskBtn) riskBtn.style.display = writable ? 'inline-flex' : 'none';
+            const riskSub = document.getElementById('dufsPathRiskSub');
+            if (riskSub) {
+              riskSub.textContent = writable
+                ? `Sharing "${data.mount_path || path}" with write/delete enabled can break router files. Switch to Read-Only for safety.`
+                : `Sharing "${data.mount_path || path}" safely in Read-Only mode (files cannot be modified or deleted).`;
+            }
+          }
 
           const dispPerm = document.getElementById('disp_dufs_permissions');
           if (dispPerm) {
@@ -17446,9 +17511,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const host = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
           const webdavUrl = data.url || `http://${host}:${port}/`;
+          const directAuthUrl = data.auth_url || (hasAuth && user && pass ? `http://${user}:${pass}@${host}:${port}/` : webdavUrl);
 
           const urlText = document.getElementById('dufsWebdavUrlText');
-          if (urlText) urlText.innerHTML = `<strong>${escapeHtml(webdavUrl)}</strong> &bull; Tap to copy or open Port ${port} UI`;
+          if (urlText) {
+            urlText.innerHTML = `<strong style="font-family:var(--font-mono); color:var(--mn-accent); word-break:break-all;">${escapeHtml(directAuthUrl)}</strong> &bull; Tap for QR &amp; copy`;
+          }
 
           const isEnabled = !!data.enabled;
           const isRunning = data.running !== undefined ? !!data.running : isEnabled;
@@ -17457,20 +17525,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const browsePill = document.getElementById('dufsBrowsePill');
           if (browsePill) {
-            browsePill.textContent = (isEnabled && isRunning) ? `:${port} Live` : 'Stopped';
-            browsePill.className = (isEnabled && isRunning)
-              ? 'mn-pill mn-pill-good mn-pill-mono'
-              : 'mn-pill mn-pill-neutral mn-pill-mono';
+            browsePill.textContent = (isEnabled && isRunning) ? `Open :${port}` : `Start :${port}`;
           }
 
           const subBanner = document.getElementById('dufsServiceSub');
           if (subBanner) {
             if (isEnabled && isRunning) {
-              subBanner.textContent = `Active on Port ${port} • Wire-speed standalone explorer${hasAuth ? ' (Password Protected)' : ''}`;
+              subBanner.textContent = `Live on Port ${port} (${data.mount_path || path})${hasAuth ? ' • Password Protected' : ' • Open Access'}`;
             } else if (isEnabled && !isRunning) {
-              subBanner.textContent = data.mounted === false ? 'Waiting for USB storage mount (auto-starts on plug-in)...' : 'Configured but daemon not listening';
+              subBanner.textContent = data.mounted === false ? 'Waiting for USB drive (or choose a custom folder below)...' : 'Configured but service is stopped';
             } else {
-              subBanner.textContent = `Disabled • Standalone Port ${port} file explorer & WebDAV server`;
+              subBanner.textContent = `Stopped • Standalone Port ${port} File Explorer`;
             }
           }
         }
@@ -17554,6 +17619,53 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } catch (e) {
         if (typeof showToast === 'function') showToast('Error saving Dufs: ' + e.message, 'error');
       }
+    }
+
+    function isRiskyRouterPathUi(p) {
+      const c = String(p || '').trim().replace(/\/+$/, '') || '/';
+      if (c === '/' || c === '/tmp' || c.startsWith('/tmp/')) return true;
+      return ['/etc', '/www', '/usr', '/bin', '/sbin', '/lib', '/overlay', '/rom', '/proc', '/sys', '/dev']
+        .some(x => c === x || c.startsWith(x + '/'));
+    }
+
+    function onDufsPathModalChange(val) {
+      const warn = document.getElementById('dufsModalPathWarn');
+      const warnText = document.getElementById('dufsModalPathWarnText');
+      const chk = document.getElementById('modalChk_dufs_safe_ro');
+      const risky = isRiskyRouterPathUi(val);
+      if (warn) warn.style.display = risky ? 'flex' : 'none';
+      const trimmed = String(val || '').trim();
+      const isRootSys = trimmed === '/' || trimmed.startsWith('/etc') || trimmed.startsWith('/usr') || trimmed.startsWith('/www') || trimmed.startsWith('/overlay');
+      if (warnText) {
+        warnText.textContent = isRootSys
+          ? 'Warning: Accessing system root (/) lets users edit or delete critical OpenWrt firmware files and can brick the router. Always enable Read-Only mode.'
+          : 'Temporary folder /tmp shares router RAM storage. Read-Only mode prevents accidental deletion of active system state files.';
+      }
+      if (chk && risky) {
+        chk.checked = isRootSys;
+      }
+    }
+
+    function selectDufsPathPreset(path) {
+      const inp = document.getElementById('modalInput_dufs_path');
+      if (inp) {
+        inp.value = path;
+        onDufsPathModalChange(path);
+      }
+    }
+
+    function toggleDufsQrCreds(includeCreds) {
+      const urls = window._dufsModalQrUrls || {};
+      const box = document.getElementById('dufsModalQrBox');
+      if (!box) return;
+      const target = includeCreds ? (urls.directUrl || urls.plainUrl || '') : (urls.plainUrl || '');
+      box.innerHTML = generateQrSvg(target, 168);
+    }
+
+    async function setDufsReadOnly() {
+      if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = 'false';
+      if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = 'false';
+      await saveDufsConfig({ allow_upload: false, allow_delete: false });
     }
 
     async function resetDufsDefaultAuth() {
@@ -23000,29 +23112,34 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 sigPill.textContent = 'Offline';
               }
             }
-            const bandLabel = ww.band || ((cw.channel && Number(cw.channel) > 14) ? '5 GHz' : (cw.device === 'radio1' ? '5 GHz' : (cw.device === 'radio0' ? '2.4 GHz' : null)));
+            const bandLabel = ww.band || ((cw.channel && Number(cw.channel) > 14) ? '5 GHz' : (cw.device === 'radio1' ? '5 GHz' : (cw.device === 'radio0' ? '2.4 GHz' : 'Wi-Fi')));
             const chNum = cw.channel || ww.channel;
-            const widthMhz = cw.actual_width_mhz > 0 ? `${cw.actual_width_mhz} MHz` : (cw.htmode || null);
-            const chPart = chNum ? (widthMhz ? `Ch ${chNum} (${widthMhz})` : `Ch ${chNum}`) : widthMhz;
-            const ratePart = formatUplinkBitrate(cw.bitrate, ww.tx_mbps);
-            const ifaceName = ww.iface || cw.ifname || cw.device || 'STA';
-            const protoText = activeRole === 'wisp'
-              ? 'WISP NAT WAN'
-              : (_opModeState?.relayd_available !== false ? 'relayd' : 'Proxy Bridge');
+            const widthMhz = cw.actual_width_mhz > 0 ? `${cw.actual_width_mhz} MHz` : (ww.width_mhz ? `${ww.width_mhz} MHz` : (cw.htmode || ''));
+            const chPart = chNum ? (widthMhz ? `Ch ${chNum} (${widthMhz})` : `Ch ${chNum}`) : (widthMhz || '--');
+            const txPart = formatUplinkBitrate(cw.bitrate, ww.tx_mbps);
+            const rxPart = formatUplinkBitrate(cw.rx_bitrate, ww.rx_mbps);
+            const speedPlain = txPart ? (rxPart ? `${txPart} / ${rxPart}` : txPart) : 'Auto';
+            const modePlain = activeRole === 'wisp' ? 'Wireless Router (WISP)' : 'Wireless Repeater Bridge';
+            const metaGrid = document.getElementById('repeaterPlainMetaGrid');
 
             if (isConn) {
-              const metaParts = [bandLabel, chPart, ratePart, `${ifaceName} (${protoText})`].filter(Boolean);
-              if (infoEl) infoEl.textContent = metaParts.join(' · ');
+              const sigStr = sigMeta ? `${sigMeta.label} (${sigMeta.dbm} dBm)` : 'Connected';
+              if (infoEl) infoEl.textContent = `Connected to ${displaySsid || 'Source Wi-Fi'} on ${bandLabel || 'Wi-Fi'}${cw.ip ? ` • Device IP ${cw.ip}` : ''}`;
+              if (metaGrid) {
+                metaGrid.style.display = 'grid';
+                metaGrid.innerHTML = `
+                  <div class="rep-meta-cell"><div class="rep-meta-k">Source Band</div><div class="rep-meta-v">${escapeHtml(bandLabel)} &bull; ${escapeHtml(chPart)}</div></div>
+                  <div class="rep-meta-cell"><div class="rep-meta-k">Signal Strength</div><div class="rep-meta-v">${escapeHtml(sigStr)}</div></div>
+                  <div class="rep-meta-cell"><div class="rep-meta-k">Uplink Speed</div><div class="rep-meta-v">${escapeHtml(speedPlain)}</div></div>
+                  <div class="rep-meta-cell"><div class="rep-meta-k">Repeater Mode</div><div class="rep-meta-v">${escapeHtml(modePlain)}</div></div>
+                `;
+              }
             } else if (isConnecting || isAuthErr) {
-              const metaParts = [
-                isAuthErr ? 'Password Rejected' : 'Connecting',
-                bandLabel,
-                chPart,
-                `Proto: ${(cw.proto || 'dhcp').toUpperCase()}`
-              ].filter(Boolean);
-              if (infoEl) infoEl.textContent = metaParts.join(' · ');
+              if (infoEl) infoEl.textContent = isAuthErr ? 'Password did not match the selected source Wi-Fi.' : `Connecting to ${displaySsid || 'source Wi-Fi'} (${bandLabel}, ${chPart})...`;
+              if (metaGrid) metaGrid.style.display = 'none';
             } else {
-              if (infoEl) infoEl.textContent = 'Tap Switch Network to connect to an upstream access point.';
+              if (infoEl) infoEl.textContent = 'Tap Switch Network to pick a Wi-Fi network to extend.';
+              if (metaGrid) metaGrid.style.display = 'none';
             }
 
             if (progWrap) {
@@ -25070,16 +25187,48 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         rows += `</div>`;
         rows += buildRoleStaticIpRows(data);
       } else if (role === 'repeater') {
-        const localSsid = ww.ssid || data.repeater_ssid || 'Local MAXNET Wi-Fi';
-        rows += `<div class="setting-section-header">Local Broadcast</div>`;
+        const radios = Array.isArray(data.local_radios) ? data.local_radios : [];
+        const hasShared = radios.some(r => !!r.shared_with_uplink);
+        rows += `<div class="setting-section-header">Your Broadcast Wi-Fi (For Devices)</div>`;
         rows += `<div class="mn-surface-group">`;
-        rows += buildRoleNavRow(
-          'Repeated Wi-Fi AP',
-          `${localSsid} · Manage 2.4 GHz & 5 GHz local SSID & security`,
-          'Configure',
-          "openSettingPage('acc-wifi')"
-        );
+        if (radios.length > 0) {
+          radios.forEach(r => {
+            const isOpen = !r.encryption || r.encryption === 'none';
+            const secTxt = isOpen ? 'Open (No Password)' : String(r.encryption || 'Protected').toUpperCase();
+            const chTxt = r.channel && r.channel !== 'auto' ? `Ch ${r.channel}${r.width ? ' · ' + r.width : ''}` : (r.width || 'Auto Channel');
+            const cliTxt = `${r.clients || 0} device${(r.clients || 0) === 1 ? '' : 's'} connected`;
+            const badge = r.enabled
+              ? (isOpen ? '<span class="mn-pill mn-pill-fair">Open Wi-Fi</span>' : '<span class="mn-pill mn-pill-good">Broadcasting</span>')
+              : '<span class="mn-pill mn-pill-neutral">Off</span>';
+            rows += `
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('acc-wifi')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">${escapeHtml(r.ssid || 'MAXNET Wi-Fi')} <span style="font-weight:600; color:var(--text-dim); font-size:11.5px;">(${escapeHtml(r.band || 'Wi-Fi')})</span></span>
+                  <span class="setting-label-sub">${escapeHtml(chTxt)} &bull; ${escapeHtml(secTxt)} &bull; ${escapeHtml(cliTxt)}</span>
+                </div>
+                <div class="setting-arrow-col" style="display:flex; align-items:center; gap:6px;">
+                  ${badge}
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+            `;
+          });
+        } else {
+          rows += buildRoleNavRow(
+            'Local Wi-Fi Networks',
+            'Tap to edit your 2.4 GHz & 5 GHz Wi-Fi name and password',
+            'Edit Wi-Fi',
+            "openSettingPage('acc-wifi')"
+          );
+        }
         rows += `</div>`;
+        if (hasShared) {
+          rows += `
+            <div style="margin-top:8px; padding:10px 12px; border-radius:12px; background:var(--card-inner, rgba(148,163,184,0.08)); border:1px solid var(--border-sub); font-size:11.5px; color:var(--text-muted); line-height:1.45;">
+              <strong>How Repeating Works:</strong> Your 5 GHz band receives internet from your main router and broadcasts to devices on the same channel (sharing wireless airtime), while your 2.4 GHz Wi-Fi broadcasts on its own channel.
+            </div>
+          `;
+        }
         rows += buildRoleStaticIpRows(data);
       } else if (role === 'bridge') {
         rows += `<div class="setting-section-header">Bridge &amp; VLAN Settings</div>`;
@@ -26833,6 +26982,10 @@ if (typeof window !== 'undefined') {
     toggleScheduledAutoReboot,
     saveScheduledAutoRebootTime,
     openDufsPortal,
+    onDufsPathModalChange,
+    selectDufsPathPreset,
+    toggleDufsQrCreds,
+    setDufsReadOnly,
     resetDufsDefaultAuth,
     disableDufsAuth,
     resetSmbDefaultPassword,
@@ -26870,6 +27023,10 @@ if (typeof window !== 'undefined') {
     currentThemeMode,
     confirmOpenPortUrl,
   openDufsPortal,
+  onDufsPathModalChange,
+  selectDufsPathPreset,
+  toggleDufsQrCreds,
+  setDufsReadOnly,
   resetDufsDefaultAuth,
   disableDufsAuth,
   resetSmbDefaultPassword,
@@ -27451,6 +27608,10 @@ export {
   clearDhcpHistoryLedger,
   confirmOpenPortUrl,
   openDufsPortal,
+  onDufsPathModalChange,
+  selectDufsPathPreset,
+  toggleDufsQrCreds,
+  setDufsReadOnly,
   resetDufsDefaultAuth,
   disableDufsAuth,
   resetSmbDefaultPassword,

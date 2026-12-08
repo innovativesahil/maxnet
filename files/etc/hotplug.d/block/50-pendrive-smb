@@ -53,9 +53,18 @@ case "$ACTION" in
         esac
 
         if grep -qs "/mnt/pendrive" /proc/mounts; then
+            DISK_BASE=$(printf '%s' "$DEVNAME" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
+            if [ -w "/sys/block/${DISK_BASE}/queue/read_ahead_kb" ]; then
+                echo 2048 > "/sys/block/${DISK_BASE}/queue/read_ahead_kb" 2>/dev/null || true
+            fi
+            if [ -r "/sys/block/${DISK_BASE}/queue/max_hw_sectors_kb" ] && [ -w "/sys/block/${DISK_BASE}/queue/max_sectors_kb" ]; then
+                HW_MAX=$(cat "/sys/block/${DISK_BASE}/queue/max_hw_sectors_kb" 2>/dev/null || echo 120)
+                [ "$HW_MAX" -gt 1024 ] 2>/dev/null && HW_MAX=1024
+                [ "$HW_MAX" -ge 120 ] 2>/dev/null && echo "$HW_MAX" > "/sys/block/${DISK_BASE}/queue/max_sectors_kb" 2>/dev/null || true
+            fi
             chmod -R 0777 /mnt/pendrive 2>/dev/null
             /etc/init.d/samba4 reload 2>/dev/null || /etc/init.d/samba4 restart 2>/dev/null
-            logger -t pendrive-smb "Mounted $DEVPATH ($FSTYPE) to /mnt/pendrive and refreshed Samba"
+            logger -t pendrive-smb "Mounted $DEVPATH ($FSTYPE) to /mnt/pendrive (readahead 2048KB) and refreshed Samba"
         fi
         ;;
     remove)

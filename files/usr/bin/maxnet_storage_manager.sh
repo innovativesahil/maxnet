@@ -204,6 +204,17 @@ while true; do
             mount "$part" "$mount_target" 2>/dev/null
         fi
         chmod 775 "$mount_target" 2>/dev/null
+        disk_base=$(printf '%s' "$pname" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
+        if [ -r "/sys/block/${disk_base}/queue/read_ahead_kb" ]; then
+            cur_ra=$(cat "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || echo 0)
+            [ "${cur_ra:-0}" -lt 2048 ] 2>/dev/null && echo 2048 > "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || true
+        fi
+        if [ -r "/sys/block/${disk_base}/queue/max_hw_sectors_kb" ] && [ -w "/sys/block/${disk_base}/queue/max_sectors_kb" ]; then
+            hw_max=$(cat "/sys/block/${disk_base}/queue/max_hw_sectors_kb" 2>/dev/null || echo 120)
+            [ "$hw_max" -gt 1024 ] 2>/dev/null && hw_max=1024
+            cur_ms=$(cat "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || echo 0)
+            [ "$hw_max" -gt "${cur_ms:-0}" ] 2>/dev/null && echo "$hw_max" > "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || true
+        fi
 
         # Maintain legacy /mnt/pendrive symlink / bind for the primary drive
         if [ "$primary_mounted" -eq 0 ] && grep -qs "$mount_target" /proc/mounts; then

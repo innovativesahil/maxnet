@@ -72,28 +72,36 @@ read_switch_ports_json() {
 }
 
 read_wwan_live_json() {
-    local ssid bssid disabled enc active="false" signal=-70 tx_mbps=0 band="Auto" chan="--" ip="" proto iface=""
+    local ssid bssid live_bssid disabled enc active="false" signal=-70 tx_mbps=0 rx_mbps=0 band="Auto" chan="--" width="" ip="" proto iface="" wdev=""
     ssid=$(uci -q get wireless.wwan.ssid || echo "")
     bssid=$(uci -q get wireless.wwan.bssid || echo "")
     disabled=$(uci -q get wireless.wwan.disabled || echo "0")
     enc=$(uci -q get wireless.wwan.encryption || echo "psk2")
+    wdev=$(uci -q get wireless.wwan.device || echo "")
     proto=$(uci -q get network.wwan.proto || echo "dhcp")
     if [ -n "$ssid" ] && [ "$disabled" != "1" ]; then
         iface=$(iw dev 2>/dev/null | awk '/Interface /{cur=$2} /type managed/{print cur; exit}')
         if [ -n "$iface" ]; then
-            local link_txt
+            local link_txt info_txt
             link_txt=$(iw dev "$iface" link 2>/dev/null || true)
             if printf '%s' "$link_txt" | grep -q 'Connected to '; then
                 active="true"
+                live_bssid=$(printf '%s\n' "$link_txt" | awk '/Connected to /{print $3; exit}')
+                [ -n "$live_bssid" ] && bssid="$live_bssid"
                 signal=$(printf '%s\n' "$link_txt" | awk '/signal:/{print int($2); exit}')
                 tx_mbps=$(printf '%s\n' "$link_txt" | awk '/tx bitrate:/{print int($3+0.5); exit}')
+                rx_mbps=$(printf '%s\n' "$link_txt" | awk '/rx bitrate:/{print int($3+0.5); exit}')
             fi
+            info_txt=$(iw dev "$iface" info 2>/dev/null || true)
             local freq
-            freq=$(iw dev "$iface" info 2>/dev/null | awk '/channel/{for(i=1;i<=NF;i++) if($i=="MHz"){gsub(/[^0-9]/,"",$(i-1)); print $(i-1); exit}}')
-            chan=$(iw dev "$iface" info 2>/dev/null | awk '/channel/{print $2; exit}')
+            freq=$(printf '%s\n' "$info_txt" | awk '/channel/{for(i=1;i<=NF;i++) if($i=="MHz"){gsub(/[^0-9]/,"",$(i-1)); print $(i-1); exit}}')
+            chan=$(printf '%s\n' "$info_txt" | awk '/channel/{print $2; exit}')
+            width=$(printf '%s\n' "$info_txt" | sed -n 's/.*width: \([0-9]*\) MHz.*/\1/p' | head -n 1)
             [ "${freq:-0}" -ge 4900 ] 2>/dev/null && band="5 GHz" || band="2.4 GHz"
         fi
         ip=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+        [ -z "$ip" ] && [ -n "$iface" ] && ip=$(ip -4 a show dev "$iface" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
+        [ -z "$ip" ] && ip=$(uci -q get network.repeater_bridge.ipaddr || echo "")
     fi
     jq -cn \
         --arg ssid "$ssid" \
@@ -102,12 +110,64 @@ read_wwan_live_json() {
         --arg proto "$proto" \
         --arg ip "$ip" \
         --arg iface "$iface" \
+        --arg radio "$wdev" \
         --arg band "$band" \
         --arg chan "${chan:---}" \
+        --arg width "$width" \
         --argjson active "$active" \
         --argjson signal_dbm "${signal:--70}" \
         --argjson tx_mbps "${tx_mbps:-0}" \
-        '{active:$active, ssid:$ssid, bssid:$bssid, encryption:$enc, proto:$proto, ip:$ip, iface:$iface, band:$band, channel:$chan, signal_dbm:$signal_dbm, tx_mbps:$tx_mbps}'
+        --argjson rx_mbps "${rx_mbps:-0}" \
+        '{active:$active, ssid:$ssid, bssid:$bssid, encryption:$enc, proto:$proto, ip:$ip, iface:$iface, radio:$radio, band:$band, channel:$chan, width_mhz:$width, signal_dbm:$signal_dbm, tx_mbps:$tx_mbps, rx_mbps:$rx_mbps}'
+}
+
+read_local_ap_radios_json() {
+    local wwan_dev wwan_dis sec radio band ssid enc dis rdis ifname info_txt chan width clients=0 shared=false
+    wwan_dev=$(uci -q get wireless.wwan.device || echo "")
+    wwan_dis=$(uci -q get wireless.wwan.disabled || echo "0")
+    [ "$wwan_dis" = "1" ] && wwan_dev=""
+    for sec in default_radio0 default_radio1; do
+        radio=$(uci -q get "wireless.${sec}.device" || echo "")
+        [ -n "$radio" ] || continue
+        ssid=$(uci -q get "wireless.${sec}.ssid" || echo "")
+        enc=$(uci -q get "wireless.${sec}.encryption" || echo "none")
+        dis=$(uci -q get "wireless.${sec}.disabled" || echo "0")
+        rdis=$(uci -q get "wireless.${radio}.disabled" || echo "0")
+        [ "$rdis" = "1" ] && dis="1"
+        band=$(uci -q get "wireless.${radio}.band" || echo "")
+        case "$band" in 5g) band="5 GHz" ;; 2g) band="2.4 GHz" ;; *) band="Wi-Fi" ;; esac
+        chan=$(uci -q get "wireless.${radio}.channel" || echo "auto")
+        width=$(uci -q get "wireless.${radio}.htmode" || echo "")
+        ifname=$(iw dev 2>/dev/null | awk -v p="${radio#radio}" '
+            /^phy#/ { cur=substr($0,5) }
+            /^[ \t]*Interface / { ifn=$2 }
+            /^[ \t]*type AP/ { if (cur == p && ifn != "") { print ifn; exit } }
+        ')
+        clients=0
+        if [ -n "$ifname" ]; then
+            info_txt=$(iw dev "$ifname" info 2>/dev/null || true)
+            local live_ch live_w
+            live_ch=$(printf '%s\n' "$info_txt" | awk '/channel/{print $2; exit}')
+            live_w=$(printf '%s\n' "$info_txt" | sed -n 's/.*width: \([0-9]*\) MHz.*/\1/p' | head -n 1)
+            [ -n "$live_ch" ] && chan="$live_ch"
+            [ -n "$live_w" ] && width="${live_w} MHz"
+            clients=$(iw dev "$ifname" station dump 2>/dev/null | awk '/^Station /{c++} END{print c+0}')
+        fi
+        shared=false
+        [ -n "$wwan_dev" ] && [ "$wwan_dev" = "$radio" ] && shared=true
+        jq -cn \
+            --arg radio "$radio" \
+            --arg ifname "$ifname" \
+            --arg band "$band" \
+            --arg ssid "$ssid" \
+            --arg enc "$enc" \
+            --arg chan "$chan" \
+            --arg width "$width" \
+            --argjson enabled "$([ "$dis" != "1" ] && echo true || echo false)" \
+            --argjson shared "$shared" \
+            --argjson clients "${clients:-0}" \
+            '{radio:$radio, ifname:$ifname, band:$band, ssid:$ssid, encryption:$enc, channel:$chan, width:$width, enabled:$enabled, shared_with_uplink:$shared, clients:$clients}'
+    done | jq -s '.' 2>/dev/null || printf '[]'
 }
 
 ensure_cfg
@@ -151,6 +211,7 @@ case "$ACTION" in
         WAN_AS_LAN=false
         [ -d /sys/class/net/wan/brport ] && WAN_AS_LAN=true
         WWAN_JSON=$(read_wwan_live_json)
+        LOCAL_RADIOS_JSON=$(read_local_ap_radios_json)
         WWAN_SSID=$(printf '%s' "$WWAN_JSON" | jq -r '.ssid // empty' 2>/dev/null)
         REP_ACTIVE=$(printf '%s' "$WWAN_JSON" | jq -r '.active // false' 2>/dev/null)
 
@@ -217,6 +278,7 @@ case "$ACTION" in
             --argjson backhaul "$BACKHAUL_JSON" \
             --argjson switch_ports "$PORTS_JSON" \
             --argjson wwan "$WWAN_JSON" \
+            --argjson local_radios "${LOCAL_RADIOS_JSON:-[]}" \
             --argjson discover "$MESH_LIST_JSON" \
             '{
               status:"ok",
@@ -241,6 +303,7 @@ case "$ACTION" in
               repeater_active:$repeater_active,
               repeater_ssid:$wwan_ssid,
               wwan:$wwan,
+              local_radios:$local_radios,
               backhaul:$backhaul,
               bridge:{
                 interface:"br-lan",

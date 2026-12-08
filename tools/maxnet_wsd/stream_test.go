@@ -4,11 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -351,5 +353,140 @@ func TestHandleFileZipSelectionAndSafety(t *testing.T) {
 	}
 	if err := json.Unmarshal(rrHashAuth.Body.Bytes(), &hashResp); err != nil || len(hashResp.SHA256) != 64 || len(hashResp.MD5) != 32 || len(hashResp.SHA1) != 40 {
 		t.Fatalf("unexpected hash response: %v %+v", err, hashResp)
+	}
+
+	// 9. Custom path resolution (/tmp or custom dir overrides USB mount when custom_path=true)
+	customSubDir := t.TempDir()
+	customDufsCfg, _ := json.Marshal(map[string]interface{}{
+		"enabled":     true,
+		"port":        5000,
+		"path":        customSubDir,
+		"custom_path": true,
+		"user":        "maxnet",
+		"pass":        "SuperSecret12",
+		"has_auth":    true,
+	})
+	_ = os.WriteFile(streamDufsConfPath, customDufsCfg, 0o600)
+	resolvedRoot, _, _ := resolveMountDetails()
+	if resolvedRoot != customSubDir {
+		t.Fatalf("expected custom_path root %q, got %q", customSubDir, resolvedRoot)
+	}
+	// Switch back to tmpRoot so subsequent trash/share tests run on tmpRoot
+	origDufsCfg, _ := json.Marshal(map[string]interface{}{
+		"enabled":      true,
+		"port":         5000,
+		"path":         tmpRoot,
+		"custom_path":  true,
+		"allow_upload": true,
+		"allow_delete": true,
+		"user":         "maxnet",
+		"pass":         "SuperSecret12",
+		"has_auth":     true,
+	})
+	_ = os.WriteFile(streamDufsConfPath, origDufsCfg, 0o600)
+
+	// 10. Recycle Bin (.maxnet_trash) move / list / restore / purge
+	prevSharesFile := publicSharesFile
+	publicSharesFile = filepath.Join(t.TempDir(), "shares.json")
+	defer func() { publicSharesFile = prevSharesFile }()
+
+	trashTarget := filepath.Join(tmpRoot, "docs", "trash_me.txt")
+	if err := os.WriteFile(trashTarget, []byte("recoverable data\n"), 0o644); err != nil {
+		t.Fatalf("write trashTarget: %v", err)
+	}
+	reqTrashMove := httptest.NewRequest(http.MethodPost, "/files/trash/move", bytes.NewBufferString(`{"items":["docs/trash_me.txt"]}`))
+	reqTrashMove.RemoteAddr = "10.0.0.105:1234"
+	reqTrashMove.SetBasicAuth("maxnet", "SuperSecret12")
+	rrTrashMove := httptest.NewRecorder()
+	handleFileTrashMove(rrTrashMove, reqTrashMove)
+	if rrTrashMove.Code != http.StatusOK {
+		t.Fatalf("trash move failed: %d (%s)", rrTrashMove.Code, rrTrashMove.Body.String())
+	}
+	if _, err := os.Stat(trashTarget); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be moved to trash", trashTarget)
+	}
+	reqTrashList := httptest.NewRequest(http.MethodGet, "/files/trash/list", nil)
+	reqTrashList.RemoteAddr = "10.0.0.105:1234"
+	reqTrashList.SetBasicAuth("maxnet", "SuperSecret12")
+	rrTrashList := httptest.NewRecorder()
+	handleFileTrashList(rrTrashList, reqTrashList)
+	var trashListResp struct {
+		Status     string       `json:"status"`
+		TrashCount int          `json:"trash_count"`
+		Items      []trashEntry `json:"items"`
+	}
+	if err := json.Unmarshal(rrTrashList.Body.Bytes(), &trashListResp); err != nil || trashListResp.TrashCount != 1 {
+		t.Fatalf("unexpected trash list: %d %v %+v", rrTrashList.Code, err, trashListResp)
+	}
+	reqRestore := httptest.NewRequest(http.MethodPost, "/files/trash/restore", bytes.NewBufferString(fmt.Sprintf(`{"ids":["%s"]}`, trashListResp.Items[0].ID)))
+	reqRestore.RemoteAddr = "10.0.0.105:1234"
+	reqRestore.SetBasicAuth("maxnet", "SuperSecret12")
+	rrRestore := httptest.NewRecorder()
+	handleFileTrashRestore(rrRestore, reqRestore)
+	if rrRestore.Code != http.StatusOK {
+		t.Fatalf("trash restore failed: %d (%s)", rrRestore.Code, rrRestore.Body.String())
+	}
+	if _, err := os.Stat(trashTarget); err != nil {
+		t.Fatalf("expected restored file back at %s: %v", trashTarget, err)
+	}
+	// Move again then purge permanently
+	reqTrashMove2 := httptest.NewRequest(http.MethodPost, "/files/trash/move", bytes.NewBufferString(`{"items":["docs/trash_me.txt"]}`))
+	reqTrashMove2.RemoteAddr = "10.0.0.105:1234"
+	reqTrashMove2.SetBasicAuth("maxnet", "SuperSecret12")
+	rrTrashMove2 := httptest.NewRecorder()
+	handleFileTrashMove(rrTrashMove2, reqTrashMove2)
+	if rrTrashMove2.Code != http.StatusOK {
+		t.Fatalf("second trash move failed: %d", rrTrashMove2.Code)
+	}
+	reqPurge := httptest.NewRequest(http.MethodPost, "/files/trash/purge", bytes.NewBufferString(`{"all":true}`))
+	reqPurge.RemoteAddr = "10.0.0.105:1234"
+	reqPurge.SetBasicAuth("maxnet", "SuperSecret12")
+	rrPurge := httptest.NewRecorder()
+	handleFileTrashPurge(rrPurge, reqPurge)
+	if rrPurge.Code != http.StatusOK || countTrashItems(tmpRoot) != 0 {
+		t.Fatalf("trash purge failed: %d (%s)", rrPurge.Code, rrPurge.Body.String())
+	}
+
+	// 11. Public no-password share link create / fetch unauthenticated / revoke
+	reqShareCreate := httptest.NewRequest(http.MethodPost, "/files/share", bytes.NewBufferString(`{"path":"docs/notes.txt","expiry_hours":24}`))
+	reqShareCreate.RemoteAddr = "10.0.0.105:1234"
+	reqShareCreate.Host = "10.0.0.228:7682"
+	reqShareCreate.SetBasicAuth("maxnet", "SuperSecret12")
+	rrShareCreate := httptest.NewRecorder()
+	handleFileShare(rrShareCreate, reqShareCreate)
+	if rrShareCreate.Code != http.StatusOK {
+		t.Fatalf("share create failed: %d (%s)", rrShareCreate.Code, rrShareCreate.Body.String())
+	}
+	var shareCreateResp struct {
+		Status string           `json:"status"`
+		Share  publicShareEntry `json:"share"`
+	}
+	if err := json.Unmarshal(rrShareCreate.Body.Bytes(), &shareCreateResp); err != nil || shareCreateResp.Share.Token == "" {
+		t.Fatalf("unexpected share create resp: %v %+v", err, shareCreateResp)
+	}
+	// Unauthenticated public download must succeed without any password or token header
+	reqPublic := httptest.NewRequest(http.MethodGet, "/s/"+shareCreateResp.Share.Token+"/notes.txt?dl=1", nil)
+	rrPublic := httptest.NewRecorder()
+	handlePublicShareDownload(rrPublic, reqPublic)
+	if rrPublic.Code != http.StatusOK || rrPublic.Body.String() != "hello maxnet" {
+		t.Fatalf("unauthenticated public share failed: %d (%q)", rrPublic.Code, rrPublic.Body.String())
+	}
+	if !strings.Contains(rrPublic.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("expected attachment disposition on ?dl=1, got %q", rrPublic.Header().Get("Content-Disposition"))
+	}
+	// Revoke token and verify 404
+	reqRevoke := httptest.NewRequest(http.MethodDelete, "/files/share?token="+shareCreateResp.Share.Token, nil)
+	reqRevoke.RemoteAddr = "10.0.0.105:1234"
+	reqRevoke.SetBasicAuth("maxnet", "SuperSecret12")
+	rrRevoke := httptest.NewRecorder()
+	handleFileShare(rrRevoke, reqRevoke)
+	if rrRevoke.Code != http.StatusOK {
+		t.Fatalf("share revoke failed: %d", rrRevoke.Code)
+	}
+	reqPublicAfter := httptest.NewRequest(http.MethodGet, "/s/"+shareCreateResp.Share.Token+"/notes.txt", nil)
+	rrPublicAfter := httptest.NewRecorder()
+	handlePublicShareDownload(rrPublicAfter, reqPublicAfter)
+	if rrPublicAfter.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after revoke, got %d", rrPublicAfter.Code)
 	}
 }

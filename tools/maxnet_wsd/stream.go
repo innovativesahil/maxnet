@@ -38,6 +38,8 @@ type dufsDiskConfig struct {
 	Enabled     bool   `json:"enabled"`
 	Port        int    `json:"port"`
 	Path        string `json:"path"`
+	CustomPath  bool   `json:"custom_path"`
+	ForceLocal  bool   `json:"force_local"`
 	AllowUpload *bool  `json:"allow_upload"`
 	AllowDelete *bool  `json:"allow_delete"`
 	User        string `json:"user"`
@@ -359,7 +361,62 @@ func handleFileSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isSystemRiskPath(p string) bool {
+	c := filepath.Clean(strings.TrimSpace(p))
+	if c == "/" || c == "/tmp" || strings.HasPrefix(c, "/tmp/") {
+		return true
+	}
+	for _, pref := range []string{"/etc", "/www", "/usr", "/bin", "/sbin", "/lib", "/overlay", "/rom", "/proc", "/sys", "/dev"} {
+		if c == pref || strings.HasPrefix(c, pref+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isRootSystemDir(p string) bool {
+	return filepath.Clean(strings.TrimSpace(p)) == "/"
+}
+
+func findMountFsTypeForPath(target string) (mountedExternal bool, fsType string) {
+	c := filepath.Clean(target)
+	bestLen := -1
+	bestFs := ""
+	bestMount := ""
+	if f, err := os.Open(streamProcMountsPath); err == nil {
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 3 {
+				continue
+			}
+			mp := filepath.Clean(fields[1])
+			if c == mp || mp == "/" || strings.HasPrefix(c, mp+"/") {
+				if len(mp) > bestLen {
+					bestLen = len(mp)
+					bestFs = fields[2]
+					bestMount = mp
+				}
+			}
+		}
+	}
+	return isAllowedStorageMount(bestMount), bestFs
+}
+
 func resolveMountDetails() (mountPath string, mounted bool, fsType string) {
+	cfg := loadDufsDiskConfig()
+	cfgPath := filepath.Clean(strings.TrimSpace(cfg.Path))
+	if cfgPath == "" || cfgPath == "." {
+		cfgPath = "/mnt/storage"
+	}
+	explicitCustom := cfg.CustomPath || (cfgPath != "/mnt/storage" && cfgPath != "/mnt/pendrive")
+	if explicitCustom {
+		if info, stErr := os.Stat(cfgPath); stErr == nil && info.IsDir() {
+			isExt, fst := findMountFsTypeForPath(cfgPath)
+			return cfgPath, isExt, fst
+		}
+	}
 	if f, err := os.Open(streamProcMountsPath); err == nil {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
@@ -376,8 +433,8 @@ func resolveMountDetails() (mountPath string, mounted bool, fsType string) {
 			}
 		}
 	}
-	cfg := loadDufsDiskConfig()
-	return filepath.Clean(cfg.Path), false, ""
+	_, fst := findMountFsTypeForPath(cfgPath)
+	return cfgPath, false, fst
 }
 
 func resolveActiveStorageRoot() string {
@@ -408,7 +465,7 @@ func resolveSafeStorageEntry(root, relPath string, requireFile bool) (string, st
 		if seg == "" || seg == "." {
 			continue
 		}
-		if seg == ".." {
+		if seg == ".." || seg == maxnetTrashDirName {
 			return "", "", nil, fmt.Errorf("invalid path segment")
 		}
 		cleanSegs = append(cleanSegs, seg)
@@ -627,24 +684,24 @@ func handleFileInfo(w http.ResponseWriter, r *http.Request) {
 
 	cfg := loadDufsDiskConfig()
 	mountPath, mounted, fsType := resolveMountDetails()
-	totalStr, freeStr, usedPctStr := "--", "--", "--"
+	totalStr, usedStr, freeStr, usedPctStr := "--", "--", "--", "0%"
+	var totalBytes, usedBytes, availBytes, pctNum uint64
 
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(mountPath, &st); err == nil && st.Blocks > 0 {
-		totalBytes := uint64(st.Blocks) * uint64(st.Bsize)
-		availBytes := uint64(st.Bavail) * uint64(st.Bsize)
-		usedBytes := uint64(0)
+		totalBytes = uint64(st.Blocks) * uint64(st.Bsize)
+		availBytes = uint64(st.Bavail) * uint64(st.Bsize)
 		if st.Blocks > st.Bfree {
 			usedBytes = (uint64(st.Blocks) - uint64(st.Bfree)) * uint64(st.Bsize)
 		}
 		denom := usedBytes + availBytes
-		pct := uint64(0)
 		if denom > 0 {
-			pct = (usedBytes * 100) / denom
+			pctNum = (usedBytes * 100) / denom
 		}
 		totalStr = formatHumanStorageBytes(totalBytes)
+		usedStr = formatHumanStorageBytes(usedBytes)
 		freeStr = formatHumanStorageBytes(availBytes)
-		usedPctStr = fmt.Sprintf("%d%%", pct)
+		usedPctStr = fmt.Sprintf("%d%%", pctNum)
 	}
 
 	allowUpload := cfg.AllowUpload == nil || *cfg.AllowUpload
@@ -658,18 +715,26 @@ func handleFileInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":       "ok",
-		"mount_path":   mountPath,
-		"mounted":      mounted,
-		"fs_type":      strings.ToUpper(fsType),
-		"total_space":  totalStr,
-		"free_space":   freeStr,
-		"used_pct":     usedPctStr,
-		"port":         cfg.Port,
-		"allow_upload": allowUpload,
-		"allow_delete": allowDelete,
-		"has_auth":     hasAuth,
-		"lan_ip":       strings.Trim(lanIP, "[]"),
+		"status":         "ok",
+		"mount_path":     mountPath,
+		"mounted":        mounted,
+		"is_system_path": isSystemRiskPath(mountPath),
+		"is_root_path":   isRootSystemDir(mountPath),
+		"fs_type":        strings.ToUpper(fsType),
+		"total_space":    totalStr,
+		"used_space":     usedStr,
+		"free_space":     freeStr,
+		"used_pct":       usedPctStr,
+		"total_bytes":    totalBytes,
+		"used_bytes":     usedBytes,
+		"avail_bytes":    availBytes,
+		"used_pct_num":   pctNum,
+		"trash_count":    countTrashItems(mountPath),
+		"port":           cfg.Port,
+		"allow_upload":   allowUpload,
+		"allow_delete":   allowDelete,
+		"has_auth":       hasAuth,
+		"lan_ip":         strings.Trim(lanIP, "[]"),
 	})
 }
 
@@ -766,6 +831,12 @@ func collectZipEntries(root string, rawItems []string) ([]zipArchiveEntry, int, 
 		walkErr := filepath.WalkDir(top.absPath, func(p string, d fs.DirEntry, wErr error) error {
 			if wErr != nil {
 				return wErr
+			}
+			if d.Name() == maxnetTrashDirName {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.Type()&os.ModeSymlink != 0 {
 				return nil
@@ -1059,7 +1130,7 @@ func resolveSafeDestinationPath(root, relPath string) (string, string, error) {
 		if seg == "" || seg == "." {
 			continue
 		}
-		if seg == ".." {
+		if seg == ".." || seg == maxnetTrashDirName {
 			return "", "", fmt.Errorf("invalid destination segment")
 		}
 		cleanSegs = append(cleanSegs, seg)

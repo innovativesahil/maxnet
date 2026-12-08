@@ -11,24 +11,36 @@ start_service() {
 
     ENABLED=false
     MANUAL_OFF=false
+    PATH_CFG="/mnt/storage"
+    CUSTOM_PATH=false
     if [ -f "$CONF_FILE" ]; then
         ENABLED=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null)
         MANUAL_OFF=$(jq -r 'if .manual_disabled == true then true else false end' "$CONF_FILE" 2>/dev/null)
+        PATH_CFG=$(jq -r '.path // "/mnt/storage"' "$CONF_FILE" 2>/dev/null)
+        CUSTOM_PATH=$(jq -r 'if .custom_path == true then true else false end' "$CONF_FILE" 2>/dev/null)
+    fi
+    [ -n "$PATH_CFG" ] || PATH_CFG="/mnt/storage"
+    if [ "$CUSTOM_PATH" != "true" ] && [ "$PATH_CFG" != "/mnt/storage" ] && [ "$PATH_CFG" != "/mnt/pendrive" ]; then
+        CUSTOM_PATH=true
     fi
 
-    # Use mounted external filesystem if present; only fallback to local storage if explicitly enabled
-    EXT_MOUNT=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
-    if [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; then
-        PATH_DIR="$EXT_MOUNT"
-        # Auto-go live when USB storage is attached unless admin explicitly disabled it
-        if [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
-            ENABLED=true
-            jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-        fi
+    if [ "$CUSTOM_PATH" = "true" ]; then
+        PATH_DIR="$PATH_CFG"
+        [ -d "$PATH_DIR" ] || mkdir -p "$PATH_DIR" 2>/dev/null || return 0
     else
-        FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
-        [ "$FORCE_LOCAL" = "true" ] || return 0
-        PATH_DIR=$(jq -r '.path // "/mnt/storage"' "$CONF_FILE" 2>/dev/null)
+        # Auto USB mode: use mounted external drive if present; otherwise fallback if enabled for local folder
+        EXT_MOUNT=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
+        if [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; then
+            PATH_DIR="$EXT_MOUNT"
+            if [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
+                ENABLED=true
+                jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            fi
+        else
+            FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
+            [ "$FORCE_LOCAL" = "true" ] || return 0
+            PATH_DIR="$PATH_CFG"
+        fi
     fi
 
     [ "$ENABLED" != "true" ] && return 0

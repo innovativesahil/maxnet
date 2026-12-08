@@ -82,6 +82,11 @@ import {
   toggleSmbService,
   copySmbPath,
   toggleDufsService,
+  openDufsPortal,
+  onDufsPathModalChange,
+  selectDufsPathPreset,
+  toggleDufsQrCreds,
+  setDufsReadOnly,
   toggleTailscaleService,
   startTailscaleWebLogin,
   logoutTailscale,
@@ -368,6 +373,11 @@ if (typeof window !== 'undefined') {
   window.toggleSmbService = toggleSmbService;
   window.copySmbPath = copySmbPath;
   window.toggleDufsService = toggleDufsService;
+  window.openDufsPortal = openDufsPortal;
+  window.onDufsPathModalChange = onDufsPathModalChange;
+  window.selectDufsPathPreset = selectDufsPathPreset;
+  window.toggleDufsQrCreds = toggleDufsQrCreds;
+  window.setDufsReadOnly = setDufsReadOnly;
   window.toggleTailscaleService = toggleTailscaleService;
   window.startTailscaleWebLogin = startTailscaleWebLogin;
   window.logoutTailscale = logoutTailscale;
@@ -703,6 +713,11 @@ if (typeof window !== 'undefined') {
     toggleSmbService,
     copySmbPath,
     toggleDufsService,
+    openDufsPortal,
+    onDufsPathModalChange,
+    selectDufsPathPreset,
+    toggleDufsQrCreds,
+    setDufsReadOnly,
     toggleTailscaleService,
     startTailscaleWebLogin,
     logoutTailscale,
@@ -841,6 +856,11 @@ export {
   toggleSmbService,
   copySmbPath,
   toggleDufsService,
+  openDufsPortal,
+  onDufsPathModalChange,
+  selectDufsPathPreset,
+  toggleDufsQrCreds,
+  setDufsReadOnly,
   toggleTailscaleService,
   startTailscaleWebLogin,
   logoutTailscale,

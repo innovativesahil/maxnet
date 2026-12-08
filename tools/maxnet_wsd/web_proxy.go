@@ -90,7 +90,7 @@ func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || p == "/maxnet-root-ca.crt" {
+	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || strings.HasPrefix(p, "/s/") || p == "/maxnet-root-ca.crt" {
 		return false
 	}
 	return true
@@ -138,6 +138,12 @@ func buildUnifiedWebMux() *http.ServeMux {
 	mux.HandleFunc("/files/transfer", handleFileTransfer)
 	mux.HandleFunc("/files/session", handleFileSession)
 	mux.HandleFunc("/files/hash", handleFileHash)
+	mux.HandleFunc("/files/trash/list", handleFileTrashList)
+	mux.HandleFunc("/files/trash/move", handleFileTrashMove)
+	mux.HandleFunc("/files/trash/restore", handleFileTrashRestore)
+	mux.HandleFunc("/files/trash/purge", handleFileTrashPurge)
+	mux.HandleFunc("/files/share", handleFileShare)
+	mux.HandleFunc("/s/", handlePublicShareDownload)
 	mux.HandleFunc("/maxnet-root-ca.crt", func(w http.ResponseWriter, r *http.Request) {
 		data, err := os.ReadFile(certServeFile)
 		if err != nil || len(data) == 0 {

@@ -11155,6 +11155,51 @@ body[data-theme="light"] {
   word-break: break-word;
 }
 
+.rep-meta-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rep-meta-cell {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card-inner, rgba(148, 163, 184, 0.08));
+  border: 1px solid var(--border-sub, rgba(148, 163, 184, 0.16));
+  min-width: 0;
+}
+
+.rep-meta-k {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.rep-meta-v {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mn-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
 .mn-action-strip {
   margin-top: 14px;
   padding-top: 14px;

@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="__ASSETS_PREFIX__index.css?v=maxnet20261208f">
+  <link rel="stylesheet" href="__ASSETS_PREFIX__index.css?v=maxnet20261209b">
 </head>
 
 <body>
@@ -32,6 +32,13 @@
       </div>
     </div>
     <div class="maxnet-actions">
+      <button type="button" class="maxnet-icon-btn" id="dufsBtnShares" title="Public Share Links">
+        <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      </button>
+      <button type="button" class="maxnet-icon-btn dufs-trash-nav-btn" id="dufsBtnTrash" title="Recycle Bin">
+        <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        <span id="dufsTrashBadge" class="dufs-trash-badge hidden">0</span>
+      </button>
       <button type="button" class="maxnet-icon-btn" id="dufsViewToggle" title="Switch List / Grid View">
         <svg viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>
       </button>
@@ -67,6 +74,27 @@
         </div>
 
         <div class="dufs-card-body">
+          <div id="dufsTopStorageBanner" class="dufs-cap-strip hidden">
+            <div class="dufs-cap-top">
+              <div class="dufs-cap-left">
+                <span id="dufsTopCapDev" class="dufs-cap-dev">STORAGE</span>
+                <span id="dufsTopCapSummary" class="dufs-cap-summary">Loading storage...</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <span id="dufsTopCapPct" class="dufs-cap-pct">0%</span>
+                <button type="button" id="dufsTopUnlockBtn" class="dufs-btn dufs-btn-primary hidden" style="height:26px;padding:0 11px;font-size:11px;">Unlock</button>
+              </div>
+            </div>
+            <div id="dufsTopCapTrack" class="dufs-cap-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+              <div id="dufsTopCapFill" class="dufs-cap-fill" style="width:0%"></div>
+            </div>
+          </div>
+
+          <div id="dufsSysWarnBanner" class="dufs-sys-banner hidden">
+            <svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span id="dufsSysWarnText">System folder active. Modifying router files may affect stability — Read-Only mode is recommended.</span>
+          </div>
+
           <input type="file" id="dufsUploadInput" multiple style="display:none;">
           <input type="file" id="dufsUploadFolderInput" webkitdirectory directory multiple style="display:none;">
 
@@ -156,15 +184,19 @@
 
           <div id="dufsUploadBar" class="dufs-fm-upload-bar hidden">
             <div class="dufs-upload-bar-head">
-              <span id="dufsUploadLabel">Uploading...</span>
-              <div style="display:flex;align-items:center;gap:10px;">
-                <span id="dufsUploadPct">0%</span>
+              <div class="dufs-upload-title-col">
+                <span id="dufsUploadLabel">Uploading...</span>
+                <span id="dufsUploadStats" class="dufs-upload-stats">Preparing...</span>
+              </div>
+              <div class="dufs-upload-head-actions">
+                <span id="dufsUploadPct" class="dufs-upload-pct">0%</span>
                 <button type="button" id="dufsUploadCancelBtn" class="dufs-upload-cancel-btn">Cancel</button>
               </div>
             </div>
             <div class="dufs-upload-track">
               <div id="dufsUploadFill" class="dufs-upload-fill"></div>
             </div>
+            <div id="dufsUploadQueueList" class="dufs-upload-queue-list hidden"></div>
           </div>
 
           <div id="dufsDropZone" class="mn-surface-group dufs-fm-dropzone">
@@ -242,7 +274,8 @@
       };
     })();
   </script>
-  <script src="__ASSETS_PREFIX__index.js?v=maxnet20261208f"></script>
+  <script src="__ASSETS_PREFIX__qr.js?v=maxnet20261209b"></script>
+  <script src="__ASSETS_PREFIX__index.js?v=maxnet20261209b"></script>
 </body>
 
 </html>

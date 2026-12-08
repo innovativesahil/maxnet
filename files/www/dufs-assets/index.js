@@ -24,6 +24,10 @@ const ICONS = {
   download: '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
   hash: '<svg viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+  tag: '<svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>',
+  extLink: '<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
+  restore: '<svg viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
   grid: '<svg viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>',
   list: '<svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>'
@@ -48,6 +52,10 @@ let viewMode = (function () {
 })();
 
 let uploadQueue = [];
+let uploadSessionItems = [];
+let uploadItemSeq = 0;
+let uploadEmaBps = 0;
+let uploadBatchStartMs = 0;
 let uploadActive = false;
 let uploadCancelled = false;
 let activeUploadXhr = null;
@@ -135,6 +143,43 @@ function itemUrlInCurrent(name, isDir) {
   return itemUrlForRel(joinRel(getRelDir(), name), isDir);
 }
 
+function getDownloadUrl(relPath) {
+  if (filesSessionToken || (cachedInfo && cachedInfo.has_auth === false)) {
+    const ftParam = filesSessionToken ? ('&ft=' + encodeURIComponent(filesSessionToken)) : '';
+    return wsdBaseUrl() + '/files/stream?path=' + encodeURIComponent(relPath) + '&dl=1' + ftParam;
+  }
+  return itemUrlForRel(relPath, false);
+}
+
+function triggerFastDownload(relPath) {
+  const url = getDownloadUrl(relPath);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = String(relPath || '').split('/').pop() || 'download';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 250);
+}
+
+function fmtSpeed(bps) {
+  const v = Number(bps) || 0;
+  if (v <= 0) return 'Starting...';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(0) + ' KB/s';
+  return (v / (1024 * 1024)).toFixed(1) + ' MB/s';
+}
+
+function fmtEta(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s <= 0) return '';
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return m + 'm ' + (remS > 0 ? (remS + 's') : '');
+  const h = Math.floor(m / 60);
+  return h + 'h ' + (m % 60) + 'm';
+}
+
 function fmtBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return n + ' B';
@@ -207,7 +252,11 @@ function fallbackCopyStr(s, okMsg) {
 }
 
 function isTextExt(name) {
-  return /\.(txt|log|conf|sh|md|csv|ini|yaml|yml|json|js|ts|css|html|xml)$/i.test(String(name || ''));
+  return /\.(txt|log|conf|sh|md|csv|ini|ya?ml|json|js|ts|css|html?|xml)$/i.test(String(name || ''));
+}
+
+function isNewTabDocExt(name) {
+  return /\.(txt|log|conf|sh|md|csv|ini|ya?ml|json|js|ts|css|html?|xml|pdf|svg)$/i.test(String(name || ''));
 }
 
 function isImageExt(name) {
@@ -252,7 +301,7 @@ function openModal(opts) {
   cancelBtn.classList.toggle('hidden', !!opts.hideCancel);
   cancelBtn.textContent = opts.cancelLabel || 'Cancel';
   saveBtn.textContent = opts.saveLabel || 'Confirm';
-  saveBtn.className = 'dufs-btn ' + (opts.danger ? 'dufs-btn-danger' : 'dufs-btn-primary');
+  saveBtn.className = 'dufs-btn ' + (opts.danger ? 'dufs-btn-danger' : 'dufs-btn-primary') + (opts.hideSave ? ' hidden' : '');
   modalConfirmCb = typeof opts.onSave === 'function' ? opts.onSave : null;
   modalCancelCb = typeof opts.onCancel === 'function' ? opts.onCancel : null;
 
@@ -341,6 +390,7 @@ function promptFilesUnlockModal() {
           }
           if (d.token) setFilesSessionToken(d.token);
           showToast('Storage tools unlocked');
+          fetchStorageInfoQuiet();
           settle(true);
           return true;
         } catch (e) {
@@ -559,6 +609,9 @@ function setupIndexUi() {
   document.getElementById('dufsBtnSelectAll')?.addEventListener('click', toggleSelectAll);
   document.getElementById('dufsBtnRefresh')?.addEventListener('click', reloadCurrentListing);
   document.getElementById('dufsBtnInfo')?.addEventListener('click', openStorageInfoModal);
+  document.getElementById('dufsTopUnlockBtn')?.addEventListener('click', () => { promptFilesUnlockModal(); });
+  document.getElementById('dufsBtnShares')?.addEventListener('click', openSharesManagerModal);
+  document.getElementById('dufsBtnTrash')?.addEventListener('click', openTrashBinModal);
 
   document.getElementById('dufsSelClearBtn')?.addEventListener('click', clearSelection);
   document.getElementById('dufsSelZipBtn')?.addEventListener('click', downloadSelectedZip);
@@ -596,6 +649,28 @@ function setupIndexUi() {
 async function fetchStorageInfoQuiet() {
   try {
     const res = await wsdFetch('/files/info', { silent: true });
+    const capStrip = document.getElementById('dufsTopStorageBanner');
+    const capDev = document.getElementById('dufsTopCapDev');
+    const capSummary = document.getElementById('dufsTopCapSummary');
+    const capPctEl = document.getElementById('dufsTopCapPct');
+    const capUnlockBtn = document.getElementById('dufsTopUnlockBtn');
+    const capTrack = document.getElementById('dufsTopCapTrack');
+    const capFill = document.getElementById('dufsTopCapFill');
+
+    if (res.status === 401) {
+      if (capStrip) {
+        capStrip.classList.remove('hidden');
+        if (capDev) {
+          capDev.textContent = 'STORAGE TOOLS';
+          capDev.classList.remove('is-sys');
+        }
+        if (capSummary) capSummary.textContent = 'Unlock to view live disk usage bar, Recycle Bin & public sharing';
+        if (capPctEl) capPctEl.classList.add('hidden');
+        if (capTrack) capTrack.classList.add('hidden');
+        if (capUnlockBtn) capUnlockBtn.classList.remove('hidden');
+      }
+      return;
+    }
     if (!res.ok) return;
     const d = await res.json();
     if (d && d.status === 'ok') {
@@ -606,7 +681,45 @@ async function fetchStorageInfoQuiet() {
       if (sub && d.mount_path) sub.textContent = (d.fs_type ? d.fs_type + ' • ' : '') + d.mount_path;
       const rootCrumb = document.getElementById('dufsRootCrumb');
       if (rootCrumb && d.mount_path) {
-        rootCrumb.textContent = d.mount_path.split('/').filter(Boolean).pop() || 'storage';
+        rootCrumb.textContent = d.mount_path === '/' ? 'root (/)' : (d.mount_path.split('/').filter(Boolean).pop() || 'storage');
+      }
+
+      if (capStrip && capFill) {
+        capStrip.classList.remove('hidden');
+        if (capPctEl) capPctEl.classList.remove('hidden');
+        if (capTrack) capTrack.classList.remove('hidden');
+        if (capUnlockBtn) capUnlockBtn.classList.add('hidden');
+        const usedStr = d.used_space && d.used_space !== '--' ? d.used_space : fmtBytes(d.used_bytes || 0);
+        const freeStr = d.free_space && d.free_space !== '--' ? d.free_space : fmtBytes(d.avail_bytes || 0);
+        const totalStr = d.total_space && d.total_space !== '--' ? d.total_space : fmtBytes(d.total_bytes || 0);
+        const pct = Math.max(0, Math.min(100, Number(d.used_pct_num) || parseInt(d.used_pct, 10) || 0));
+        if (capDev) {
+          capDev.textContent = d.is_root_path ? 'ROUTER ROOT (/)' : (d.is_system_path ? 'SYSTEM FOLDER' : (d.fs_type ? d.fs_type + ' DRIVE' : 'USB STORAGE'));
+          capDev.classList.toggle('is-sys', !!d.is_system_path);
+        }
+        if (capSummary) capSummary.textContent = usedStr + ' used • ' + freeStr + ' free of ' + totalStr;
+        if (capPctEl) capPctEl.textContent = pct + '%';
+        capFill.classList.toggle('is-warn', pct >= 75 && pct < 90);
+        capFill.classList.toggle('is-crit', pct >= 90);
+        requestAnimationFrame(() => { capFill.style.width = pct + '%'; });
+      }
+
+      const warnBanner = document.getElementById('dufsSysWarnBanner');
+      const warnText = document.getElementById('dufsSysWarnText');
+      if (warnBanner) {
+        warnBanner.classList.toggle('hidden', !d.is_system_path);
+        if (d.is_system_path && warnText) {
+          warnText.textContent = d.is_root_path
+            ? 'Warning: Router Root (/) is shared. Editing or deleting system files can break your router — Read-Only mode is strongly recommended.'
+            : ('Viewing router folder (' + (d.mount_path || '/tmp') + '). Modifying active router files may affect stability — Read-Only mode is recommended.');
+        }
+      }
+
+      const trashBadge = document.getElementById('dufsTrashBadge');
+      const trashCnt = Number(d.trash_count) || 0;
+      if (trashBadge) {
+        trashBadge.textContent = trashCnt > 99 ? '99+' : String(trashCnt);
+        trashBadge.classList.toggle('hidden', trashCnt <= 0);
       }
     }
   } catch (e) {}
@@ -714,7 +827,8 @@ function renderSortBarUi() {
 }
 
 function getSortedPaths() {
-  const paths = Array.isArray(DATA?.paths) ? [...DATA.paths] : [];
+  const paths = (Array.isArray(DATA?.paths) ? DATA.paths : [])
+    .filter(p => String(p?.name || '') !== '.maxnet_trash');
   const dirMul = sortDir === 'desc' ? -1 : 1;
   paths.sort((a, b) => {
     const ad = String(a.path_type || '').toLowerCase().includes('dir') ? 0 : 1;
@@ -732,6 +846,21 @@ function getSortedPaths() {
     return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }) * dirMul;
   });
   return paths;
+}
+
+function buildItemActionButtonsHtml(relPath, name, isDir, dlHref) {
+  const encRel = escapeHtml(relPath);
+  const canOpenTab = !isDir && (isNewTabDocExt(name) || isImageExt(name));
+  const canEdit = !isDir && !!DATA.allow_upload && isTextExt(name);
+  return (
+    (canOpenTab ? '<a class="dufs-fm-mini-btn" title="Open in New Tab" href="' + escapeHtml(dlHref) + '" target="_blank" rel="noopener noreferrer">' + ICONS.extLink + '</a>' : '') +
+    (canEdit ? '<button type="button" class="dufs-fm-mini-btn" title="Edit File" data-act="edit" data-rel="' + encRel + '">' + ICONS.edit + '</button>' : '') +
+    (!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Share Public Link" data-act="share" data-rel="' + encRel + '">' + ICONS.share + '</button>' : '') +
+    (!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Check File Hash (SHA-256 / MD5)" data-act="hash" data-rel="' + encRel + '">' + ICONS.hash + '</button>' : '') +
+    (!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Download" data-act="dl" data-rel="' + encRel + '">' + ICONS.download + '</button>' : '') +
+    ((DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + encRel + '">' + ICONS.tag + '</button>' : '') +
+    (DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + encRel + '">' + ICONS.trash + '</button>' : '')
+  );
 }
 
 function renderFileList() {
@@ -824,10 +953,7 @@ function renderFileList() {
             <div class="dufs-grid-meta" style="margin-top:4px;">${extPill}<span>${escapeHtml(sizeText)}</span></div>
           </div>
           <div class="dufs-grid-actions" data-stop="1">
-            ${!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Check File Hash (SHA-256 / MD5)" data-act="hash" data-rel="' + escapeHtml(relPath) + '">' + ICONS.hash + '</button>' : ''}
-            ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
-            ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
-            ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
+            ${buildItemActionButtonsHtml(relPath, name, isDir, dlHref)}
           </div>
         </div>
       `;
@@ -861,10 +987,7 @@ function renderFileList() {
             </div>
           </div>
           <div class="dufs-fm-item-actions" data-stop="1">
-            ${!isDir ? '<button type="button" class="dufs-fm-mini-btn" title="Check File Hash (SHA-256 / MD5)" data-act="hash" data-rel="' + escapeHtml(relPath) + '">' + ICONS.hash + '</button>' : ''}
-            ${!isDir ? '<a class="dufs-fm-mini-btn" title="Download" href="' + escapeHtml(dlHref) + '" download>' + ICONS.download + '</a>' : ''}
-            ${(DATA.allow_upload && DATA.allow_delete) ? '<button type="button" class="dufs-fm-mini-btn" title="Rename" data-act="rename" data-rel="' + escapeHtml(relPath) + '">' + ICONS.edit + '</button>' : ''}
-            ${DATA.allow_delete ? '<button type="button" class="dufs-fm-mini-btn is-danger" title="Delete" data-act="delete" data-rel="' + escapeHtml(relPath) + '">' + ICONS.trash + '</button>' : ''}
+            ${buildItemActionButtonsHtml(relPath, name, isDir, dlHref)}
           </div>
         </div>
       `;
@@ -920,6 +1043,15 @@ function bindListRowEvents() {
     });
   });
 
+  listEl.querySelectorAll('button[data-act="edit"]').forEach(btn => {
+    btn.addEventListener('click', () => openTextEditorModal(btn.getAttribute('data-rel') || ''));
+  });
+  listEl.querySelectorAll('button[data-act="share"]').forEach(btn => {
+    btn.addEventListener('click', () => openPublicShareModal(btn.getAttribute('data-rel') || ''));
+  });
+  listEl.querySelectorAll('button[data-act="dl"]').forEach(btn => {
+    btn.addEventListener('click', () => triggerFastDownload(btn.getAttribute('data-rel') || ''));
+  });
   listEl.querySelectorAll('button[data-act="hash"]').forEach(btn => {
     btn.addEventListener('click', () => openFileHashModal(btn.getAttribute('data-rel') || ''));
   });
@@ -948,8 +1080,9 @@ function updateSelectionBar() {
   const moveBtn = document.getElementById('dufsSelMoveBtn');
   const delBtn = document.getElementById('dufsSelDeleteBtn');
 
+  const visible = (Array.isArray(DATA?.paths) ? DATA.paths : []).filter(p => String(p?.name || '') !== '.maxnet_trash');
   const n = selectedItems.size;
-  const total = Array.isArray(DATA?.paths) ? DATA.paths.length : 0;
+  const total = visible.length;
   if (bar) bar.classList.toggle('hidden', n === 0);
   if (cnt) cnt.textContent = n + ' selected';
   if (copyBtn) copyBtn.classList.toggle('hidden', !DATA?.allow_upload);
@@ -966,7 +1099,7 @@ function updateSelectionBar() {
 
 function toggleSelectAll() {
   const relDir = getRelDir();
-  const paths = Array.isArray(DATA?.paths) ? DATA.paths : [];
+  const paths = (Array.isArray(DATA?.paths) ? DATA.paths : []).filter(p => String(p?.name || '') !== '.maxnet_trash');
   if (paths.length === 0) return;
   if (selectedItems.size === paths.length) {
     selectedItems.clear();
@@ -1019,6 +1152,36 @@ function stepImagePreview(delta) {
   updateImagePreviewModalContent();
 }
 
+async function openTextEditorModal(relPath) {
+  const fname = relPath.split('/').pop() || '';
+  const directUrl = itemUrlForRel(relPath, false);
+  try {
+    const res = await fetch(directUrl);
+    if (!res.ok) throw new Error('Unable to read file');
+    const txt = await res.text();
+    const canSave = !!DATA.allow_upload;
+    openModal({
+      title: 'Edit: ' + fname,
+      desc: canSave ? 'Edit text and save directly back to storage.' : 'Read-only view.',
+      saveLabel: canSave ? 'Save Changes' : 'Close',
+      hideCancel: !canSave,
+      html: '<textarea id="dufsModalTextArea" class="dufs-input" rows="14" ' + (canSave ? '' : 'readonly') + ' style="font-family:var(--font-mono);font-size:12px;line-height:1.45;">' + escapeHtml(txt) + '</textarea>',
+      onSave: canSave ? async () => {
+        const val = document.getElementById('dufsModalTextArea')?.value ?? '';
+        const putRes = await fetch(directUrl, { method: 'PUT', body: val });
+        if (!putRes.ok) {
+          showToast('Failed to save file', 'error');
+          return false;
+        }
+        showToast('Saved ' + fname);
+        await reloadCurrentListing();
+      } : null
+    });
+  } catch (e) {
+    showToast(e.message || 'Unable to open file', 'error');
+  }
+}
+
 async function openItem(relPath, isDir) {
   if (isDir) {
     window.location.href = itemUrlForRel(relPath, true);
@@ -1026,35 +1189,7 @@ async function openItem(relPath, isDir) {
   }
   const fname = relPath.split('/').pop() || '';
   const directUrl = itemUrlForRel(relPath, false);
-
-  if (isTextExt(fname)) {
-    try {
-      const res = await fetch(directUrl);
-      if (!res.ok) throw new Error('Unable to read file');
-      const txt = await res.text();
-      const canSave = !!DATA.allow_upload;
-      openModal({
-        title: fname,
-        desc: canSave ? 'Edit file and save directly back to USB storage.' : 'Read-only preview.',
-        saveLabel: canSave ? 'Save' : 'Close',
-        hideCancel: !canSave,
-        html: '<textarea id="dufsModalTextArea" class="dufs-input" rows="13" ' + (canSave ? '' : 'readonly') + ' style="font-family:var(--font-mono);font-size:12px;">' + escapeHtml(txt) + '</textarea>',
-        onSave: canSave ? async () => {
-          const val = document.getElementById('dufsModalTextArea')?.value ?? '';
-          const putRes = await fetch(directUrl, { method: 'PUT', body: val });
-          if (!putRes.ok) {
-            showToast('Failed to save file', 'error');
-            return false;
-          }
-          showToast('Saved ' + fname);
-          await reloadCurrentListing();
-        } : null
-      });
-    } catch (e) {
-      showToast(e.message || 'Unable to open file', 'error');
-    }
-    return;
-  }
+  const fastDlUrl = getDownloadUrl(relPath);
 
   if (isImageExt(fname) || isMediaExt(fname)) {
     const ftParam = filesSessionToken ? ('&ft=' + encodeURIComponent(filesSessionToken)) : '';
@@ -1081,7 +1216,7 @@ async function openItem(relPath, isDir) {
                 <span id="dufsPreviewCounter" class="dufs-img-counter">${idx + 1} / ${imgs.length}</span>
                 <button type="button" id="dufsPreviewNextBtn" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 10px;font-size:11px;">Next &rarr;</button>
               </div>
-              <a id="dufsPreviewDlLink" href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
+              <a id="dufsPreviewDlLink" href="${escapeHtml(fastDlUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
             </div>
           </div>
         `
@@ -1103,14 +1238,14 @@ async function openItem(relPath, isDir) {
           <div id="dufsSpeedBar" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
             ${['0.75', '1', '1.25', '1.5', '2'].map(r => `<button type="button" class="dufs-speed-pill${r === '1' ? ' is-active' : ''}" data-rate="${r}">${r}x</button>`).join('')}
           </div>
-          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
+          <a href="${escapeHtml(fastDlUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
         </div>
       `;
     } else {
       bodyHtml = `
         <audio id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;"></audio>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <a href="${escapeHtml(directUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
+          <a href="${escapeHtml(fastDlUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
         </div>
       `;
     }
@@ -1132,12 +1267,21 @@ async function openItem(relPath, isDir) {
     return;
   }
 
-  const a = document.createElement('a');
-  a.href = directUrl;
-  a.download = fname;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  if (isNewTabDocExt(fname)) {
+    const win = window.open(directUrl, '_blank', 'noopener,noreferrer');
+    if (!win) {
+      const a = document.createElement('a');
+      a.href = directUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    return;
+  }
+
+  triggerFastDownload(relPath);
 }
 
 async function openFileHashModal(relPath) {
@@ -1308,48 +1452,393 @@ function promptRename(relPath) {
 }
 
 function promptDeleteSingle(relPath) {
-  const name = relPath.split('/').pop() || relPath;
-  openModal({
-    title: 'Delete Item',
-    desc: 'This permanently removes the selected item from USB storage.',
-    saveLabel: 'Delete',
-    danger: true,
-    html: '<div style="font-size:13px;">Delete <strong>' + escapeHtml(name) + '</strong>?</div>',
-    onSave: async () => {
-      const res = await fetch(itemUrlForRel(relPath, false), { method: 'DELETE' });
-      if (!res.ok) {
-        showToast('Delete failed (' + res.status + ')', 'error');
-        return false;
-      }
-      selectedItems.delete(relPath);
-      showToast('Deleted ' + name);
-      await reloadCurrentListing();
-    }
-  });
+  promptDeleteItems([relPath]);
 }
 
 function promptDeleteSelected() {
   const items = Array.from(selectedItems);
   if (items.length === 0) return;
+  promptDeleteItems(items);
+}
+
+function promptDeleteItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const singleName = items.length === 1 ? (items[0].split('/').pop() || items[0]) : '';
+  const canTrash = !(cachedInfo && cachedInfo.is_root_path);
+  const targetLabel = items.length === 1
+    ? '<strong>' + escapeHtml(singleName) + '</strong>'
+    : ('<strong>' + items.length + '</strong> selected items');
+
   openModal({
-    title: 'Delete Selected Items',
-    desc: 'This permanently deletes all chosen files and folders.',
-    saveLabel: 'Delete ' + items.length,
-    danger: true,
-    html: '<div style="font-size:13px;">Delete <strong>' + items.length + '</strong> selected item' + (items.length === 1 ? '' : 's') + ' from USB storage?</div>',
-    onSave: async () => {
-      let okCnt = 0;
-      for (const rel of items) {
+    title: items.length === 1 ? 'Delete Item' : 'Delete Selected Items',
+    desc: canTrash
+      ? 'Move to Recycle Bin to restore later, or delete permanently.'
+      : 'Router root (/) selected — Recycle Bin is disabled for flash safety.',
+    hideSave: true,
+    cancelLabel: 'Cancel',
+    html: `
+      <div style="font-size:13px; margin-bottom:12px;">Choose what to do with ${targetLabel}:</div>
+      <div class="dufs-choice-stack">
+        ${canTrash ? `
+          <button type="button" id="dufsDelMoveTrashBtn" class="dufs-btn dufs-btn-primary" style="width:100%; height:40px; display:flex; align-items:center; justify-content:center; gap:8px;">
+            Move to Recycle Bin (Recommended)
+          </button>
+          <div style="font-size:11px; color:var(--text-dim); text-align:center; margin-bottom:4px;">Moves safely into hidden bin so you can recover it anytime.</div>
+        ` : ''}
+        <button type="button" id="dufsDelPermBtn" class="dufs-btn dufs-btn-danger" style="width:100%; height:38px; display:flex; align-items:center; justify-content:center; gap:8px;">
+          Delete Permanently
+        </button>
+        <div style="font-size:11px; color:var(--text-dim); text-align:center;">Immediately erases from disk — cannot be undone.</div>
+      </div>
+    `
+  });
+
+  document.getElementById('dufsDelMoveTrashBtn')?.addEventListener('click', async () => {
+    closeModal(false);
+    try {
+      const res = await wsdFetch('/files/trash/move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: items })
+      });
+      if (!res.ok) {
+        const errD = await res.json().catch(() => ({}));
+        showToast(errD.error || 'Failed to move to Recycle Bin', 'error');
+        return;
+      }
+      const d = await res.json();
+      items.forEach(rel => selectedItems.delete(rel));
+      showToast(d.message || 'Moved to Recycle Bin');
+      await reloadCurrentListing();
+      fetchStorageInfoQuiet();
+    } catch (e) {
+      showToast('Failed to move to Recycle Bin', 'error');
+    }
+  });
+
+  document.getElementById('dufsDelPermBtn')?.addEventListener('click', async () => {
+    closeModal(false);
+    let okCnt = 0;
+    for (const rel of items) {
+      try {
         const res = await fetch(itemUrlForRel(rel, false), { method: 'DELETE' });
         if (res.ok) {
           okCnt++;
           selectedItems.delete(rel);
         }
-      }
-      showToast('Deleted ' + okCnt + ' item(s)');
+      } catch (e) {}
+    }
+    if (okCnt > 0) {
+      showToast('Permanently deleted ' + okCnt + ' item' + (okCnt === 1 ? '' : 's'));
       await reloadCurrentListing();
+      fetchStorageInfoQuiet();
+    } else {
+      showToast('Permanent delete failed', 'error');
     }
   });
+}
+
+async function openTrashBinModal() {
+  try {
+    const res = await wsdFetch('/files/trash/list');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.supported) {
+      openModal({
+        title: 'Recycle Bin',
+        desc: 'Unavailable on router root (/)',
+        hideCancel: true,
+        saveLabel: 'Close',
+        html: '<div class="mn-empty-state">Recycle Bin is disabled when router root (/) is shared. Switch Storage Path to your USB drive or /tmp to enable Recycle Bin recovery.</div>'
+      });
+      return;
+    }
+
+    const renderTrashModalHtml = (d) => {
+      const items = Array.isArray(d.items) ? d.items : [];
+      const headerRow = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);">
+            ${items.length} item${items.length === 1 ? '' : 's'} • ${escapeHtml(d.total_space || '0 B')}
+          </div>
+          ${items.length > 0 ? '<button type="button" id="dufsTrashEmptyAllBtn" class="dufs-btn dufs-btn-danger" style="height:30px;padding:0 12px;font-size:11px;">Empty Bin</button>' : ''}
+        </div>
+      `;
+      if (items.length === 0) {
+        return headerRow + '<div class="mn-empty-state">Recycle Bin is empty. Deleted files will appear here for safe recovery.</div>';
+      }
+      const rows = items.map(it => {
+        const metaParts = [it.is_dir ? 'Folder' : fmtBytes(it.size), fmtDate(it.deleted_at)].filter(Boolean).join(' • ');
+        return `
+          <div class="dufs-trash-item">
+            <div class="dufs-trash-item-info">
+              <div class="dufs-trash-item-name" title="${escapeHtml(it.orig_rel)}">${escapeHtml(it.name)}</div>
+              <div class="dufs-trash-item-meta">${escapeHtml(it.orig_rel)} • ${escapeHtml(metaParts)}</div>
+            </div>
+            <div class="dufs-trash-item-actions">
+              <button type="button" class="dufs-btn dufs-btn-secondary" data-trash-restore="${escapeHtml(it.id)}" style="height:28px;padding:0 11px;font-size:11px;">Restore</button>
+              <button type="button" class="dufs-btn dufs-btn-danger" data-trash-purge="${escapeHtml(it.id)}" style="height:28px;padding:0 11px;font-size:11px;">Delete</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      return headerRow + '<div class="dufs-share-list">' + rows + '</div>';
+    };
+
+    const bindTrashHandlers = () => {
+      const bodyEl = document.getElementById('dufsModalBody');
+      if (!bodyEl) return;
+      const refreshTrashView = async () => {
+        const r2 = await wsdFetch('/files/trash/list', { silent: true });
+        if (r2.ok) {
+          const d2 = await r2.json();
+          bodyEl.innerHTML = renderTrashModalHtml(d2);
+          bindTrashHandlers();
+        }
+        await reloadCurrentListing();
+        fetchStorageInfoQuiet();
+      };
+
+      document.getElementById('dufsTrashEmptyAllBtn')?.addEventListener('click', async () => {
+        const pr = await wsdFetch('/files/trash/purge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true })
+        });
+        if (pr.ok) {
+          showToast('Recycle Bin emptied');
+          await refreshTrashView();
+        } else {
+          showToast('Failed to empty Recycle Bin', 'error');
+        }
+      });
+
+      bodyEl.querySelectorAll('[data-trash-restore]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-trash-restore') || '';
+          const rr = await wsdFetch('/files/trash/restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: [id] })
+          });
+          if (rr.ok) {
+            showToast('Restored file');
+            await refreshTrashView();
+          } else {
+            const ed = await rr.json().catch(() => ({}));
+            showToast(ed.error || 'Restore failed', 'error');
+          }
+        });
+      });
+
+      bodyEl.querySelectorAll('[data-trash-purge]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-trash-purge') || '';
+          const pr = await wsdFetch('/files/trash/purge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: [id] })
+          });
+          if (pr.ok) {
+            showToast('Permanently deleted item');
+            await refreshTrashView();
+          } else {
+            showToast('Delete failed', 'error');
+          }
+        });
+      });
+    };
+
+    openModal({
+      title: 'Recycle Bin',
+      desc: 'Restore accidentally deleted files or permanently free space.',
+      hideCancel: true,
+      saveLabel: 'Close',
+      html: renderTrashModalHtml(data)
+    });
+    bindTrashHandlers();
+  } catch (e) {
+    showToast('Unable to open Recycle Bin', 'error');
+  }
+}
+
+function buildPublicShareDisplayUrl(shareObj) {
+  if (!shareObj) return '';
+  if (window.location.protocol === 'https:' && shareObj.https_url) return shareObj.https_url;
+  return shareObj.http_url || shareObj.https_url || '';
+}
+
+async function openPublicShareModal(relPath) {
+  const fname = relPath.split('/').pop() || 'File';
+  let activeToken = '';
+  let activeExpiryHours = 0;
+
+  const createShare = async (expiryHours, oldToken) => {
+    if (oldToken) {
+      try {
+        await wsdFetch('/files/share?token=' + encodeURIComponent(oldToken), { method: 'DELETE', silent: true });
+      } catch (e) {}
+    }
+    const res = await wsdFetch('/files/share', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: relPath, expiry_hours: expiryHours })
+    });
+    if (!res.ok) {
+      const errD = await res.json().catch(() => ({}));
+      showToast(errD.error || 'Failed to create share link', 'error');
+      return null;
+    }
+    return await res.json();
+  };
+
+  try {
+    const first = await createShare(0, '');
+    if (!first || !first.share) return;
+    activeToken = first.share.token || '';
+
+    const renderBody = (resObj, chosenHours) => {
+      const shareUrl = buildPublicShareDisplayUrl(resObj);
+      const qrHtml = (typeof window.generateQrSvg === 'function')
+        ? window.generateQrSvg(shareUrl, 168)
+        : '<div style="font-size:11px;color:var(--text-dim);">QR helper unavailable</div>';
+      const expPresets = [
+        { hours: 0, label: 'Never Expires' },
+        { hours: 1, label: '1 Hour' },
+        { hours: 24, label: '24 Hours' },
+        { hours: 168, label: '7 Days' }
+      ];
+      return `
+        <div class="dufs-share-card">
+          <div style="font-size:12px; color:var(--text-muted); text-align:center;">
+            Anyone on your network with this link or QR code can view or download <strong>${escapeHtml(fname)}</strong> without a username or password.
+          </div>
+          <div class="dufs-share-qr-wrap">${qrHtml}</div>
+          <div class="dufs-share-url-row">
+            <input type="text" id="dufsShareUrlInp" class="dufs-share-url-input" readonly value="${escapeHtml(shareUrl)}">
+            <button type="button" id="dufsShareCopyBtn" class="dufs-btn dufs-btn-primary" style="height:36px;padding:0 14px;">Copy</button>
+          </div>
+          <div style="width:100%; display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              ${expPresets.map(p => `<button type="button" class="dufs-speed-pill${p.hours === chosenHours ? ' is-active' : ''}" data-share-exp="${p.hours}">${p.label}</button>`).join('')}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noopener noreferrer" class="dufs-btn dufs-btn-secondary" style="height:30px;padding:0 12px;font-size:11px;display:inline-flex;align-items:center;text-decoration:none;">Open</a>
+              <button type="button" id="dufsShareRevokeBtn" class="dufs-btn dufs-btn-danger" style="height:30px;padding:0 12px;font-size:11px;">Revoke</button>
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    const bindShareHandlers = () => {
+      const bodyEl = document.getElementById('dufsModalBody');
+      if (!bodyEl) return;
+      document.getElementById('dufsShareCopyBtn')?.addEventListener('click', () => {
+        const val = document.getElementById('dufsShareUrlInp')?.value || '';
+        if (val) copyTextSafe(val, 'Public link copied!');
+      });
+      document.getElementById('dufsShareRevokeBtn')?.addEventListener('click', async () => {
+        if (!activeToken) return;
+        const dr = await wsdFetch('/files/share?token=' + encodeURIComponent(activeToken), { method: 'DELETE' });
+        if (dr.ok) {
+          showToast('Public link revoked');
+          closeModal(false);
+        }
+      });
+      bodyEl.querySelectorAll('[data-share-exp]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const hrs = parseInt(btn.getAttribute('data-share-exp') || '0', 10) || 0;
+          if (hrs === activeExpiryHours) return;
+          const next = await createShare(hrs, activeToken);
+          if (next && next.share) {
+            activeToken = next.share.token || '';
+            activeExpiryHours = hrs;
+            bodyEl.innerHTML = renderBody(next, hrs);
+            bindShareHandlers();
+            showToast('Updated link expiry');
+          }
+        });
+      });
+    };
+
+    openModal({
+      title: 'Public Share Link',
+      desc: fname + ' • No Password Required',
+      hideCancel: true,
+      saveLabel: 'Done',
+      html: renderBody(first, 0)
+    });
+    bindShareHandlers();
+  } catch (e) {
+    showToast('Failed to open public share', 'error');
+  }
+}
+
+async function openSharesManagerModal() {
+  try {
+    const res = await wsdFetch('/files/share');
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const renderList = (shares) => {
+      if (!Array.isArray(shares) || shares.length === 0) {
+        return '<div class="mn-empty-state">No active public links. Click the Share icon on any file to create a no-password link and QR code.</div>';
+      }
+      return '<div class="dufs-share-list">' + shares.map(s => {
+        const shareUrl = buildPublicShareDisplayUrl(s);
+        const expText = s.expires_at > 0 ? ('Expires ' + fmtDate(s.expires_at)) : 'Never expires';
+        const dlText = (s.downloads || 0) + ' download' + (s.downloads === 1 ? '' : 's');
+        return `
+          <div class="dufs-share-item">
+            <div class="dufs-share-item-info">
+              <div class="dufs-share-item-name">${escapeHtml(s.name)}${s.missing ? ' <span style="color:var(--danger);font-size:10px;">(Missing)</span>' : ''}</div>
+              <div class="dufs-share-item-meta">${escapeHtml(s.rel_path)} • ${escapeHtml(expText)} • ${escapeHtml(dlText)}</div>
+            </div>
+            <div class="dufs-share-item-actions">
+              <button type="button" class="dufs-btn dufs-btn-secondary" data-sh-copy="${escapeHtml(shareUrl)}" style="height:28px;padding:0 10px;font-size:11px;">Copy</button>
+              <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noopener noreferrer" class="dufs-btn dufs-btn-secondary" style="height:28px;padding:0 10px;font-size:11px;display:inline-flex;align-items:center;text-decoration:none;">Open</a>
+              <button type="button" class="dufs-btn dufs-btn-danger" data-sh-revoke="${escapeHtml(s.token)}" style="height:28px;padding:0 10px;font-size:11px;">Revoke</button>
+            </div>
+          </div>
+        `;
+      }).join('') + '</div>';
+    };
+
+    const bindHandlers = () => {
+      const bodyEl = document.getElementById('dufsModalBody');
+      if (!bodyEl) return;
+      bodyEl.querySelectorAll('[data-sh-copy]').forEach(btn => {
+        btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-sh-copy') || '', 'Link copied!'));
+      });
+      bodyEl.querySelectorAll('[data-sh-revoke]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const tok = btn.getAttribute('data-sh-revoke') || '';
+          const dr = await wsdFetch('/files/share?token=' + encodeURIComponent(tok), { method: 'DELETE' });
+          if (dr.ok) {
+            showToast('Share link revoked');
+            const r2 = await wsdFetch('/files/share', { silent: true });
+            if (r2.ok) {
+              const d2 = await r2.json();
+              bodyEl.innerHTML = renderList(d2.shares || []);
+              bindHandlers();
+            }
+          }
+        });
+      });
+    };
+
+    openModal({
+      title: 'Public Share Links',
+      desc: 'Active no-password share URLs on your network.',
+      hideCancel: true,
+      saveLabel: 'Close',
+      html: renderList(data.shares || [])
+    });
+    bindHandlers();
+  } catch (e) {
+    showToast('Unable to load shared links', 'error');
+  }
 }
 
 async function downloadSelectedZip() {
@@ -1439,7 +1928,8 @@ async function loadPickerDir(relDir) {
     const res = await fetch(dirUrl);
     if (!res.ok) throw new Error('Unable to list folders');
     const json = await res.json();
-    const dirs = (Array.isArray(json.paths) ? json.paths : []).filter(p => String(p.path_type || '').toLowerCase().includes('dir'));
+    const dirs = (Array.isArray(json.paths) ? json.paths : [])
+      .filter(p => String(p.path_type || '').toLowerCase().includes('dir') && String(p?.name || '') !== '.maxnet_trash');
     let html = '';
     if (clean) {
       const parent = clean.split('/').slice(0, -1).join('/');
@@ -1592,19 +2082,142 @@ function bindDropZone() {
   });
 }
 
+let lastQueueUiDomTs = 0;
+
+function renderUploadQueueUi(forceList) {
+  const bar = document.getElementById('dufsUploadBar');
+  const lbl = document.getElementById('dufsUploadLabel');
+  const statsEl = document.getElementById('dufsUploadStats');
+  const pctEl = document.getElementById('dufsUploadPct');
+  const fillEl = document.getElementById('dufsUploadFill');
+  const listEl = document.getElementById('dufsUploadQueueList');
+  if (!bar) return;
+
+  if (uploadSessionItems.length === 0) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+
+  let totalBytes = 0;
+  let loadedBytes = 0;
+  let doneCount = 0;
+  let pendingCount = 0;
+  let activeItem = null;
+
+  for (const it of uploadSessionItems) {
+    if (it.status === 'error') continue;
+    totalBytes += it.size;
+    if (it.status === 'done') {
+      loadedBytes += it.size;
+      doneCount++;
+    } else if (it.status === 'uploading') {
+      loadedBytes += Math.min(it.size, it.loaded);
+      activeItem = it;
+    } else {
+      pendingCount++;
+    }
+  }
+
+  const totalCount = uploadSessionItems.length;
+  const pct = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes * 100) / totalBytes)) : 0;
+  const remBytes = Math.max(0, totalBytes - loadedBytes);
+  const etaSec = (uploadEmaBps > 2048 && remBytes > 0) ? Math.ceil(remBytes / uploadEmaBps) : 0;
+
+  if (lbl) {
+    if (activeItem) {
+      lbl.textContent = 'Uploading (' + (doneCount + 1) + '/' + totalCount + '): ' + activeItem.name + (pendingCount > 0 ? ' • ' + pendingCount + ' queued' : '');
+    } else {
+      lbl.textContent = 'Queued ' + totalCount + ' file' + (totalCount === 1 ? '' : 's') + '...';
+    }
+  }
+  if (statsEl) {
+    const parts = [fmtSpeed(uploadEmaBps)];
+    if (etaSec > 0) parts.push('~' + fmtEta(etaSec) + ' left');
+    parts.push(fmtBytes(loadedBytes) + ' / ' + fmtBytes(totalBytes));
+    statsEl.textContent = parts.join(' • ');
+  }
+  if (pctEl) pctEl.textContent = pct + '%';
+  if (fillEl) fillEl.style.width = pct + '%';
+
+  const now = Date.now();
+  if (listEl && (forceList || now - lastQueueUiDomTs >= 180)) {
+    lastQueueUiDomTs = now;
+    listEl.classList.remove('hidden');
+    const visibleItems = uploadSessionItems.slice(-40);
+    listEl.innerHTML = visibleItems.map(it => {
+      let badgeCls = 'is-pending';
+      let badgeTxt = 'Queued';
+      if (it.status === 'uploading') {
+        badgeCls = 'is-active';
+        const fp = it.size > 0 ? Math.round((it.loaded * 100) / it.size) : 0;
+        badgeTxt = fp + '%';
+      } else if (it.status === 'done') {
+        badgeCls = 'is-done';
+        badgeTxt = 'Done';
+      } else if (it.status === 'error') {
+        badgeCls = 'is-error';
+        badgeTxt = 'Error';
+      }
+      return `
+        <div class="dufs-uq-row">
+          <span class="dufs-uq-name" title="${escapeHtml(it.relPath)}">${escapeHtml(it.name)}</span>
+          <span class="dufs-uq-meta">
+            <span>${escapeHtml(fmtBytes(it.size))}</span>
+            <span class="dufs-uq-badge ${badgeCls}">${badgeTxt}</span>
+          </span>
+        </div>
+      `;
+    }).join('');
+  }
+}
+
 function queueUploads(items) {
   const baseDir = getRelDir();
-  items.forEach(entry => {
-    if (entry && entry.file && entry.relSubPath) {
-      uploadQueue.push({ file: entry.file, relPath: joinRel(baseDir, entry.relSubPath) });
-    } else if (entry instanceof File) {
-      const sub = (entry.webkitRelativePath || entry.name).replace(/^\/+/, '');
-      uploadQueue.push({ file: entry, relPath: joinRel(baseDir, sub) });
-    }
-  });
-  if (!uploadActive && uploadQueue.length > 0) {
+  if (!uploadActive) {
+    uploadSessionItems = [];
+    uploadQueue = [];
+    uploadEmaBps = 0;
     uploadCancelled = false;
+    uploadBatchStartMs = performance.now();
     createdDirsCache.clear();
+  }
+
+  let added = 0;
+  items.forEach(entry => {
+    let f = null;
+    let relPath = '';
+    if (entry && entry.file && entry.relSubPath) {
+      f = entry.file;
+      relPath = joinRel(baseDir, entry.relSubPath);
+    } else if (entry instanceof File) {
+      f = entry;
+      const sub = (entry.webkitRelativePath || entry.name).replace(/^\/+/, '');
+      relPath = joinRel(baseDir, sub);
+    }
+    if (!f) return;
+    const rec = {
+      id: ++uploadItemSeq,
+      file: f,
+      relPath: relPath,
+      name: f.name || relPath.split('/').pop() || 'file',
+      size: Number(f.size) || 0,
+      loaded: 0,
+      status: 'pending',
+      error: ''
+    };
+    uploadQueue.push(rec);
+    uploadSessionItems.push(rec);
+    added++;
+  });
+
+  if (added === 0) return;
+  if (uploadActive) {
+    showToast('Added ' + added + ' file' + (added === 1 ? '' : 's') + ' to upload queue');
+  }
+  renderUploadQueueUi(true);
+
+  if (!uploadActive && uploadQueue.length > 0) {
     processUploadQueue();
   }
 }
@@ -1612,10 +2225,13 @@ function queueUploads(items) {
 function cancelUploads() {
   uploadCancelled = true;
   uploadQueue = [];
+  uploadSessionItems = [];
   if (activeUploadXhr) {
     try { activeUploadXhr.abort(); } catch (e) {}
     activeUploadXhr = null;
   }
+  const bar = document.getElementById('dufsUploadBar');
+  if (bar) bar.classList.add('hidden');
   showToast('Upload cancelled');
 }
 
@@ -1638,68 +2254,95 @@ async function ensureDirTree(relParent) {
 
 async function processUploadQueue() {
   uploadActive = true;
-  const bar = document.getElementById('dufsUploadBar');
-  const lbl = document.getElementById('dufsUploadLabel');
-  const pct = document.getElementById('dufsUploadPct');
-  const fill = document.getElementById('dufsUploadFill');
-  if (bar) bar.classList.remove('hidden');
+  renderUploadQueueUi(true);
 
   let uploaded = 0;
-  const totalCount = uploadQueue.length;
+  let failed = 0;
   try {
     while (uploadQueue.length > 0 && !uploadCancelled) {
-      const item = uploadQueue.shift();
-      const file = item.file;
-      const relPath = item.relPath;
-      const parentRel = relPath.split('/').slice(0, -1).join('/');
-      if (parentRel) await ensureDirTree(parentRel);
-      if (uploadCancelled) break;
+      const rec = uploadQueue.shift();
+      if (!rec) continue;
+      rec.status = 'uploading';
+      rec.loaded = 0;
+      renderUploadQueueUi(true);
 
-      const targetUrl = itemUrlForRel(relPath, false);
-      const stepLabel = totalCount > 1 ? (' (' + (uploaded + 1) + '/' + totalCount + ')') : '';
-      if (lbl) lbl.textContent = 'Uploading' + stepLabel + ': ' + file.name;
-      if (pct) pct.textContent = '0%';
-      if (fill) fill.style.width = '0%';
+      try {
+        const parentRel = rec.relPath.split('/').slice(0, -1).join('/');
+        if (parentRel) await ensureDirTree(parentRel);
+        if (uploadCancelled) break;
 
-      await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        activeUploadXhr = xhr;
-        xhr.open('PUT', targetUrl, true);
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && ev.total > 0) {
-            const p = Math.round((ev.loaded * 100) / ev.total);
-            if (pct) pct.textContent = p + '%';
-            if (fill) fill.style.width = p + '%';
-          }
-        };
-        xhr.onload = () => {
-          activeUploadXhr = null;
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error('Upload failed (' + xhr.status + ')'));
-        };
-        xhr.onabort = () => {
-          activeUploadXhr = null;
-          resolve();
-        };
-        xhr.onerror = () => {
-          activeUploadXhr = null;
-          reject(new Error('Network upload error'));
-        };
-        xhr.send(file);
-      });
-      if (!uploadCancelled) uploaded++;
+        const targetUrl = itemUrlForRel(rec.relPath, false);
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          activeUploadXhr = xhr;
+          let lastLoaded = 0;
+          let lastTs = performance.now();
+
+          xhr.open('PUT', targetUrl, true);
+          xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable) return;
+            rec.loaded = Math.min(rec.size || ev.total, ev.loaded);
+            const now = performance.now();
+            const dt = (now - lastTs) / 1000;
+            const dBytes = ev.loaded - lastLoaded;
+            if (dt >= 0.2 && dBytes >= 0) {
+              const instBps = dBytes / dt;
+              uploadEmaBps = uploadEmaBps > 0 ? (0.3 * instBps + 0.7 * uploadEmaBps) : instBps;
+              lastLoaded = ev.loaded;
+              lastTs = now;
+            } else if (uploadEmaBps <= 0 && now > uploadBatchStartMs + 250) {
+              uploadEmaBps = ev.loaded / ((now - uploadBatchStartMs) / 1000);
+            }
+            renderUploadQueueUi(false);
+          };
+          xhr.onload = () => {
+            activeUploadXhr = null;
+            if (xhr.status >= 200 && xhr.status < 300) resolve();
+            else reject(new Error('HTTP ' + xhr.status));
+          };
+          xhr.onabort = () => {
+            activeUploadXhr = null;
+            resolve();
+          };
+          xhr.onerror = () => {
+            activeUploadXhr = null;
+            reject(new Error('Network error'));
+          };
+          xhr.send(rec.file);
+        });
+
+        if (!uploadCancelled) {
+          rec.status = 'done';
+          rec.loaded = rec.size;
+          uploaded++;
+        }
+      } catch (err) {
+        rec.status = 'error';
+        rec.error = err.message || 'Failed';
+        failed++;
+      }
+      renderUploadQueueUi(true);
     }
-    if (uploaded > 0 && !uploadCancelled) {
-      showToast('Uploaded ' + uploaded + ' file' + (uploaded === 1 ? '' : 's'));
+
+    if (!uploadCancelled) {
+      if (failed > 0 && uploaded > 0) {
+        showToast('Uploaded ' + uploaded + ' file(s), ' + failed + ' failed', 'error');
+      } else if (failed > 0) {
+        showToast('Upload failed (' + failed + ' file(s))', 'error');
+      } else if (uploaded > 0) {
+        showToast('Uploaded ' + uploaded + ' file' + (uploaded === 1 ? '' : 's'));
+      }
     }
-  } catch (e) {
-    if (!uploadCancelled) showToast(e.message || 'Upload failed', 'error');
   } finally {
     activeUploadXhr = null;
     uploadActive = false;
     uploadCancelled = false;
+    uploadQueue = [];
+    uploadSessionItems = [];
+    const bar = document.getElementById('dufsUploadBar');
     if (bar) bar.classList.add('hidden');
     await reloadCurrentListing();
+    fetchStorageInfoQuiet();
   }
 }
 

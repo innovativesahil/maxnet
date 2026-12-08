@@ -335,6 +335,9 @@ WWAN_GW=
 WWAN_HT=$(uci -q get wireless."${WWAN_DEV:-radio1}".htmode 2>/dev/null)
 WWAN_CH=$(uci -q get wireless."${WWAN_DEV:-radio1}".channel 2>/dev/null)
 WWAN_RATE=""
+WWAN_RX_RATE=""
+WWAN_SIGNAL=""
+WWAN_WIDTH=""
 WWAN_WPA_STATE=""
 WWAN_ERR=""
 LAN_CUR_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
@@ -361,8 +364,23 @@ if [ "$WWAN_DISABLED" != "1" ] && [ -n "$WWAN_SSID" ]; then
         WWAN_IP=$(ip -4 a show dev phy0-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
         [ -n "$WWAN_IP" ] || WWAN_IP=$(ip -4 a show dev phy1-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
     fi
-    if [ -n "$WWAN_IF" ] && command -v iwinfo >/dev/null 2>&1; then
-        WWAN_RATE=$(iwinfo "$WWAN_IF" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
+    if [ -n "$WWAN_IF" ]; then
+        if command -v iwinfo >/dev/null 2>&1; then
+            WWAN_RATE=$(iwinfo "$WWAN_IF" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
+        fi
+        _iw_link=$(iw dev "$WWAN_IF" link 2>/dev/null || true)
+        if [ -n "$_iw_link" ]; then
+            _live_b=$(printf '%s\n' "$_iw_link" | awk '/Connected to /{print $3; exit}')
+            [ -n "$_live_b" ] && WWAN_BSSID="$_live_b"
+            WWAN_SIGNAL=$(printf '%s\n' "$_iw_link" | awk '/signal:/{print int($2); exit}')
+            [ -z "$WWAN_RATE" ] && WWAN_RATE=$(printf '%s\n' "$_iw_link" | awk '/tx bitrate:/{print $3 " MBit/s"; exit}')
+            WWAN_RX_RATE=$(printf '%s\n' "$_iw_link" | awk '/rx bitrate:/{print $3 " MBit/s"; exit}')
+        fi
+        _iw_info=$(iw dev "$WWAN_IF" info 2>/dev/null || true)
+        _live_ch=$(printf '%s\n' "$_iw_info" | awk '/channel/{print $2; exit}')
+        _live_w=$(printf '%s\n' "$_iw_info" | sed -n 's/.*width: \([0-9]*\) MHz.*/\1/p' | head -n 1)
+        [ -n "$_live_ch" ] && WWAN_CH="$_live_ch"
+        [ -n "$_live_w" ] && WWAN_WIDTH="$_live_w"
     fi
     WPA_OBJ=$(ubus -t 1 list 'wpa_supplicant.*' 2>/dev/null | grep -E "wpa_supplicant\.(${WWAN_IF:-phy[0-9]+-sta[0-9]+}|phy[0-9]+-sta[0-9]+)" | head -n 1)
     EAP_FAIL=0
@@ -413,6 +431,9 @@ jq -cn \
     --arg htmode "$WWAN_HT" \
     --arg channel "$WWAN_CH" \
     --arg bitrate "$WWAN_RATE" \
+    --arg rx_bitrate "$WWAN_RX_RATE" \
+    --arg signal_dbm "$WWAN_SIGNAL" \
+    --arg sta_width "$WWAN_WIDTH" \
     --arg mode "$MESH_MODE" \
     --arg lan_ip "$LAN_CUR_IP" \
     --arg new_lan_ip "$NEW_LAN_IP" \
@@ -439,8 +460,10 @@ jq -cn \
         htmode:$htmode,
         channel:$channel,
         bitrate:$bitrate,
+        rx_bitrate:$rx_bitrate,
+        signal_dbm:(if ($signal_dbm != "") then ($signal_dbm | tonumber) else null end),
         actual_htmode:($diag_5g.actual_htmode // ""),
-        actual_width_mhz:($diag_5g.actual_width_mhz // 0),
+        actual_width_mhz:(if ($sta_width != "") then ($sta_width | tonumber) else ($diag_5g.actual_width_mhz // 0) end),
         primary_channel:($diag_5g.primary_channel // 0),
         he160_enabled:($diag_5g.he160_enabled // false),
         dfs_status:($diag_5g.dfs_status // ""),
