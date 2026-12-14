@@ -15,6 +15,7 @@ MODELS = [
     "jidu6911", "jidu6811", "jidu6611", "jidu6411", "jidu6111",
     "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6101", "jidu6j01"
 ]
+MAX_VERSIONS = 5
 
 def calc_sha256(filepath):
     if not os.path.isfile(filepath):
@@ -139,8 +140,9 @@ def main():
         if not updated:
             versions.insert(0, new_entry)
 
-        # Sort versions by build number descending
+        # Sort versions by build number descending and keep only the latest MAX_VERSIONS entries
         versions.sort(key=lambda x: int(x.get("build", 0)), reverse=True)
+        versions = versions[:MAX_VERSIONS]
         existing_data["versions"] = versions
 
         with open(json_path, "w", encoding="utf-8") as f:
