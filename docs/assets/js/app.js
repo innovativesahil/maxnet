@@ -1275,30 +1275,44 @@ async function initApp() {
     footerYear.textContent = new Date().getFullYear();
   }
 
-  // Legal Modal Dialog controls
+  // Legal Modal Dialog controls (render in custom-cursor-compatible overlay rather than browser top-layer)
   const legalModal = document.getElementById("legalModal");
   const legalTrigger = document.getElementById("legalModalTrigger");
   const legalClose = document.getElementById("legalModalCloseBtn");
   const legalUnderstood = document.getElementById("legalModalUnderstoodBtn");
 
   if (legalModal) {
+    const openLegalModal = () => {
+      legalModal.setAttribute("open", "");
+      legalModal.setAttribute("aria-modal", "true");
+      document.body.style.overflow = "hidden";
+      if (legalClose) legalClose.focus({ preventScroll: true });
+    };
+    const closeLegalModal = () => {
+      legalModal.removeAttribute("open");
+      legalModal.removeAttribute("aria-modal");
+      document.documentElement.classList.remove("native-cursor-fallback");
+      document.body.style.overflow = "";
+      if (legalTrigger) legalTrigger.focus({ preventScroll: true });
+    };
+
     if (legalTrigger) {
-      legalTrigger.addEventListener("click", () => legalModal.showModal());
+      legalTrigger.addEventListener("click", openLegalModal);
     }
     if (legalClose) {
-      legalClose.addEventListener("click", () => legalModal.close());
+      legalClose.addEventListener("click", closeLegalModal);
     }
     if (legalUnderstood) {
-      legalUnderstood.addEventListener("click", () => legalModal.close());
+      legalUnderstood.addEventListener("click", closeLegalModal);
     }
     legalModal.addEventListener("click", (e) => {
-      const rect = legalModal.getBoundingClientRect();
-      const isInDialog = (
-        rect.top <= e.clientY && e.clientY <= rect.top + rect.height &&
-        rect.left <= e.clientX && e.clientX <= rect.left + rect.width
-      );
-      if (!isInDialog) {
-        legalModal.close();
+      if (e.target === legalModal) {
+        closeLegalModal();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && legalModal.hasAttribute("open")) {
+        closeLegalModal();
       }
     });
   }
