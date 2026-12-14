@@ -3,7 +3,7 @@
     {
       "build": 69,
       "version": "2.2.69",
-      "tested": false,
+      "tested": true,
       "title": "MAXNET | V2.2.69",
       "description": "N/A",
       "url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.69-b69/maxnet-jidu6611-sysupgrade.bin",
