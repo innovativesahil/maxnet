@@ -64,6 +64,11 @@ Unlock SuperSpeed USB 3.0 tethering, Multi-USB Hub virtual networking, recursive
 
 <br>
 
+> [!IMPORTANT]
+> **Important Download &amp; Update Notice (Read Before Flashing)**
+> * **Already on MAXNET OS?** Verified stable updates automatically appear in the **WebUI &rarr; Updates** section inside your router dashboard. Do **not** manually flash raw/untested GitHub Releases CI builds directly over your live router.
+> * **Installing from Stock OEM / Another Firmware?** **Never** download or flash firmware directly from GitHub Releases. Always download the official verified images exclusively from **[ohhmax.github.io/maxnet](https://ohhmax.github.io/maxnet)** and strictly follow the step-by-step installation guide provided there to avoid partition mismatches or bootloader bricks.
+
 > [!TIP]
 > **Verified Kernel &amp; Fabric Performance:** Live testing on Linux `6.18.66` hits **1.36 Gbps** over USB 3.0 RNDIS (`0` retransmits), **941 Mbps** full wire rate across 1 GbE LAN (`0` retransmits), and **610+ Mbps** end-to-end over Wi-Fi 6 (`80 MHz`), with `GSBUSCFG` burst tuning, `1 us` / `2 us` xHCI IRQ moderation, and EDMA per-flow TX queue hashing.
 
@@ -238,25 +243,17 @@ Screenshots automatically adapt to your GitHub theme. Full capture archive lives
 <summary><strong>Firmware Upgrade, First-Time Flashing &amp; Troubleshooting</strong></summary>
 <br>
 
-### Upgrade MAXNET Firmware
-Use the built-in OTA Updater inside the MAXNET WebUI, or download the matching `sysupgrade.bin` from `github.com/ohhmax/maxnet/releases/latest` and verify its SHA-256 checksum against `manifest.json`:
+### Upgrade MAXNET Firmware (Existing MAXNET Users)
+Use the built-in **WebUI &rarr; Updates** section on your MAXNET router — stable, verified releases are delivered directly there automatically. Avoid manually downloading and flashing unverified CI builds from GitHub Releases.
 
-```bash
-# Qualcomm example (add -n before /tmp/fw.bin for clean reset)
-scp -O maxnet-jidu6911-sysupgrade.bin root@10.0.0.1:/tmp/fw.bin
-ssh root@10.0.0.1 "sysupgrade -T /tmp/fw.bin && sysupgrade -v /tmp/fw.bin"
-```
+### First-Time Flash from Stock OEM or Other Firmware
+> [!WARNING]
+> **Do NOT flash files directly from GitHub Releases on stock OEM or third-party routers.**
+> Always download the verified initial installation files exclusively from **[ohhmax.github.io/maxnet](https://ohhmax.github.io/maxnet)** and follow the model-specific guide there before flashing:
 
-```bash
-# MediaTek example (add -n before /tmp/fw.bin for clean reset)
-scp -O maxnet-jidu6801-sysupgrade.bin root@10.0.0.1:/tmp/fw.bin
-ssh root@10.0.0.1 "sysupgrade -T /tmp/fw.bin && sysupgrade -v /tmp/fw.bin"
-```
-
-### First-Time Flash from Stock OEM Firmware
 * Always back up OEM calibration and bootloader partitions first (`0:ART` / `MFG` on Qualcomm; `Factory` / `BL2` / `MFG` on MediaTek).
-* Test non-destructively in RAM using `maxnet-jidu6911-initramfs.itb` or `maxnet-jidu6801-initramfs.itb` over UART TFTP (`192.168.1.2` -> `0x46000000`).
-* On MediaTek **JIDU6801** (Telpa U-Boot), never use the stock U-Boot HTTP failsafe page (`Synchronous Abort`). Strip `/signature` during serial TFTP RAM boot and follow the guide on `ohhmax.github.io/maxnet/#guide`.
+* Test non-destructively in RAM using the official initramfs image from `ohhmax.github.io/maxnet` over UART TFTP (`192.168.1.2` &rarr; `0x46000000`).
+* On MediaTek **JIDU6801** (Telpa U-Boot), never use the stock U-Boot HTTP failsafe page (`Synchronous Abort`). Follow the exact serial/strip instructions on **[ohhmax.github.io/maxnet](https://ohhmax.github.io/maxnet)**.
 
 ### Quick Troubleshooting
 * **WebUI unreachable:** Connect your device to `lan1`..`lan4` or `MAXNET` Wi-Fi (`10.0.0.0/24`), not the `wan` port.
