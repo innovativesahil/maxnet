@@ -197,6 +197,9 @@ let timer = null;
       window._lastRxBytes = undefined;
       window._lastTxBytes = undefined;
       window._lastTs = undefined;
+      window._topoDataReady = false;
+      window._lastDataCache = null;
+      if (typeof setTopoLoadingState === 'function') setTopoLoadingState(true);
       document.documentElement.style.overflow = 'hidden';
       document.body.style.overflow = 'hidden';
       document.getElementById('loginScreen').style.display = 'flex';
@@ -258,7 +261,11 @@ let timer = null;
       const tabSetInit = document.getElementById('tabSettings');
       if (tabSetInit) tabSetInit.scrollTop = 0;
       dismissPageLoader();
-      if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
+      if (window._lastDataCache && typeof buildUsbBwSvg === 'function') {
+        buildUsbBwSvg();
+      } else {
+        setTopoLoadingState(true);
+      }
       
       initMaxnetWebSocket();
       fetchData();
@@ -518,6 +525,11 @@ let timer = null;
         title: 'Security',
         badge: 'PROTECTION',
         badgeColor: '#f59e0b'
+      },
+      'acc-firewall': {
+        title: 'Firewall',
+        badge: 'P2P & PROTECTION',
+        badgeColor: '#10b981'
       },
       'acc-diagnostics': {
         title: 'Diagnostics',
@@ -845,6 +857,10 @@ let timer = null;
         document.body.classList.remove('terminal-active');
         applyApModeRestrictions(_opModeState?.mode || 'router', _opModeState);
         if (typeof fetchSecuritySettings === 'function') fetchSecuritySettings();
+      } else if (id === 'acc-firewall') {
+        document.body.classList.remove('terminal-active');
+        applyApModeRestrictions(_opModeState?.mode || 'router', _opModeState);
+        if (typeof fetchFirewallSettings === 'function') fetchFirewallSettings();
       } else if (id === 'acc-tailscale') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchTailscale === 'function') fetchTailscale();
@@ -927,7 +943,7 @@ let timer = null;
       if (['net_mask', 'net_subnet', 'node_static_mask', 'rem_node_static_mask'].includes(key)) {
         return 'netmask';
       }
-      if (['dufs_port', 'pppoe_mtu', 'iface_mtu', 'usb_dev_mtu', 'net_mtu', 'bridge_vlan_id'].includes(key)) {
+      if (['pppoe_mtu', 'iface_mtu', 'usb_dev_mtu', 'net_mtu', 'bridge_vlan_id'].includes(key)) {
         return 'integer_range';
       }
       if (['telegram_bot_token'].includes(key)) {
@@ -1875,6 +1891,7 @@ function handleSettingsBack() {
         if (isDesktop) {
           // On Desktop: Keep Topology visible on left, open Settings on right side
           if (dashContainer) dashContainer.classList.add('settings-side-open');
+          document.body.classList.add('settings-side-open');
           if (tabOv) tabOv.style.display = 'block';
           if (tabSet) tabSet.style.display = 'block';
           if (menuBtn) menuBtn.classList.add('active');
@@ -1885,6 +1902,7 @@ function handleSettingsBack() {
         } else {
           // On Mobile: Full screen Settings view (Pause SVG to save CPU/RAM)
           if (dashContainer) dashContainer.classList.remove('settings-side-open');
+          document.body.classList.remove('settings-side-open');
           if (tabOv) tabOv.style.display = 'none';
           if (tabSet) tabSet.style.display = 'block';
           if (menuBtn) menuBtn.classList.remove('active');
@@ -1914,6 +1932,7 @@ function handleSettingsBack() {
         // Default: overview (Topology)
         window.scrollTo(0, 0);
         if (dashContainer) dashContainer.classList.remove('settings-side-open');
+        document.body.classList.remove('settings-side-open');
         if (tabOv) tabOv.style.display = 'block';
         if (tabSet) tabSet.style.display = 'none';
         if (menuBtn) menuBtn.classList.remove('active');
@@ -2430,7 +2449,7 @@ function handleSettingsBack() {
 
             const virtIp = dev.virtual_ip || currentLanIp;
             const capStr = (dev.total_space && dev.total_space !== '--') ? `${dev.total_space} (${dev.free_space || '0'} free)` : 'Ready (Standby)';
-            const mountStr = dev.mount_point || '/mnt/pendrive';
+            const mountStr = dev.mount_point || '/mnt/storage';
             const isSmbUp = dev.smb_running !== false;
             isStorageNode = true;
             isSmbUpNode = isSmbUp;
@@ -3567,6 +3586,22 @@ function handleSettingsBack() {
       `;
     }
 
+    const MAXNET_MODE_META = {
+      router:    { type: 'router',    short: 'ROUTER',   badge: 'ROUTER',    color: '#10b981', chip: 'Rtr',  modelLabel: 'MAXNET Router' },
+      mesh_node: { type: 'mesh_node', short: 'MESH',     badge: 'MESH',      color: '#a855f7', chip: 'Mesh', modelLabel: 'MAXNET Mesh Node' },
+      ap:        { type: 'ap',        short: 'AP',       badge: 'AP ONLINE', color: '#10b981', chip: 'AP',   modelLabel: 'MAXNET Access Point' },
+      repeater:  { type: 'repeater',  short: 'REPEATER', badge: 'REPEATER',  color: '#38bdf8', chip: 'Rep',  modelLabel: 'MAXNET Repeater' },
+      bridge:    { type: 'bridge',    short: 'BRIDGE',   badge: 'BRIDGE',    color: '#f59e0b', chip: 'Br',   modelLabel: 'MAXNET Bridge' },
+      wisp:      { type: 'wisp',      short: 'WISP',     badge: 'WISP',      color: '#3b82f6', chip: 'WISP', modelLabel: 'MAXNET WISP Router' },
+      switch:    { type: 'switch',    short: 'SWITCH',   badge: 'SWITCH',    color: '#94a3b8', chip: 'Sw',   modelLabel: 'Network Switch' }
+    };
+
+    function getMaxnetModeMeta(rawMode) {
+      const key = String(rawMode || '').toLowerCase().trim();
+      if (key === 'mesh') return MAXNET_MODE_META.mesh_node;
+      return MAXNET_MODE_META[key] || MAXNET_MODE_META.ap;
+    }
+
     function showTopoNodeDetail(target, isPort, e) {
       if (e && e.stopPropagation) e.stopPropagation();
       if (_topoHasMoved || _isTopoDragging) return;
@@ -3610,7 +3645,7 @@ function handleSettingsBack() {
         if (!s) return 'LAN Port';
         const lanMatch = s.match(/^root[-_\s]*lan\s*(\d+)$/i);
         if (lanMatch) return `Main Router · LAN ${lanMatch[1]}`;
-        if (/^root[-_\s]*wifi/i.test(s)) return 'Main Router · Wi-Fi';
+        if (/^root[-_\s]*(wifi|wmesh)/i.test(s)) return 'Main Router · Wi-Fi';
         const portLanMatch = s.match(/^lan\s*(\d+)$/i);
         if (portLanMatch) return `LAN ${portLanMatch[1]}`;
         return s;
@@ -3647,7 +3682,7 @@ function handleSettingsBack() {
       const iconTemp = '<svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>';
 
       // CASE 1: WAN / Uplink / Mesh Bridge / AP Bridge
-      if (target.type === 'wan' || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge') {
+      if (target.type === 'wan' || target.type === 'ap_bridge' || target.type === 'mesh_bridge' || (target.type === 'repeater' && !!target.isRepeater)) {
         const isMeshBridge = target.type === 'mesh_bridge';
         const isApBridge = target.type === 'ap_bridge' || isMeshBridge;
         const isRepeater = !isApBridge && (target.type === 'repeater' || target.isRepeater || (cache.repeater && cache.repeater.connected));
@@ -3690,8 +3725,8 @@ function handleSettingsBack() {
           rows += renderInfoRow(iconDrive, 'Total Data', totalMb);
         }
       }
-      // CASE 2: Main / Root Router / Local Mesh Node
-      else if (target.id === 'root' || (target.type === 'router' && !target.uplinkPort)) {
+      // CASE 2: Main / Root Router / Local Gateway (any operation mode)
+      else if (target.id === 'root' || (['router', 'mesh_node', 'ap', 'repeater', 'bridge', 'wisp'].includes(target.type) && !target.uplinkPort)) {
         const detectedMode = cache.operation_mode || target.operation_mode || _opModeState?.mode || ((cache.repeater && cache.repeater.connected) ? 'repeater' : (target.type === 'mesh_node' ? 'mesh_node' : 'router'));
         title = router.hostname || target.name || 'MAXNET';
         sub = (typeof getRoleDisplayLabel === 'function') ? getRoleDisplayLabel(detectedMode) : 'Main Router';
@@ -3728,18 +3763,22 @@ function handleSettingsBack() {
         rows += renderInfoRow(iconTemp, 'Temperature', tempVal);
         rows += renderInfoRow(iconClients, 'Active Clients', clientCount);
       }
-      // CASE 3: Subordinate Mesh Node / AP / Router Node
-      else if (target.type === 'mesh_node' || target.type === 'ap' || (target.type === 'router' && target.uplinkPort)) {
+      // CASE 3: Subordinate MAXNET Node (Mesh / AP / Repeater / Bridge / WISP) or Router / Switch
+      else if (['mesh_node', 'ap', 'repeater', 'bridge', 'wisp'].includes(target.type) || (target.type === 'router' && target.uplinkPort)) {
         const matchedMeshAp = (_apDevicesCache || []).find(a =>
           (target.mac && a.device_id && a.device_id.toLowerCase() === target.mac.toLowerCase()) ||
+          (target.mac && Array.isArray(a.sta_macs) && a.sta_macs.some(m => String(m).toLowerCase() === target.mac.toLowerCase())) ||
           (target.ip && (a.ip === target.ip || a.telemetry?.lan_ip === target.ip))
         );
         const t = matchedMeshAp?.telemetry || {};
-        const isMeshTarget = target.type === 'mesh_node' || target.mode === 'mesh_node' || matchedMeshAp?.mode === 'mesh_node';
-        title = target.name || t.hostname || (isMeshTarget ? 'Mesh Node' : 'Access Point');
-        sub = target.model || t.model || (isMeshTarget ? 'MAXNET Mesh Node' : (target.type === 'ap' ? 'Standalone Access Point' : 'Network Switch / Router'));
+        const effMode = target.mode || matchedMeshAp?.mode || (target.type !== 'router' ? target.type : 'router');
+        const modeMeta = getMaxnetModeMeta(effMode);
+        const isMeshTarget = effMode === 'mesh_node';
+        const isMaxnetPeer = !!matchedMeshAp || ['mesh_node', 'repeater', 'bridge', 'wisp'].includes(target.type);
+        title = target.name || t.hostname || modeMeta.modelLabel;
+        sub = target.model || t.model || (isMaxnetPeer ? modeMeta.modelLabel : (target.type === 'ap' ? 'Standalone Access Point' : 'Network Switch / Router'));
         const isOnline = target.status !== 'offline' && (matchedMeshAp ? matchedMeshAp.online !== false : true);
-        statusText = isOnline ? (isMeshTarget ? 'MESH NODE' : (target.type === 'ap' ? 'AP ONLINE' : 'ONLINE')) : 'OFFLINE';
+        statusText = isOnline ? modeMeta.badge : 'OFFLINE';
         badgeClass = isOnline ? 'card-badge emerald' : 'card-badge red';
         iconSvg = isMeshTarget
           ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>'
@@ -3747,13 +3786,14 @@ function handleSettingsBack() {
 
         const ip = target.ip || t.lan_ip || matchedMeshAp?.ip || '--';
         const mac = target.mac || matchedMeshAp?.device_id || '--';
-        const uplink = target.uplinkPort ? formatUplinkPortLabel(target.uplinkPort) : 'LAN Port';
+        const uplink = target.uplinkPort ? formatUplinkPortLabel(target.uplinkPort) : ((target.backhaul?.type === 'wifi') ? 'Wi-Fi Uplink' : 'LAN Port');
         const wifi2 = target.wifi?.radio_2g?.ssid || t.wifi?.radio_2g?.ssid || '';
         const wifi5 = target.wifi?.radio_5g?.ssid || t.wifi?.radio_5g?.ssid || '';
         const wifiClientsCnt = (target.wireless_clients || t.wifi_stations || []).length;
         const bhObj = target.backhaul || t.backhaul || matchedMeshAp?.backhaul;
         const roamObj = target.roaming || t.roaming || {};
 
+        rows += renderInfoRow(iconLink, 'Operation Mode', modeMeta.short);
         rows += renderInfoRow(iconIp, 'Node IP', ip, ip !== '--' ? ip : null);
         rows += renderInfoRow(iconMac, 'Node MAC', mac, mac !== '--' ? mac : null);
         rows += renderInfoRow(iconPort, 'Connected From', uplink);
@@ -3767,7 +3807,7 @@ function handleSettingsBack() {
         if (wifi2 || wifi5) {
           rows += renderInfoRow(iconWifi, 'Wi-Fi Names', [wifi2, wifi5].filter(Boolean).join(' · '));
         }
-        if (isMeshTarget || target.type === 'ap' || matchedMeshAp) {
+        if (isMaxnetPeer || target.type === 'ap' || matchedMeshAp) {
           rows += renderInfoRow(iconClients, 'Wi-Fi Clients', `${wifiClientsCnt} Connected`);
           if (t.cpu_pct !== undefined || target.cpu_pct !== undefined) {
             rows += renderInfoRow(iconCpu, 'CPU Load', `${Math.round(Number(t.cpu_pct ?? target.cpu_pct ?? 0))}%`);
@@ -3775,10 +3815,10 @@ function handleSettingsBack() {
           if (t.temp_c || target.temp_c) {
             rows += renderInfoRow(iconTemp, 'Temperature', `${Math.round(Number(t.temp_c || target.temp_c))}°C`);
           }
-          if (t.firmware || target.firmware) {
-            rows += renderInfoRow(iconSpeed, 'Firmware', t.firmware || target.firmware);
+          if (t.firmware || target.firmware || matchedMeshAp?.firmware) {
+            rows += renderInfoRow(iconSpeed, 'Firmware', t.firmware || target.firmware || matchedMeshAp?.firmware);
           }
-          if (matchedMeshAp?.device_id) {
+          if (matchedMeshAp?.paired_to_self && matchedMeshAp?.device_id) {
             rows += `<div style="margin-top:8px;"><button type="button" class="mh-btn" onclick="closeTopoNodeDetail(); openApDetailPage('${escapeHtml(matchedMeshAp.device_id)}')" style="width:100%; justify-content:center; padding:8px;">OPEN MESH NODE SETTINGS</button></div>`;
           }
         } else {
@@ -3794,7 +3834,7 @@ function handleSettingsBack() {
         const uDevs = Array.isArray(cache.usb_devices) ? cache.usb_devices : [];
         const matchedStorDev = uDevs.find(u => u && (u.device_type === 'storage' || u.device_type === 'pendrive' || u.device_type === 'ssd' || u.has_storage)) || {};
         title = target.name || matchedStorDev.raw_model || matchedStorDev.model || stor.name || 'USB Storage';
-        sub = stor.mount_point || matchedStorDev.mount_point || '/mnt/pendrive';
+        sub = stor.mount_point || matchedStorDev.mount_point || '/mnt/storage';
         statusText = stor.mounted ? 'MOUNTED' : 'READY';
         badgeClass = stor.mounted ? 'card-badge emerald' : 'card-badge amber';
         iconSvg = iconDrive;
@@ -3899,19 +3939,45 @@ function handleSettingsBack() {
       const footerEl = document.getElementById('topoNodeDetailFooter');
       if (footerEl) {
         const actions = [];
-        if (target.id === 'root' || (target.type === 'router' && !target.uplinkPort)) {
+        const rawPeerIp = (target.ip && target.ip !== '--' && target.ip !== 'Online' && target.ip !== 'Connected')
+          ? String(target.ip).split(/[\s,/]+/)[0]
+          : '';
+        const isLocalRoot = target.id === 'root' || (target.type === 'router' && !target.uplinkPort && !target.is_maxnet_peer && !target.mode);
+        const isLocalWan = target.id === 'wan-uplink' || target.type === 'wan' || (target.isRepeater && !target.uplinkPort && !rawPeerIp);
+        const isPeerRouter = !isLocalRoot && !isLocalWan && (
+          target.type === 'repeater' ||
+          target.type === 'ap_bridge' ||
+          target.type === 'mesh_bridge' ||
+          target.type === 'router' ||
+          target.type === 'mesh_node' ||
+          target.type === 'ap' ||
+          !!target.is_maxnet_peer
+        );
+
+        if (isLocalRoot) {
           actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-sys-info')">Device Info</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-network')">Network Settings</button>`);
-        } else if (target.type === 'wan' || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge') {
+        } else if (isLocalWan) {
           actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-usb-wan')">USB WAN</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-operation-mode')">Operation Mode</button>`);
+        } else if (isPeerRouter) {
+          const hasPeerMaxnet = !!(target.is_maxnet_peer || target.mode || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge');
+          if (rawPeerIp && hasPeerMaxnet) {
+            actions.push(`<a class="mn-btn" href="https://${escapeHtml(rawPeerIp)}/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Router WebUI</a>`);
+            actions.push(`<a class="mn-btn mn-btn-primary" href="https://${escapeHtml(rawPeerIp)}/#setting=acc-operation-mode" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Operation Mode</a>`);
+          } else if (target.type === 'mesh_node' || target.type === 'ap') {
+            actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-mesh-network')">Mesh Network</button>`);
+            if (rawPeerIp) {
+              actions.push(`<a class="mn-btn mn-btn-primary" href="http://${escapeHtml(rawPeerIp)}/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Open WebUI</a>`);
+            }
+          } else if (rawPeerIp) {
+            actions.push(`<a class="mn-btn mn-btn-primary" href="https://${escapeHtml(rawPeerIp)}/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Router WebUI</a>`);
+          }
         } else if (target.type === 'storage' || target.device_type === 'storage') {
           actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail(); openDufsPortal();">Port 5000 UI</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-smb-storage')">Storage Settings</button>`);
         } else if (isPort || target.portId || target.label?.startsWith('LAN') || target.label?.startsWith('WAN')) {
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="openTopoNodeSettings()">Topology Mapping</button>`);
-        } else if (target.type === 'mesh_node' || target.type === 'ap') {
-          actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-mesh-network')">Mesh Network</button>`);
         } else if (target.ip && target.ip !== '--') {
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="openTopoNodeClientPage()">Manage Client</button>`);
         }
@@ -4201,88 +4267,85 @@ function syncMobileModalViewport() {
     function classifyLanDevice(client) {
       if (!client) return { type: 'client', title: 'LAN Device', icon: 'client', color: '#10b981', badge: 'DEVICE' };
 
-      const name = (client.name || '').toLowerCase();
-      const mac = (client.mac || '').toLowerCase();
-      const ip = client.ip || '';
+      const name = String(client.name || '').toLowerCase().trim();
+      const vendor = String(client.vendor || '').toLowerCase().trim();
+      const mac = String(client.mac || '').toLowerCase().trim();
+      const combined = `${name} ${vendor}`;
 
       // 1. Storage / NAS / Synology / TrueNAS
-      if (name.includes('synology') || name.includes('nas') || name.includes('storage') || name.includes('qnap') ||
-          name.includes('truenas') || mac.startsWith('00:11:32')) {
+      if (/\b(synology|nas|truenas|qnap|freenas|openmediavault|omv)\b/i.test(combined) ||
+          name.includes('storage') || mac.startsWith('00:11:32')) {
         return { type: 'nas', title: (name.includes('synology') || mac.startsWith('00:11:32')) ? 'Synology NAS' : 'Network Storage / NAS', icon: 'nas', color: '#c084fc', badge: 'STORAGE' };
       }
 
       // 2. CCTV / IP Camera / DVR / NVR
-      if (name.includes('cam') || name.includes('cctv') || name.includes('dvr') || name.includes('nvr') ||
-          name.includes('ipc') || name.includes('ipcam') || name.includes('hikvision') || name.includes('dahua') ||
-          name.includes('cp plus') || name.includes('cpplus') || name.includes('reolink') || name.includes('axis') ||
-          name.includes('ezviz') || name.includes('imou') || name.includes('uniview') || name.includes('lorex') ||
-          name.includes('swann') || name.includes('v380') || name.includes('yoosee')) {
+      if (/(cam|cctv|dvr|nvr|ipcam|hikvision|dahua|cpplus|cp\s*plus|reolink|ezviz|imou|uniview|lorex|swann|v380|yoosee)/i.test(combined)) {
         return { type: 'cctv', title: 'CCTV / IP Cam', icon: 'cctv', color: '#f59e0b', badge: 'CCTV' };
       }
 
-      // 3. Mobile Phone / Tablet
-      if (name.includes('phone') || name.includes('poco') || name.includes('iphone') ||
-          name.includes('ipad') || name.includes('samsung') || name.includes('galaxy') || name.includes('redmi') ||
-          name.includes('xiaomi') || name.includes('vivo') || name.includes('oppo') || name.includes('realme') ||
-          name.includes('oneplus') || name.includes('pixel') || name.includes('android') || name.includes('huawei') ||
-          name.includes('honor') || name.includes('moto') || name.includes('iqoo') || name.includes('infinix') ||
-          name.includes('tecno') || name.includes('mobile')) {
+      // 3. IoT / Smart Home / Espressif ESP8266/ESP32 / Sonoff / Tuya / WLED / Smart Sensor
+      const espressifOui = /^(24:0a:c4|30:ae:a4|84:f3:eb|bc:dd:c2|ec:fa:bc|c8:2b:96|40:f5:20|ac:67:b2|94:b9:7e|a0:20:a6|cc:50:e3|dc:4f:22|08:3a:f2|7c:9e:bd|b4:e6:2d|d8:f1:5b|4c:11:ae|a4:cf:12|c4:4f:33)/i;
+      if (/^esp([_-]?|\d|led|light|lamp|relay|plug|switch|sensor|cam|home|node|bot)/i.test(name) ||
+          /(espressif|esp32|esp8266|esp01|sonoff|tuya|tasmota|shelly|wled|zigbee|switchbot|smartplug|smart[-_ ]?bulb|homeassistant|homekit|arduino|nodemcu|matter|sensor|relay|led[-_]?strip|thermostat)/i.test(combined) ||
+          espressifOui.test(mac)) {
+        return { type: 'iot', title: 'IoT / Smart Device', icon: 'iot', color: '#14b8a6', badge: 'IOT' };
+      }
+
+      // 4. Mobile Phone / Tablet
+      if (/(iphone|ipad|galaxy|redmi|poco|xiaomi|vivo|oppo|realme|oneplus|pixel|android|huawei|honor|motorola|moto|iqoo|infinix|tecno|nothing|nokia|mobile|phone|tablet|tab-)/i.test(name) ||
+          /^mi[-_ ]?([a-z]?\d|note|pad|mix|max|fold|lite|pro|ultra)/i.test(name) ||
+          /\b(samsung|xiaomi|oneplus|oppo|realme|vivo|motorola|huawei|infinix|tecno|transsion)\b/i.test(vendor) ||
+          /^galaxy[-_]/i.test(name) || /^sm-[a-z]\d{3}/i.test(name) || /^m\d{4}[a-z0-9]+$/i.test(name) || /^2\d{6}[a-z0-9]{2,4}$/i.test(name)) {
         const title = name.includes('iphone') ? 'iPhone' : (name.includes('ipad') ? 'iPad' : 'Mobile Phone');
         return { type: 'phone', title: title, icon: 'phone', color: '#38bdf8', badge: 'PHONE' };
       }
 
-      // 4. Laptop / Desktop / PC / Workstation
-      if (name.includes('laptop') || name.includes('desktop') || name.includes('pc') ||
-          name.includes('macbook') || name.includes('imac') || name.includes('thinkpad') || name.includes('dell') ||
-          name.includes('hp') || name.includes('lenovo') || name.includes('msi') || name.includes('acer') ||
-          name.includes('surface') || name.includes('workstation') || name.includes('windows') || name.includes('ubuntu') ||
-          name.includes('fedora') || name.includes('arch') || name.includes('linux') || /^desktop-/i.test(name) || /^laptop-/i.test(name)) {
-        return { type: 'laptop', title: 'Laptop / PC', icon: 'laptop', color: '#10b981', badge: 'PC' };
+      // 5. Desktop / Workstation / PC / Tower / Server (distinct from portable laptop)
+      if (/(desktop|workstation|tower|imac|mac[-_ ]?mini|mac[-_ ]?studio|mac[-_ ]?pro|optiplex|thinkcentre|precision|prodesk|elitedesk|nuc|server|proxmox|homelab)/i.test(combined) ||
+          (/\b(ubuntu|fedora|debian|arch|manjaro|gentoo|nixos|linux|windows|win10|win11)\b/i.test(name) && !name.includes('laptop')) ||
+          (/(^[a-z0-9_-]+os$|desktop-|pc-)/i.test(name) && !/(ios|tvos|watchos|ipados)/i.test(name)) ||
+          (/\bpc\b/i.test(name) && !/(laptop|notebook|thinkpad|macbook)/i.test(name))) {
+        return { type: 'desktop', title: 'Desktop / Workstation', icon: 'desktop', color: '#10b981', badge: 'DESKTOP' };
       }
 
-      // 5. Smart TV / Media Player / Streaming
-      if (name.includes('tv') || name.includes('androidtv') || name.includes('firetv') || name.includes('appletv') ||
-          name.includes('chromecast') || name.includes('roku') || name.includes('bravia') || name.includes('lgwebostv') ||
-          name.includes('samsungtv') || name.includes('mibox') || name.includes('shield')) {
+      // 6. Laptop / Notebook
+      if (/(laptop|notebook|macbook|thinkpad|ideapad|zenbook|vivobook|chromebook|ultrabook|surface|xps|inspiron|latitude|elitebook|probook|legion|rog|omen)/i.test(combined) ||
+          /^laptop-/i.test(name)) {
+        return { type: 'laptop', title: 'Laptop / Notebook', icon: 'laptop', color: '#10b981', badge: 'LAPTOP' };
+      }
+
+      // 7. Smart TV / Media Player / Streaming
+      if (/(androidtv|firetv|appletv|chromecast|roku|bravia|lgwebostv|samsungtv|mibox|shield|smart[-_ ]?tv|\btv\b)/i.test(name)) {
         return { type: 'tv', title: 'Smart TV', icon: 'tv', color: '#a855f7', badge: 'TV' };
       }
 
-      // 6. IoT / Smart Home / Espressif ESP8266/ESP32 / Sonoff / Tuya / Smart Plug / Bulb
-      if (name.includes('esp_') || name.includes('espressif') || name.includes('esp32') || name.includes('esp8266') ||
-          name.includes('sonoff') || name.includes('tuya') || name.includes('tasmota') || name.includes('shelly') ||
-          name.includes('wled') || name.includes('iot') || name.includes('smartplug') || name.includes('bulb') ||
-          name.includes('sensor') || name.includes('zigbee') || name.includes('switchbot') ||
-          mac.startsWith('24:0a:c4') || mac.startsWith('30:ae:a4') || mac.startsWith('84:f3:eb') || mac.startsWith('bc:dd:c2')) {
-        return { type: 'iot', title: 'IoT Device', icon: 'iot', color: '#14b8a6', badge: 'IOT' };
-      }
-
-      // 7. Smart Speaker / Voice Assistant (Echo / Alexa / Google Home / Nest / HomePod)
-      if (name.includes('echo') || name.includes('alexa') || name.includes('nest') || name.includes('homepod') ||
-          name.includes('google-home') || name.includes('speaker') || name.includes('sonos')) {
+      // 8. Smart Speaker / Voice Assistant
+      if (/(echo|alexa|nest|homepod|google-home|speaker|sonos)/i.test(name)) {
         return { type: 'speaker', title: 'Smart Speaker', icon: 'speaker', color: '#ec4899', badge: 'AUDIO' };
       }
 
-      // 8. Printer / Scanner
-      if (name.includes('printer') || name.includes('epson') || name.includes('canon') || name.includes('brother') ||
-          name.includes('xerox') || name.includes('laserjet') || name.includes('deskjet')) {
+      // 9. Printer / Scanner
+      if (/(printer|epson|canon|brother|xerox|laserjet|deskjet)/i.test(combined)) {
         return { type: 'printer', title: 'Network Printer', icon: 'printer', color: '#6366f1', badge: 'PRINT' };
       }
 
-      // 9. Gaming Console (PlayStation / Xbox / Nintendo Switch / Steam Deck)
-      if (name.includes('playstation') || name.includes('ps4') || name.includes('ps5') || name.includes('xbox') ||
-          name.includes('nintendo') || name.includes('switch') && !name.includes('hub') || name.includes('steamdeck')) {
+      // 10. Gaming Console
+      if (/(playstation|ps4|ps5|xbox|nintendo|steamdeck)/i.test(name) || (name.includes('switch') && !name.includes('hub') && !name.includes('poe'))) {
         return { type: 'console', title: 'Gaming Console', icon: 'console', color: '#f43f5e', badge: 'GAME' };
       }
 
-      // 10. Secondary Router / Access Point / Switch
-      if (name.includes('router') || name.includes('accesspoint') || name.includes('repeater') ||
-          name.includes('extender') || name.includes('switch') || name.includes('maxnet') || name.includes('openwrt') ||
-          name.includes('tplink') || name.includes('tp-link') || name.includes('tenda') || name.includes('netgear') ||
-          name.includes('mercusys') || name.includes('dlink') || name.includes('miwifi') || name.includes('asus')) {
+      // 11. Secondary Router / Access Point / Switch
+      if (/(router|accesspoint|repeater|extender|maxnet|openwrt|tplink|tp-link|tenda|netgear|mercusys|dlink|miwifi|mikrotik|ubiquiti|unifi)/i.test(combined) ||
+          /\b(switch|asus)\b/i.test(name)) {
         return { type: 'router', title: 'Access Point / Router', icon: 'router', color: '#0284c7', badge: 'ROUTER' };
       }
 
-      return { type: 'client', title: 'LAN Device', icon: 'client', color: '#10b981', badge: 'DEVICE' };
+      // 12. Locally Administered (Randomized) MAC on unnamed/generic client -> modern mobile phone/tablet privacy MAC
+      if (/^.[26ae]:/i.test(mac) && (!name || /^(device|unknown|\*|localhost|android|client)$/i.test(name))) {
+        return { type: 'phone', title: 'Mobile Device', icon: 'phone', color: '#38bdf8', badge: 'MOBILE' };
+      }
+
+      return { type: 'client', title: 'Network Device', icon: 'client', color: '#10b981', badge: 'DEVICE' };
     }
 
     function drawLanClientDeviceIcon(x, y, devClass, parent) {
@@ -4291,6 +4354,14 @@ function syncMobileModalViewport() {
         mk("rect", { x: x - 4, y: y - 6.5, width: 8, height: 13, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
         mk("line", { x1: x - 1.5, y1: y - 4.5, x2: x + 1.5, y2: y - 4.5, stroke: "currentColor", "stroke-width": 0.8, "stroke-linecap": "round" }, g);
         mk("circle", { cx: x, cy: y + 4.2, r: 0.7, fill: "currentColor" }, g);
+      } else if (devClass.type === 'desktop') {
+        // Desktop Monitor + Vertical PC Tower
+        mk("rect", { x: x - 7, y: y - 5.5, width: 9.5, height: 7, rx: 1, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
+        mk("line", { x1: x - 2.25, y1: y + 1.5, x2: x - 2.25, y2: y + 4, stroke: "currentColor", "stroke-width": 1.1 }, g);
+        mk("line", { x1: x - 4.5, y1: y + 4, x2: x, y2: y + 4, stroke: "currentColor", "stroke-width": 1.2, "stroke-linecap": "round" }, g);
+        mk("rect", { x: x + 3.6, y: y - 5.5, width: 4, height: 9.8, rx: 0.9, fill: "none", stroke: "currentColor", "stroke-width": 1.05 }, g);
+        mk("circle", { cx: x + 5.6, cy: y - 3.2, r: 0.6, fill: "currentColor" }, g);
+        mk("line", { x1: x + 4.6, y1: y + 1.8, x2: x + 6.6, y2: y + 1.8, stroke: "currentColor", "stroke-width": 0.8, "stroke-linecap": "round" }, g);
       } else if (devClass.type === 'laptop') {
         mk("rect", { x: x - 5.5, y: y - 5.5, width: 11, height: 7.5, rx: 1, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
         mk("line", { x1: x - 7, y1: y + 3.5, x2: x + 7, y2: y + 3.5, stroke: "currentColor", "stroke-width": 1.3, "stroke-linecap": "round" }, g);
@@ -4314,13 +4385,13 @@ function syncMobileModalViewport() {
         mk("line", { x1: x + 3.5, y1: y - 1, x2: x + 3.5, y2: y - 5.5, stroke: "currentColor", "stroke-width": 1.0, "stroke-linecap": "round" }, g);
       } else if (devClass.type === 'iot') {
         // Microchip / Smart Sensor IoT icon
-        mk("rect", { x: x - 5, y: y - 5, width: 10, height: 10, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
-        mk("rect", { x: x - 2, y: y - 2, width: 4, height: 4, fill: "currentColor" }, g);
-        [-3, 0, 3].forEach(d => {
-          mk("line", { x1: x + d, y1: y - 7, x2: x + d, y2: y - 5, stroke: "currentColor", "stroke-width": 0.9 }, g);
-          mk("line", { x1: x + d, y1: y + 5, x2: x + d, y2: y + 7, stroke: "currentColor", "stroke-width": 0.9 }, g);
-          mk("line", { x1: x - 7, y1: y + d, x2: x - 5, y2: y + d, stroke: "currentColor", "stroke-width": 0.9 }, g);
-          mk("line", { x1: x + 5, y1: y + d, x2: x + 7, y2: y + d, stroke: "currentColor", "stroke-width": 0.9 }, g);
+        mk("rect", { x: x - 4.8, y: y - 4.8, width: 9.6, height: 9.6, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 1.15 }, g);
+        mk("rect", { x: x - 2, y: y - 2, width: 4, height: 4, rx: 0.6, fill: "currentColor" }, g);
+        [-2.8, 0, 2.8].forEach(d => {
+          mk("line", { x1: x + d, y1: y - 6.8, x2: x + d, y2: y - 4.8, stroke: "currentColor", "stroke-width": 0.95 }, g);
+          mk("line", { x1: x + d, y1: y + 4.8, x2: x + d, y2: y + 6.8, stroke: "currentColor", "stroke-width": 0.95 }, g);
+          mk("line", { x1: x - 6.8, y1: y + d, x2: x - 4.8, y2: y + d, stroke: "currentColor", "stroke-width": 0.95 }, g);
+          mk("line", { x1: x + 4.8, y1: y + d, x2: x + 6.8, y2: y + d, stroke: "currentColor", "stroke-width": 0.95 }, g);
         });
       } else if (devClass.type === 'speaker') {
         // Smart Speaker icon
@@ -4340,7 +4411,10 @@ function syncMobileModalViewport() {
         mk("circle", { cx: x + 2.5, cy: y - 1, r: 0.6, fill: "currentColor" }, g);
         mk("circle", { cx: x + 4, cy: y + 0.8, r: 0.6, fill: "currentColor" }, g);
       } else {
-        mk("circle", { cx: x, cy: y, r: 2.4, fill: devClass.color }, g);
+        // Generic Network Endpoint icon (compact terminal/appliance glyph instead of plain dot)
+        mk("rect", { x: x - 5.5, y: y - 4.5, width: 11, height: 9, rx: 2, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
+        mk("line", { x1: x - 2.5, y1: y, x2: x + 2.5, y2: y, stroke: "currentColor", "stroke-width": 1.0, "stroke-linecap": "round" }, g);
+        mk("circle", { cx: x + 3, cy: y - 2, r: 0.7, fill: "currentColor" }, g);
       }
       return g;
     }
@@ -4718,7 +4792,7 @@ function drawStorageIconSmall(x, y, color, parent) {
     function computeNodeInterfaceSlots(node, isMobile) {
       if (!node) return [];
       const lanPorts = node.ports || [];
-      const isRouterOrAp = (node.type === 'router' || node.type === 'ap' || node.type === 'mesh_node' || node.type === 'switch');
+      const isRouterOrAp = ['router', 'ap', 'mesh_node', 'repeater', 'bridge', 'wisp', 'switch'].includes(node.type);
 
       const slots = [];
       // Always include WAN port for root gateway as W1
@@ -4736,7 +4810,8 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       lanPorts.forEach((p, idx) => {
-        let portLabel = p.link_type === 'wifi_backhaul' ? 'Mesh' : ('L' + (idx + 1));
+        const childModeChip = p.child ? getMaxnetModeMeta(p.child.mode || p.child.type).chip : 'Mesh';
+        let portLabel = p.link_type === 'wifi_backhaul' ? (p.short_label || childModeChip) : ('L' + (idx + 1));
         if (p.role === 'uplink' || p.uplink) {
           portLabel = portLabel + '↑';
         }
@@ -5056,10 +5131,10 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       // Router / AP / Switch
-      const rtrW = isPhone ? 226 : (isTablet ? 258 : 288);
-      const headerH = 44;
-      const portBayH = 38;
-      const rtrH = headerH + portBayH; // 82px
+      const rtrW = isPhone ? 236 : (isTablet ? 268 : 298);
+      const headerH = 48;
+      const portBayH = 42;
+      const rtrH = headerH + portBayH; // 90px
 
       // Auto-collapse if >8 descendants and not manually toggled
       const clientCount = computeSubtreeClientCount(node);
@@ -5282,7 +5357,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       let hasCollapsed = false;
       function check(n) {
         if (!n) return;
-        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'mesh_node' || n.type === 'switch')) {
+        if (n.id !== 'root' && ['router', 'ap', 'mesh_node', 'repeater', 'bridge', 'wisp', 'switch'].includes(n.type)) {
           if (window._topoCollapsed.has(n.id)) hasCollapsed = true;
         }
         if (n.ports) n.ports.forEach(p => { if (p.child) check(p.child); });
@@ -5291,7 +5366,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       function setExpand(n, expand) {
         if (!n) return;
-        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'mesh_node' || n.type === 'switch')) {
+        if (n.id !== 'root' && ['router', 'ap', 'mesh_node', 'repeater', 'bridge', 'wisp', 'switch'].includes(n.type)) {
           window._topoManualToggleNodes.add(n.id);
           if (expand) {
             window._topoCollapsed.delete(n.id);
@@ -5390,11 +5465,23 @@ function drawStorageIconSmall(x, y, color, parent) {
       return fallbackLabel || '--';
     }
 
+    function formatCompactRxTxLine(rxMbps, txMbps) {
+      const fmtOne = (v) => {
+        const n = Math.max(0, Number(v) || 0);
+        if (n >= 1000) return `${(n / 1000).toFixed(2)}G`;
+        if (n >= 10) return `${n.toFixed(1)}M`;
+        if (n >= 1) return `${n.toFixed(2)}M`;
+        return `${Math.round(n * 1000)}K`;
+      };
+      return `↓ ${fmtOne(rxMbps)}  ↑ ${fmtOne(txMbps)}`;
+    }
+
     function updateLiveTopologySpeeds(rxVal, txVal) {
       const rx = Math.max(0, Number(rxVal) || 0);
       const tx = Math.max(0, Number(txVal) || 0);
       const total = rx + tx;
       const spdStr = formatTopoSpeed(total);
+      const rxTxStr = formatCompactRxTxLine(rx, tx);
       const isLightMode = document.documentElement.getAttribute("data-theme") === "light";
 
       const wanSpdEl = document.getElementById("topoWanSpeedText") || document.querySelector(".topo-wan-chip text:last-of-type");
@@ -5403,9 +5490,19 @@ function drawStorageIconSmall(x, y, color, parent) {
         wanSpdEl.style.fill = isLightMode ? "#334155" : "#94a3b8";
       }
 
+      const wanRxTxEl = document.getElementById("topoWanRxTxText");
+      if (wanRxTxEl) {
+        wanRxTxEl.textContent = rxTxStr;
+      }
+
       const rtrSpdEl = document.getElementById("rtrCombinedSpeed");
       if (rtrSpdEl) {
         rtrSpdEl.textContent = "⇄ " + spdStr;
+      }
+
+      const rtrRxTxEl = document.getElementById("rtrRxTxSpeed");
+      if (rtrRxTxEl) {
+        rtrRxTxEl.textContent = rxTxStr;
       }
 
       document.querySelectorAll(".topo-edge-speed-pill text[data-speed-ip]").forEach((el) => {
@@ -5514,6 +5611,10 @@ function drawStorageIconSmall(x, y, color, parent) {
     function buildUsbBwSvg() {
       const svg = document.getElementById("usbBwSvg");
       if (!svg) return;
+      if (!window._lastDataCache) {
+        if (typeof setTopoLoadingState === 'function') setTopoLoadingState(true);
+        return;
+      }
       svg.innerHTML = "";
       svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
 
@@ -5563,8 +5664,31 @@ function drawStorageIconSmall(x, y, color, parent) {
       // Compute Tree Subtree Bounds (Phase 1)
       computeLayeredSubtreeBounds(tree, screenW);
 
+      const d = window._lastDataCache || {};
+      const activeUplink = d.network?.uplink || d.topology_layers?.tree?.active_uplink || {};
+      const uplinkMode = String(activeUplink.mode || '').toLowerCase();
+      const uplinkConnected = activeUplink.connected === true || activeUplink.connected === 1 || activeUplink.connected === 'true';
+      const wanPort = (d.ports || []).find(p => p.id === "wan" || p.id === "wan0" || p.name === "WAN") || (d.network?.ports || []).find(p => p.id === 'wan');
+      const isWanUp = uplinkConnected && !['usb_tether', 'repeater', 'disconnected'].includes(uplinkMode);
+      // Check if any connected USB device is genuinely a WAN/modem device (Strictly exclude mass storage / pendrives)
+      const isUsbNetworkDevice = (uDev) => {
+        if (!uDev) return false;
+        if (uDev.device_type === "storage" || uDev.device_type === "ssd" || uDev.device_type === "pendrive" || uDev.has_storage) return false;
+        return !!(uDev.is_wan || uDev.has_tethering || (uDev.net_interface && uDev.net_interface.startsWith('usb')) || (d.mobile && d.mobile.connected));
+      };
+      const isUsbWanConn = (Array.isArray(d.usb_devices) && d.usb_devices.some(isUsbNetworkDevice)) || !!(d.mobile && d.mobile.connected && !d.usb_devices?.some(u => (u.device_type === "storage" || u.has_storage) && !u.has_tethering));
+
+      const isMeshBridgeWan = uplinkMode === 'mesh_bridge' || d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node';
+      const isApBridgeWan = isMeshBridgeWan || uplinkMode === 'ap_bridge' || d.operation_mode === 'ap' || d.mesh?.mode === 'ap';
+      const isUsbActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'usb_tether' : isUsbWanConn);
+      const isRepeaterActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'repeater' : !!(d.repeater?.connected || d.topology_layers?.tree?.repeater_uplink?.connected || window._repeaterConnected));
+      const isEthActiveWan = !isApBridgeWan && isWanUp;
+      const hasAnyWan = isApBridgeWan || isUsbActiveWan || isEthActiveWan || isRepeaterActiveWan;
+
+      const wanCardH = isUsbActiveWan ? 74 : 44;
+      const wanGap = isPhone ? 46 : 56;
       const treeBounds = tree._layout || { subtreeW: 600, subtreeH: 500 };
-      const rootY = prefs.showWan ? (isPhone ? 165 : 185) : (isPhone ? 50 : 60);
+      const rootY = (prefs.showWan && hasAnyWan) ? (wanCardH + wanGap + (isPhone ? 24 : 32)) : (isPhone ? 50 : 60);
       const initialW = isPhone ? Math.max(390, treeBounds.subtreeW + 60) : Math.max(boxW || 640, treeBounds.subtreeW + 80);
       const rtrCenterX = initialW / 2;
 
@@ -5626,20 +5750,6 @@ function drawStorageIconSmall(x, y, color, parent) {
       let globalMaxX = rtrCenterX + 100;
       let globalMaxY = rootY + 100;
 
-      const d = window._lastDataCache || {};
-      const activeUplink = d.network?.uplink || d.topology_layers?.tree?.active_uplink || {};
-      const uplinkMode = String(activeUplink.mode || '').toLowerCase();
-      const uplinkConnected = activeUplink.connected === true || activeUplink.connected === 1 || activeUplink.connected === 'true';
-      const wanPort = (d.ports || []).find(p => p.id === "wan" || p.id === "wan0" || p.name === "WAN") || (d.network?.ports || []).find(p => p.id === 'wan');
-      const isWanUp = uplinkConnected && !['usb_tether', 'repeater', 'disconnected'].includes(uplinkMode);
-      // Check if any connected USB device is genuinely a WAN/modem device (Strictly exclude mass storage / pendrives)
-      const isUsbNetworkDevice = (uDev) => {
-        if (!uDev) return false;
-        if (uDev.device_type === "storage" || uDev.device_type === "ssd" || uDev.device_type === "pendrive" || uDev.has_storage) return false;
-        return !!(uDev.is_wan || uDev.has_tethering || (uDev.net_interface && uDev.net_interface.startsWith('usb')) || (d.mobile && d.mobile.connected));
-      };
-      const isUsbWanConn = (Array.isArray(d.usb_devices) && d.usb_devices.some(isUsbNetworkDevice)) || !!(d.mobile && d.mobile.connected && !d.usb_devices?.some(u => (u.device_type === "storage" || u.has_storage) && !u.has_tethering));
-
       // Detect USB standard: USB 3.0 (5Gbps) or USB 2.0 (480Mbps)
       let isUsb3 = true;
       let usbWireSpeed = "5Gbps";
@@ -5659,19 +5769,15 @@ function drawStorageIconSmall(x, y, color, parent) {
       const usbStyle = getUsbThemeStyle(isUsb3 ? "usb3" : "usb2", isLight);
 
       // 1. WAN UPLINK / MESH BRIDGE / AP BRIDGE CHIP ON TOP OF GATEWAY
-      const isMeshBridgeWan = uplinkMode === 'mesh_bridge' || d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node';
-      const isApBridgeWan = isMeshBridgeWan || uplinkMode === 'ap_bridge' || d.operation_mode === 'ap' || d.mesh?.mode === 'ap';
-      const isUsbActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'usb_tether' : isUsbWanConn);
-      const isRepeaterActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'repeater' : !!(d.repeater?.connected || d.topology_layers?.tree?.repeater_uplink?.connected || window._repeaterConnected));
-      const isEthActiveWan = !isApBridgeWan && isWanUp;
-      const hasAnyWan = isApBridgeWan || isUsbActiveWan || isEthActiveWan || isRepeaterActiveWan;
       if (prefs.showWan && hasAnyWan) {
 
         const isRepeaterActive = isRepeaterActiveWan && !isUsbActiveWan && !isApBridgeWan;
-        const wanW = isRepeaterActive ? (isPhone ? 248 : (isTablet ? 270 : 292)) : (isPhone ? 210 : (isTablet ? 230 : 250));
-        const wanH = 34;
+        const wanW = isUsbActiveWan
+          ? (isPhone ? 290 : (isTablet ? 336 : 368))
+          : (isRepeaterActive ? (isPhone ? 252 : (isTablet ? 274 : 296)) : (isPhone ? 216 : (isTablet ? 236 : 256)));
+        const wanH = wanCardH;
         const wanX = rtrCenterX - wanW / 2;
-        const wanY = rootY - 96;
+        const wanY = rootY - wanGap - wanH;
 
         globalMinX = Math.min(globalMinX, wanX);
         globalMaxX = Math.max(globalMaxX, wanX + wanW);
@@ -5746,7 +5852,13 @@ function drawStorageIconSmall(x, y, color, parent) {
         const wireMidY = (wanY + wanH + rootY) / 2;
 
         const displaySsid = (repInfo.ssid && repInfo.ssid.length > 19) ? (repInfo.ssid.substring(0, 18) + '…') : (repInfo.ssid || "Wi-Fi");
-        const wanTitleStr = isMeshBridgeWan ? "MESH UPLINK" : (isApBridgeWan ? "AP BRIDGE" : (isUsbActiveWan ? "WAN" : (isRepeaterActive ? `REPEATER: ${displaySsid}` : "WAN ETHERNET")));
+        const mobInfo = d.mobile || {};
+        const usbWanDev = (Array.isArray(d.usb_devices) && d.usb_devices.find(u => isUsbNetworkDevice(u))) || (Array.isArray(d.usb_devices) && d.usb_devices[0]) || {};
+        const usbModelA = String(mobInfo.model || "").trim();
+        const usbModelB = String(usbWanDev.model || "").trim();
+        const usbModelRaw = (usbModelA.length >= usbModelB.length ? usbModelA : usbModelB) || usbModelA || usbModelB;
+        const usbDevLabel = usbModelRaw ? `WAN: ${usbModelRaw.length > 22 ? usbModelRaw.substring(0, 21) + '…' : usbModelRaw}` : "WAN: USB Tethering";
+        const wanTitleStr = isMeshBridgeWan ? "MESH UPLINK" : (isApBridgeWan ? "AP BRIDGE" : (isUsbActiveWan ? usbDevLabel : (isRepeaterActive ? `REPEATER: ${displaySsid}` : "WAN ETHERNET")));
         const effectiveWanIp = isApBridgeWan
           ? (liveWanIpStr || "Main Router")
           : (isUsbActiveWan
@@ -5787,34 +5899,24 @@ function drawStorageIconSmall(x, y, color, parent) {
           "stroke-width": 1.3,
           style: `filter:${topoTheme.cardShadow};`
         }, wanG);
-        mk("rect", {
-          x: wanX + 14,
-          y: wanY,
-          width: wanW - 28,
-          height: 2,
-          rx: 1,
-          fill: wanWireCol,
-          opacity: 0.85
-        }, wanG);
 
         // Detect connected USB device type: mobile phone vs storage/pendrive
         const uDev = (window._lastDataCache && Array.isArray(window._lastDataCache.usb_devices) && window._lastDataCache.usb_devices[0]) || {};
         const isStorageDev = (uDev.device_type === "storage" || uDev.device_type === "ssd" || uDev.device_type === "pendrive" || uDev.has_storage);
-        const isMobileDev = !isStorageDev && (uDev.device_type === "phone" || uDev.has_tethering || !!(window._lastDataCache && window._lastDataCache.mobile && window._lastDataCache.mobile.connected));
 
         // Fixed icon container box on the left side of WAN card
-        const wanIconBoxX = wanX + 6;
-        const wanIconBoxY = wanY + 6;
-        const wanIconBoxW = 24;
-        const wanIconBoxH = 24;
+        const wanIconBoxX = wanX + 7;
+        const wanIconBoxY = wanY + (isUsbActiveWan ? 7 : 8);
+        const wanIconBoxW = isUsbActiveWan ? 26 : 24;
+        const wanIconBoxH = isUsbActiveWan ? 26 : 24;
         mk("rect", {
           x: wanIconBoxX,
           y: wanIconBoxY,
           width: wanIconBoxW,
           height: wanIconBoxH,
-          rx: 5,
-          ry: 5,
-          fill: isLight ? "rgba(0,0,0,0.025)" : "rgba(255,255,255,0.025)"
+          rx: 6,
+          ry: 6,
+          fill: isLight ? "rgba(0,0,0,0.03)" : "rgba(255,255,255,0.04)"
         }, wanG);
 
         if (isUsbActiveWan) {
@@ -5825,50 +5927,153 @@ function drawStorageIconSmall(x, y, color, parent) {
           drawSwitchIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, "#0284c7", wanG);
         }
 
-        const textStartX = wanX + 35;
+        const textStartX = wanX + wanIconBoxW + 13;
 
-        // WAN Title on top row with compact bold typography
+        // WAN Title on top row
         const tWanTitle = mk("text", {
           x: textStartX,
-          y: wanY + 14.5,
-          style: `font-size:8px; font-weight:800; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+          y: wanY + 16,
+          style: `font-size:8.3px; font-weight:800; font-family:var(--font-mono); fill:${topoTheme.textMain};`
         }, wanG);
         tWanTitle.textContent = wanTitleStr;
 
-        // WAN IP directly below label
+        // WAN IP + USB link rate directly below label
         const tWanIp = mk("text", {
           x: textStartX,
-          y: wanY + 25.5,
-          style: `font-size:7.5px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+          y: wanY + 28,
+          style: `font-size:7.3px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
         }, wanG);
-        tWanIp.textContent = effectiveWanIp;
+        tWanIp.textContent = isUsbActiveWan && usbWireSpeed !== "Offline" ? `${effectiveWanIp} • ${usbWireSpeed}` : effectiveWanIp;
 
-        // Draw Hotspot Tethering Icon & Android ADB Icon in WAN card if mobile (compact, right next to WAN label)
-        if (isUsbActiveWan && !isStorageDev) {
-          const iconTetherX = textStartX + 30;
-          const iconAdbX = textStartX + 44;
-          const iconCenterY = wanY + 11.5;
-          drawTetheringIconSmall(iconTetherX, iconCenterY, "#10b981", wanG, 0.65);
-          drawAdbIconSmall(iconAdbX, iconCenterY, "#38bdf8", wanG, 0.65);
-        }
-
-        // Live measured speed with soft dark font color and guaranteed spacing
+        // Live measured total speed + RX/TX breakdown on the right
         const liveSpeedStr = formatTopoSpeed(liveWanTotalSpeed);
+        const liveRxTxStr = formatCompactRxTxLine(window._currentRxMbps, window._currentTxMbps);
         const softDarkSpeedColor = isLight ? "#334155" : "#94a3b8";
 
         const tWanSpd = mk("text", {
           id: "topoWanSpeedText",
-          x: wanX + wanW - 10,
-          y: wanY + 20.5,
+          x: wanX + wanW - 14,
+          y: wanY + 17.5,
           "text-anchor": "end",
-          style: `font-size:8.5px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor};`
+          style: `font-size:8.6px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor};`
         }, wanG);
         tWanSpd.textContent = liveSpeedStr;
 
-        // Soft pulse online dot at top-left (r: 1.8)
+        const tWanRxTx = mk("text", {
+          id: "topoWanRxTxText",
+          x: wanX + wanW - 14,
+          y: wanY + 28.5,
+          "text-anchor": "end",
+          style: `font-size:6.8px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textDim};`
+        }, wanG);
+        tWanRxTx.textContent = liveRxTxStr;
+
+        // Detailed USB Mobile Telemetry Badges Row (OS + SDK, Battery %, Cellular Signal & Operator)
+        if (isUsbActiveWan && !isStorageDev) {
+          const osStr = mobInfo.os ? String(mobInfo.os).trim() : '';
+          const sdkStr = mobInfo.sdk ? String(mobInfo.sdk).trim() : '';
+          const osBadgeTxt = osStr ? `${osStr}${sdkStr ? ' · SDK ' + sdkStr : ''}` : (sdkStr ? `SDK ${sdkStr}` : 'Android USB');
+          const battLvl = mobInfo.battery && mobInfo.battery.level != null ? Number(mobInfo.battery.level) : null;
+          const battCharging = !!(mobInfo.battery && (mobInfo.battery.status === 'Charging' || mobInfo.battery.status === 'Full'));
+          const cellObj = mobInfo.cellular || {};
+          const cellOp = cellObj.operator ? String(cellObj.operator).trim() : '';
+          const cellNet = cellObj.network ? String(cellObj.network).trim() : '';
+          const cellBars = cellObj.bars != null ? Math.max(0, Math.min(4, Number(cellObj.bars))) : null;
+          const cellRsrp = cellObj.rsrp_dbm != null ? Number(cellObj.rsrp_dbm) : null;
+
+          const badgeY = wanY + 41;
+          const badgeH = 22;
+          const chipFill = isLight ? "rgba(15,23,42,0.04)" : "rgba(255,255,255,0.05)";
+          const chipStroke = isLight ? "rgba(15,23,42,0.10)" : "rgba(255,255,255,0.10)";
+          let curChipX = wanX + 7;
+
+          const drawWanBadgeChip = (w, drawFn) => {
+            if (curChipX + w > wanX + wanW - 7) return;
+            mk("rect", {
+              x: curChipX,
+              y: badgeY,
+              width: w,
+              height: badgeH,
+              rx: 6,
+              ry: 6,
+              fill: chipFill,
+              stroke: chipStroke,
+              "stroke-width": 0.75
+            }, wanG);
+            drawFn(curChipX, badgeY, w, badgeH);
+            curChipX += w + 5;
+          };
+
+          // 1. Android Version & SDK chip
+          const osChipW = Math.min(112, Math.max(66, Math.round(osBadgeTxt.length * 5.0 + 18)));
+          drawWanBadgeChip(osChipW, (cx, cy, cw, ch) => {
+            drawAdbIconSmall(cx + 11, cy + ch / 2, "#38bdf8", wanG, 0.6);
+            mk("text", {
+              x: cx + 20,
+              y: cy + 14,
+              style: `font-size:7.1px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+            }, wanG).textContent = osBadgeTxt;
+          });
+
+          // 2. Battery % chip
+          const battCol = battLvl == null ? topoTheme.textMuted : (battLvl <= 20 ? '#ef4444' : (battLvl <= 45 ? '#f59e0b' : '#10b981'));
+          const battTxt = battLvl != null ? `${battLvl}%${battCharging ? '⚡' : ''}` : 'PWR --';
+          const battChipW = Math.max(46, Math.round(battTxt.length * 5.2 + 20));
+          drawWanBadgeChip(battChipW, (cx, cy, cw, ch) => {
+            // Mini battery glyph
+            mk("rect", { x: cx + 6, y: cy + 7.5, width: 10, height: 6.5, rx: 1.2, fill: "none", stroke: battCol, "stroke-width": 1.0 }, wanG);
+            mk("rect", { x: cx + 16, y: cy + 9.2, width: 1.4, height: 3, rx: 0.4, fill: battCol }, wanG);
+            const fillW = battLvl != null ? Math.max(1.5, Math.round((battLvl / 100) * 7.6)) : 4;
+            mk("rect", { x: cx + 7.2, y: cy + 8.7, width: fillW, height: 4.1, rx: 0.6, fill: battCol }, wanG);
+            mk("text", {
+              x: cx + 20,
+              y: cy + 14,
+              style: `font-size:7.1px; font-weight:800; font-family:var(--font-mono); fill:${battCol};`
+            }, wanG).textContent = battTxt;
+          });
+
+          // 3. SIM / Cellular Signal chip (fills remaining row cleanly)
+          let shortCellNet = cellNet;
+          if (/5G\s+Standalone/i.test(shortCellNet) || /NR_SA/i.test(shortCellNet)) shortCellNet = '5G NR';
+          else if (/5G\s+NSA|NR_NSA/i.test(shortCellNet)) shortCellNet = '5G NSA';
+          else if (/LTE/i.test(shortCellNet)) shortCellNet = '4G LTE';
+          const shortCellOp = cellOp ? cellOp.replace(/\s+True5G$/i, '').split(/\s+/)[0] : '';
+          const simLabelParts = [];
+          if (shortCellNet) simLabelParts.push(shortCellNet);
+          if (shortCellOp) simLabelParts.push(shortCellOp.length > 8 ? shortCellOp.substring(0, 8) : shortCellOp);
+          if (cellRsrp != null && !isNaN(cellRsrp)) simLabelParts.push(`${cellRsrp}dBm`);
+          const simText = simLabelParts.length > 0 ? simLabelParts.join(' · ') : 'Cellular';
+          const remW = Math.max(60, (wanX + wanW - 7) - curChipX);
+          drawWanBadgeChip(remW, (cx, cy, cw, ch) => {
+            // 4 cellular signal bars SVG
+            const bars = cellBars != null ? cellBars : 3;
+            for (let b = 0; b < 4; b++) {
+              const bh = 2.6 + b * 1.9;
+              const bx = cx + 6 + b * 2.8;
+              const by = cy + 15.2 - bh;
+              mk("rect", {
+                x: bx,
+                y: by,
+                width: 1.8,
+                height: bh,
+                rx: 0.5,
+                fill: b < bars ? "#10b981" : (isLight ? "rgba(15,23,42,0.18)" : "rgba(255,255,255,0.18)")
+              }, wanG);
+            }
+            const maxChars = Math.max(8, Math.floor((cw - 22) / 4.35));
+            const trimmedSim = simText.length > maxChars ? (simText.substring(0, maxChars - 1) + '…') : simText;
+            mk("text", {
+              x: cx + 20,
+              y: cy + 14,
+              style: `font-size:6.8px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+            }, wanG).textContent = trimmedSim;
+          });
+        }
+
+        // Soft pulse online dot at top-right (r: 1.8)
         mk("circle", {
           cx: wanX + wanW - 8,
-          cy: wanY + 7,
+          cy: wanY + 7.5,
           r: 1.8,
           class: "topo-pulse-dot",
           fill: "#10b981"
@@ -6020,15 +6225,6 @@ function drawStorageIconSmall(x, y, color, parent) {
             stroke: topoTheme.cardBorder,
             "stroke-width": 1.25,
             style: `filter:${topoTheme.cardShadow};`
-          }, storG);
-          mk("rect", {
-            x: storX + 12,
-            y: storY,
-            width: storW - 24,
-            height: 2,
-            rx: 1,
-            fill: "#a855f7",
-            opacity: 0.85
           }, storG);
 
           const iconBoxX = storX + 6;
@@ -6293,17 +6489,6 @@ function drawStorageIconSmall(x, y, color, parent) {
           style: `filter:${topoTheme.cardShadow};`
         }, chassisG);
 
-        // Subtle top accent bar for visual hierarchy
-        mk("rect", {
-          x: rtrX + 14,
-          y: l.y,
-          width: rtrW - 28,
-          height: 2.2,
-          rx: 1.1,
-          fill: isRoot ? "#10b981" : nodeLayerColor,
-          opacity: isNodeOnline ? 0.85 : 0.25
-        }, chassisG);
-
         // Fixed 30px tinted squircle icon container
         const rtrIconBoxX = rtrX + 8;
         const rtrIconBoxY = l.y + 7;
@@ -6321,15 +6506,21 @@ function drawStorageIconSmall(x, y, color, parent) {
           "stroke-width": 0.9
         }, chassisG);
 
-        const isMeshNode = (node.type === 'mesh_node' || node.mode === 'mesh_node' || (isRoot && (d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node')));
+        const rawNodeMode = isRoot
+          ? (d.operation_mode || d.mesh?.mode || node.mode || node.type || 'router')
+          : (node.mode || node.type || 'ap');
+        const modeMeta = getMaxnetModeMeta(rawNodeMode);
+        const isMeshNode = (modeMeta.type === 'mesh_node');
         if (isMeshNode) {
-          drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, "#a855f7", chassisG);
+          drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color, chassisG);
         } else if (isRoot) {
           drawRouterBoxIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, "#10b981", chassisG);
-        } else if (isSwitch) {
-          drawSwitchIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, nodeLayerColor, chassisG);
+        } else if (isSwitch || modeMeta.type === 'bridge') {
+          drawSwitchIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color || nodeLayerColor, chassisG);
+        } else if (modeMeta.type === 'repeater' || modeMeta.type === 'wisp') {
+          drawWifiAntennaIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color, chassisG);
         } else {
-          drawRouterApIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, nodeLayerColor, chassisG);
+          drawRouterApIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color || nodeLayerColor, chassisG);
         }
 
         // Router / Mesh Node Name on top row
@@ -6338,53 +6529,60 @@ function drawStorageIconSmall(x, y, color, parent) {
           y: l.y + 18.5,
           style: `font-size:10.8px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textMain};`
         }, chassisG);
-        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || (isMeshNode ? "Mesh Node" : "Access Point"));
+        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || modeMeta.modelLabel);
         if (apTitle.length > 14) apTitle = apTitle.substring(0, 13) + "…";
         tTitle.textContent = apTitle;
 
-        // Router / Mesh Node IP & Role on bottom row directly under label
+        // Router / Peer Node IP & Mode on bottom row directly under label
         const tIp = mk("text", {
           x: rtrX + 46,
           y: l.y + 31.5,
-          style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${isMeshNode ? '#a855f7' : topoTheme.textMuted};`
+          style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${isRoot ? topoTheme.textMuted : modeMeta.color};`
         }, chassisG);
         const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || (window.location && window.location.hostname) || "10.0.0.1") : (node.ip || "--"));
         const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
-        tIp.textContent = isMeshNode ? `${rtrIp} · MESH NODE` : (node.type === 'ap' ? `${rtrIp} · AP` : rtrIp);
+        tIp.textContent = rtrIp;
 
-        // Combined Live Speed in Root Header or MESH Badge on downstream Mesh Nodes
+        // Combined Live Speed in Root Header or Mode Badge on downstream MAXNET/Switch nodes
         if (isRoot) {
           const spdG = mk("g", { class: "topo-router-combined-speed" }, chassisG);
-          const softDarkSpeedColor = isLight ? "#334155" : "#94a3b8";
+          const softDarkSpeedColor = isLight ? "#334155" : "#cbd5e1";
           const tSpdVal = mk("text", {
             id: "rtrCombinedSpeed",
-            x: rtrX + rtrW - 12,
-            y: l.y + 23.5,
+            x: rtrX + rtrW - 13,
+            y: l.y + 20.5,
             "text-anchor": "end",
-            style: `font-size:11px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor}; letter-spacing:-0.2px;`
+            style: `font-size:10.8px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor}; letter-spacing:-0.2px;`
           }, spdG);
           const curSpd = (typeof getCombinedRouterSpeed === "function") ? getCombinedRouterSpeed() : "0.000 Mbps";
           tSpdVal.textContent = "⇄ " + curSpd;
-        } else if (isMeshNode) {
+
+          const tRxTxVal = mk("text", {
+            id: "rtrRxTxSpeed",
+            x: rtrX + rtrW - 13,
+            y: l.y + 32.5,
+            "text-anchor": "end",
+            style: `font-size:7.2px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textDim}; letter-spacing:-0.1px;`
+          }, spdG);
+          tRxTxVal.textContent = formatCompactRxTxLine(window._currentRxMbps, window._currentTxMbps);
+        } else if (!isSwitch) {
           const badgeTxt = mk("text", {
             x: rtrX + rtrW - 12,
             y: l.y + 23.5,
             "text-anchor": "end",
-            style: "font-size:9px; font-weight:800; font-family:var(--font-mono); fill:#a855f7; letter-spacing:0.4px;"
+            style: `font-size:8.5px; font-weight:800; font-family:var(--font-mono); fill:${modeMeta.color}; letter-spacing:0.4px;`
           }, chassisG);
-          badgeTxt.textContent = "MESH";
+          badgeTxt.textContent = modeMeta.short;
         }
 
-        // Online soft pulse dot on chassis at top-left
+        // Online soft pulse dot on chassis at top-right
         mk("circle", {
           cx: rtrX + rtrW - 7,
-          cy: l.y + 6,
+          cy: l.y + 6.5,
           r: 2.0,
           class: isNodeOnline ? "topo-pulse-dot" : "",
           fill: isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b")
         }, chassisG);
-
-        // Fold/unfold toggle button removed completely per user instruction
 
         // Chassis Divider Line
         mk("line", {
@@ -6396,14 +6594,14 @@ function drawStorageIconSmall(x, y, color, parent) {
           "stroke-width": 1.0
         }, chassisG);
 
-        // Docked Port Bay (LAN 1..N and Wi-Fi chips)
+        // Authentic Hardware Port Bay (RJ45 8-pin jacks with Link + Blinking TX/RX LEDs, USB 3.0 receptacle, Wi-Fi slot)
         const slots = computeNodeInterfaceSlots(node, isPhone);
         const numSlots = slots.length;
         const bayPad = 6;
         const socketGap = 4;
         const socketW = Math.floor((rtrW - bayPad * 2 - (numSlots - 1) * socketGap) / numSlots);
-        const socketH = 28;
-        const socketY = l.y + headerH + 5;
+        const socketH = 34;
+        const socketY = l.y + headerH + 4;
         const socketMap = new Map();
 
         slots.forEach((slot, sIdx) => {
@@ -6425,7 +6623,16 @@ function drawStorageIconSmall(x, y, color, parent) {
           }
 
           const isUsb = (slot.type === 'usb');
-          const sockG = mk("g", { class: `topo-socket-box ${(isConnected || (isUsb && slot.connected)) ? 'is-up' : 'is-idle'}`, style: "cursor:pointer;" }, chassisG);
+          const isWan = (slot.type === 'wan');
+          const isWifiBackhaulSlot = isLan && (slot.port?.link_type === 'wifi_backhaul' || String(slot.port?.id || '').includes('wmesh'));
+          let isWanPortUp = false;
+          if (isWan && window._lastDataCache && window._lastDataCache.network && Array.isArray(window._lastDataCache.network.ports)) {
+            const wanPortObj = window._lastDataCache.network.ports.find(p => p.id === 'wan');
+            if (wanPortObj && wanPortObj.status === 'up') isWanPortUp = true;
+          }
+          const isSlotActive = isWan ? isWanPortUp : (isUsb ? !!slot.connected : isConnected);
+
+          const sockG = mk("g", { class: `topo-socket-box ${isSlotActive ? 'is-up' : 'is-idle'}`, style: "cursor:pointer;" }, chassisG);
           sockG.onclick = (e) => {
             e.stopPropagation();
             if (isUsb) {
@@ -6434,7 +6641,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               showTopoNodeDetail(hasHub ? { type: 'hub', ...curD.usb_hub } : { type: 'storage', ...(curD.usb_storage || {}) }, true, e);
               return;
             }
-            if (!isLan) {
+            if (!isLan && !isWan) {
               window._topoWifiExpanded[node.id] = (window._topoWifiExpanded[node.id] === undefined) ? false : !window._topoWifiExpanded[node.id];
               buildUsbBwSvg();
               setTimeout(fitTopologyToScreen, 60);
@@ -6443,71 +6650,165 @@ function drawStorageIconSmall(x, y, color, parent) {
             showTopoNodeDetail(slot.port || slot, true, e);
           };
 
-          const isWan = slot.type === 'wan';
-          // Check if physical WAN Ethernet cable is connected (wan port status === 'up')
-          let isWanPortUp = false;
-          if (isWan && window._lastDataCache && window._lastDataCache.network && Array.isArray(window._lastDataCache.network.ports)) {
-            const wanPortObj = window._lastDataCache.network.ports.find(p => p.id === 'wan');
-            if (wanPortObj && wanPortObj.status === 'up') isWanPortUp = true;
-          }
-          const isSlotActive = isWan ? isWanPortUp : isConnected;
-
-          const sockStrokeCol = isConnected ? topoTheme.cardBorder : topoTheme.cardBorderIdle;
-          const sockFillCol = isWan ? (isWanPortUp ? (isLight ? 'rgba(2,132,199,0.08)' : 'rgba(56,189,248,0.1)') : (isLight ? '#f8fafc' : 'rgba(255,255,255,0.02)')) : (isConnected ? (isLight ? 'rgba(2,132,199,0.06)' : 'rgba(56,189,248,0.08)') : (isLight ? '#f8fafc' : 'rgba(255,255,255,0.02)'));
+          const sockStrokeCol = isSlotActive ? (isWan ? '#0284c7' : topoTheme.cardBorder) : topoTheme.cardBorderIdle;
+          const sockFillCol = isSlotActive
+            ? (isLight ? 'rgba(15,23,42,0.04)' : 'rgba(15,23,42,0.48)')
+            : (isLight ? '#f1f5f9' : 'rgba(255,255,255,0.025)');
 
           mk("rect", {
             x: socketX,
             y: socketY,
             width: socketW,
             height: socketH,
-            rx: 6,
-            ry: 6,
+            rx: 4.5,
+            ry: 4.5,
             fill: sockFillCol,
             stroke: sockStrokeCol,
-            "stroke-width": 0.9
-          }, sockG);
-
-          // Clean top accent indicator bar inside socket (zero overlap with text!)
-          mk("rect", {
-            x: socketX + Math.max(4, socketW * 0.28),
-            y: socketY + 2.2,
-            width: Math.max(6, socketW * 0.44),
-            height: 2,
-            rx: 1,
-            class: isSlotActive ? "topo-pulse-dot" : "",
-            fill: isSlotActive ? "#10b981" : (isLight ? "#cbd5e1" : "#3a4252")
+            "stroke-width": isSlotActive ? 1.0 : 0.85
           }, sockG);
 
           let sLbl = slot.label || (isWan ? 'W1' : (isLan ? `L${slot.idx + 1}` : 'Wi-Fi'));
 
-          // Crisp centered layout with breathing room below top indicator
-          if (childCount > 0) {
-            const tSockLbl = mk("text", {
-              x: socketCenterX,
-              y: socketY + 12.5,
-              "text-anchor": "middle",
-              style: `font-size:6.8px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? (isWan ? (usbStyle.lineStroke || '#0284c7') : (isLan ? nodeLayerColor : themeColors.wifi)) : topoTheme.textDim};`
+          if (isWifiBackhaulSlot) {
+            // Wireless Repeater / Mesh Backhaul Bridge Port (amber/cyan link LED + wireless backhaul icon)
+            const wCol = isSlotActive ? themeColors.wifi : topoTheme.textDim;
+            mk("rect", {
+              x: socketX + socketW - 6.7,
+              y: socketY + 3,
+              width: 3.2,
+              height: 2.2,
+              rx: 0.7,
+              class: isSlotActive ? "topo-led-txrx-alt" : "",
+              fill: isSlotActive ? '#38bdf8' : (isLight ? '#cbd5e1' : '#334155')
             }, sockG);
-            tSockLbl.textContent = sLbl;
-
-            const cntG = mk("g", { class: "topo-port-client-count", style: `fill:${isConnected ? topoTheme.textMain : topoTheme.textDim};` }, sockG);
-            const iconOffset = -3.5;
-            mk("circle", { cx: socketCenterX + iconOffset - 2.5, cy: socketY + 19.5, r: 1.25, fill: "currentColor" }, cntG);
-            mk("path", { d: `M ${socketCenterX + iconOffset - 4.4} ${socketY + 23.5} a1.9 1.9 0 0 1 3.8 0 Z`, fill: "currentColor" }, cntG);
+            mk("circle", { cx: socketCenterX, cy: socketY + 14.5, r: 1.4, fill: wCol }, sockG);
+            mk("path", { d: `M ${socketCenterX - 3.6} ${socketY + 12.1} a 5.2 5.2 0 0 1 7.2 0`, fill: "none", stroke: wCol, "stroke-width": 1.05, "stroke-linecap": "round" }, sockG);
+            mk("path", { d: `M ${socketCenterX - 6} ${socketY + 9.5} a 8.2 8.2 0 0 1 12 0`, fill: "none", stroke: wCol, "stroke-width": 1.0, "stroke-linecap": "round" }, sockG);
             mk("text", {
-              x: socketCenterX + iconOffset + 2.5,
-              y: socketY + 23,
-              "text-anchor": "start",
-              style: `font-size:7.6px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? topoTheme.textMain : topoTheme.textDim};`
-            }, cntG).textContent = `${childCount}`;
-          } else {
-            const tSockLbl = mk("text", {
               x: socketCenterX,
-              y: socketY + 18,
+              y: socketY + 29.8,
               "text-anchor": "middle",
-              style: `font-size:7.4px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? (isWan ? (usbStyle.lineStroke || '#0284c7') : (isLan ? nodeLayerColor : themeColors.wifi)) : topoTheme.textDim};`
+              style: `font-size:6.4px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? wCol : topoTheme.textDim};`
+            }, sockG).textContent = childCount > 0 ? `${sLbl}·${childCount}` : sLbl;
+          } else if (isLan || isWan) {
+            // Authentic Hardware RJ45 (8P8C) Female Jack + Top Link & Blinking TX/RX LEDs + 8 Gold Pins
+            const ledLinkCol = isSlotActive ? (isWan ? '#38bdf8' : '#10b981') : (isLight ? '#cbd5e1' : '#334155');
+            const ledActCol = isSlotActive ? '#f59e0b' : (isLight ? '#cbd5e1' : '#334155');
+            // Left Link/Speed LED
+            mk("rect", { x: socketX + 3.5, y: socketY + 3, width: 3.2, height: 2.2, rx: 0.7, fill: ledLinkCol }, sockG);
+            // Right TX/RX Activity LED (blinking when port is connected/live)
+            mk("rect", {
+              x: socketX + socketW - 6.7,
+              y: socketY + 3,
+              width: 3.2,
+              height: 2.2,
+              rx: 0.7,
+              class: isSlotActive ? (sIdx % 2 === 0 ? "topo-led-txrx" : "topo-led-txrx-alt") : "",
+              fill: ledActCol
             }, sockG);
-            tSockLbl.textContent = sLbl;
+
+            // RJ45 Stepped Inner Cavity
+            const cavW = Math.min(18, Math.max(12, socketW - 8));
+            const cavX = socketCenterX - cavW / 2;
+            const cavY = socketY + 7.2;
+            const cavH = 12.2;
+            const notchW = Math.max(5, Math.round(cavW * 0.36));
+            const notchX = socketCenterX - notchW / 2;
+            const dCav = `M ${cavX} ${cavY + 2.5} L ${notchX} ${cavY + 2.5} L ${notchX} ${cavY} L ${notchX + notchW} ${cavY} L ${notchX + notchW} ${cavY + 2.5} L ${cavX + cavW} ${cavY + 2.5} L ${cavX + cavW} ${cavY + cavH} L ${cavX} ${cavY + cavH} Z`;
+            mk("path", {
+              d: dCav,
+              fill: isLight ? (isSlotActive ? '#1e293b' : '#334155') : '#060a12',
+              stroke: isSlotActive ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.08)',
+              "stroke-width": 0.6
+            }, sockG);
+
+            // 8 Visible Gold RJ45 Spring Contacts inside top wall of cavity
+            const pinStart = cavX + 2.1;
+            const pinSpan = cavW - 4.2;
+            for (let p = 0; p < 8; p++) {
+              const px = pinStart + (p * pinSpan) / 7;
+              mk("line", {
+                x1: px,
+                y1: cavY + 3.2,
+                x2: px,
+                y2: cavY + 7.2,
+                stroke: isSlotActive ? '#fbbf24' : '#b45309',
+                "stroke-width": 0.85,
+                "stroke-linecap": "round"
+              }, sockG);
+            }
+
+            // Seated RJ45 plug strain-relief collar when cable connected
+            if (isSlotActive) {
+              mk("rect", {
+                x: socketCenterX - 3.6,
+                y: cavY + cavH - 1.5,
+                width: 7.2,
+                height: 3.4,
+                rx: 0.8,
+                fill: isWan ? '#0284c7' : '#334155',
+                stroke: isWan ? '#38bdf8' : '#64748b',
+                "stroke-width": 0.5
+              }, sockG);
+            }
+
+            // Bottom label row inside socket (Port Label + optional client count)
+            const lblText = childCount > 0 ? `${sLbl}·${childCount}` : sLbl;
+            mk("text", {
+              x: socketCenterX,
+              y: socketY + 29.8,
+              "text-anchor": "middle",
+              style: `font-size:6.4px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? (isWan ? '#38bdf8' : topoTheme.textMain) : topoTheme.textDim};`
+            }, sockG).textContent = lblText;
+          } else if (isUsb) {
+            // Authentic USB 3.0 Type-A Port Jack (Steel Shell + Blue Tongue + 4 Gold Contacts + Activity LED)
+            mk("rect", {
+              x: socketX + socketW - 6.7,
+              y: socketY + 3,
+              width: 3.2,
+              height: 2.2,
+              rx: 0.7,
+              class: isSlotActive ? "topo-led-txrx" : "",
+              fill: isSlotActive ? '#38bdf8' : (isLight ? '#cbd5e1' : '#334155')
+            }, sockG);
+            const uW = Math.min(18, Math.max(13, socketW - 8));
+            const uX = socketCenterX - uW / 2;
+            const uY = socketY + 9;
+            const uH = 8.5;
+            mk("rect", {
+              x: uX,
+              y: uY,
+              width: uW,
+              height: uH,
+              rx: 1.2,
+              fill: '#070b14',
+              stroke: isSlotActive ? '#94a3b8' : '#64748b',
+              "stroke-width": 1.0
+            }, sockG);
+            // USB 3.0 blue tongue bar + 4 copper contacts
+            mk("rect", { x: uX + 1.5, y: uY + 4.4, width: uW - 3, height: 2.6, rx: 0.5, fill: '#2563eb' }, sockG);
+            for (let c = 0; c < 4; c++) {
+              const cx = uX + 3 + (c * (uW - 6)) / 3;
+              mk("line", { x1: cx, y1: uY + 4.6, x2: cx, y2: uY + 6.7, stroke: '#fbbf24', "stroke-width": 0.9 }, sockG);
+            }
+            mk("text", {
+              x: socketCenterX,
+              y: socketY + 29.8,
+              "text-anchor": "middle",
+              style: `font-size:6.4px; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? '#38bdf8' : topoTheme.textDim};`
+            }, sockG).textContent = childCount > 0 ? `USB·${childCount}` : 'USB';
+          } else {
+            // Wi-Fi Radio Slot (compact waves + count)
+            const wCol = isConnected ? themeColors.wifi : topoTheme.textDim;
+            mk("circle", { cx: socketCenterX, cy: socketY + 13.5, r: 1.3, fill: wCol }, sockG);
+            mk("path", { d: `M ${socketCenterX - 3.5} ${socketY + 11.2} a 5 5 0 0 1 7 0`, fill: "none", stroke: wCol, "stroke-width": 1.05, "stroke-linecap": "round" }, sockG);
+            mk("path", { d: `M ${socketCenterX - 5.8} ${socketY + 8.8} a 8 8 0 0 1 11.6 0`, fill: "none", stroke: wCol, "stroke-width": 1.0, "stroke-linecap": "round" }, sockG);
+            mk("text", {
+              x: socketCenterX,
+              y: socketY + 29.8,
+              "text-anchor": "middle",
+              style: `font-size:6.4px; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? themeColors.wifi : topoTheme.textDim};`
+            }, sockG).textContent = childCount > 0 ? `WiFi·${childCount}` : 'Wi-Fi';
           }
         });
 
@@ -6793,7 +7094,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const padX = isPhone ? 10 : 28;
       const padTop = isPhone ? 14 : 26;
       const padBot = isPhone ? 18 : 30;
-      const topContentY = (prefs.showWan && hasAnyWan) ? (rootY - 96) : rootY;
+      const topContentY = (prefs.showWan && hasAnyWan) ? (rootY - wanGap - wanCardH) : rootY;
       const finalMinX = globalMinX - padX;
       const finalMaxX = globalMaxX + padX;
       const finalMinY = topContentY - padTop;
@@ -6808,6 +7109,8 @@ function drawStorageIconSmall(x, y, color, parent) {
       renderTopologyMinimap(tree, { subtreeW: finalW, subtreeH: finalH }, screenW);
 
       renderBwValues();
+      window._topoDataReady = true;
+      if (typeof setTopoLoadingState === 'function') setTopoLoadingState(false);
       if (!window._topoUserInteracted) {
         setTimeout(fitTopologyToScreen, 40);
       }
@@ -6870,9 +7173,11 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (isSettingsActive) {
         if (isDesktop) {
           if (dashContainer) dashContainer.classList.add('settings-side-open');
+          document.body.classList.add('settings-side-open');
           if (tabOv) tabOv.style.display = 'block';
         } else {
           if (dashContainer) dashContainer.classList.remove('settings-side-open');
+          document.body.classList.remove('settings-side-open');
           if (tabOv) tabOv.style.display = 'none';
         }
       }
@@ -7184,6 +7489,13 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
     }
 
+    function setTopoLoadingState(isLoading) {
+      const box = document.getElementById('topoBwBox') || document.querySelector('#tabOverview .bw-box');
+      const overlay = document.getElementById('topoLoadingOverlay');
+      if (box) box.classList.toggle('is-topo-loading', !!isLoading);
+      if (overlay) overlay.classList.toggle('is-hidden', !isLoading);
+    }
+
     function setTopbarLoadingState(isLoading, statusText) {
       const wrap = document.getElementById('topbarBrandIcon');
       const dot = document.getElementById('topbarStatusDot');
@@ -7407,6 +7719,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (window._txHistory.length > 20) {
         window._txHistory.shift();
       }
+      window._lastDataCache = d;
       const tabOv = document.getElementById('tabOverview');
       const isOverviewVisible = tabOv && tabOv.style.display !== 'none';
 
@@ -7857,6 +8170,17 @@ function drawStorageIconSmall(x, y, color, parent) {
           : (isClientBlocked ? '<div style="margin-bottom:2px;"><span class="card-badge ruby" style="font-size:9px; font-weight:800; padding:2px 6px;">BLOCKED</span></div>' : '');
 
         const portLabelDisplay = (c.port && c.port.toUpperCase() === 'LOCAL (ROUTER)') ? 'Local (Router)' : c.port;
+        const v6List = Array.isArray(c.ipv6_list) && c.ipv6_list.length ? c.ipv6_list : (c.ipv6 ? [c.ipv6] : []);
+        const primaryV6 = c.ipv6 || v6List[0] || '';
+        const extraV6Count = Math.max(0, v6List.length - 1);
+        const isV6Public = /^[23][0-9a-f:]+$/i.test(primaryV6);
+        const v6Html = primaryV6
+          ? `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:1px;">
+               <span data-copy="${escapeHtml(primaryV6)}" onclick="event.stopPropagation(); copyTextToClipboard(this.getAttribute('data-copy'), 'IPv6 address copied');" title="Tap to copy IPv6 address" style="font-size:11px; font-family:var(--font-mono); color:${isV6Public ? '#10b981' : 'var(--text-dim)'}; line-height:1.3; word-break:break-all; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
+                 <span>${escapeHtml(primaryV6)}</span>${extraV6Count > 0 ? `<span style="font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:999px; background:rgba(16,185,129,0.12); color:#10b981;">+${extraV6Count}</span>` : ''}
+               </span>
+             </div>`
+          : '';
         return `
           <div class="setting-row-item setting-clickable-row" onclick="openDhcpClientDetail('${escapeHtml(c.ip)}')" style="cursor:pointer; display:flex; align-items:center; gap:12px; padding:11px 14px;">
             <div style="display:flex; align-items:center; justify-content:center; width:18px; min-width:18px;">
@@ -7865,6 +8189,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
               ${hostNameHtml}
               <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted); line-height:1.3;">${escapeHtml(c.ip || '--')}</div>
+              ${v6Html}
               <div style="font-size:11px; color:var(--text-dim); line-height:1.3;">
                 <span>${escapeHtml(vendor)}</span>${portLabelDisplay ? ` &bull; <span style="${c.mesh_wifi ? 'color:#10b981;font-weight:700;' : (c.mesh_wired ? 'color:#38bdf8;font-weight:700;' : 'color:var(--text-muted);font-weight:600;')}">${escapeHtml(portLabelDisplay)}</span>` : ''}
               </div>
@@ -8066,12 +8391,25 @@ function drawStorageIconSmall(x, y, color, parent) {
 
         <div class="setting-row-item">
           <div class="setting-label-col">
-            <span class="setting-label-bold">IPv6 Global / Link-Local</span>
-            <span class="setting-label-sub">${c.ipv6 ? escapeHtml(c.ipv6) : 'Not Assigned (IPv4 Only)'}</span>
+            <span class="setting-label-bold">IPv6 Addresses</span>
+            ${(() => {
+              const list = Array.isArray(c.ipv6_list) && c.ipv6_list.length ? c.ipv6_list : (c.ipv6 ? [c.ipv6] : []);
+              if (!list.length) return '<span class="setting-label-sub">Not Assigned (IPv4 Only)</span>';
+              return `<div style="display:flex; flex-direction:column; gap:5px; margin-top:4px;">${list.map(addr => {
+                const isPub = /^[23][0-9a-f:]+$/i.test(addr);
+                const isUla = /^f[cd][0-9a-f:]+$/i.test(addr);
+                const tag = isPub ? 'PUBLIC IPv6' : (isUla ? 'ULA' : 'LINK-LOCAL');
+                const tagCol = isPub ? '#10b981' : (isUla ? '#38bdf8' : 'var(--text-dim)');
+                return `<div data-copy="${escapeHtml(addr)}" onclick="copyTextToClipboard(this.getAttribute('data-copy'), 'IPv6 address copied')" style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; padding:4px 8px; border-radius:8px; background:var(--card-inner); border:1px solid var(--border-main);">
+                  <span style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); word-break:break-all;">${escapeHtml(addr)}</span>
+                  <span style="font-size:9.5px; font-weight:700; color:${tagCol}; white-space:nowrap;">${tag}</span>
+                </div>`;
+              }).join('')}</div>`;
+            })()}
           </div>
           ${c.ipv6 ? `
           <div class="setting-control-col">
-            <button type="button" class="round-action-btn" title="Copy IPv6 Address" onclick="copyClientText('${escapeHtml(c.ipv6)}')">
+            <button type="button" class="round-action-btn" title="Copy Primary IPv6 Address" data-copy="${escapeHtml(c.ipv6)}" onclick="copyClientText(this.getAttribute('data-copy') || '')">
               <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
           </div>` : ''}
@@ -8294,7 +8632,9 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       const apByKey = new Map();
       const remoteApStationMacs = new Set();
+      const remoteApStationIps = new Set();
       const remoteApWiredMacs = new Set();
+      const remoteApWiredIps = new Set();
       const meshNodesList = Array.isArray(d.mesh_nodes) && d.mesh_nodes.length > 0 ? d.mesh_nodes : (_apDevicesCache || []);
       const clientByMac = new Map();
       clients.forEach(c => {
@@ -8304,24 +8644,46 @@ function drawStorageIconSmall(x, y, color, parent) {
         if (c.mesh_wired && cm) remoteApWiredMacs.add(cm);
       });
 
+      const rootMacLow = String(tree.mac || d.network?.lan_mac || '').toLowerCase();
+      const rootIpStr = String(tree.ip || d.network?.lan_ip || '').trim();
+      const onlineMaxnetPeers = [];
       meshNodesList.forEach(ap => {
-        if (!ap || (ap.mode !== 'ap' && ap.mode !== 'mesh_node') || !ap.online) return;
+        if (!ap || !ap.online) return;
+        const mNorm = String(ap.mode || 'ap').toLowerCase();
+        if (!['ap', 'mesh_node', 'repeater', 'bridge', 'wisp', 'router'].includes(mNorm)) return;
         const macKey = String(ap.device_id || '').toLowerCase();
-        const ipKey = String(ap.telemetry?.lan_ip || ap.ip || '');
+        const ipKey = String(ap.telemetry?.lan_ip || ap.ip || '').trim();
+        if ((macKey && macKey === rootMacLow) || (ipKey && rootIpStr && ipKey === rootIpStr)) return;
+        onlineMaxnetPeers.push(ap);
         if (macKey) apByKey.set(macKey, ap);
         if (ipKey) apByKey.set(ipKey, ap);
+        const staMacList = Array.isArray(ap.sta_macs) ? ap.sta_macs : (Array.isArray(ap.telemetry?.sta_macs) ? ap.telemetry.sta_macs : []);
+        staMacList.forEach(sm => {
+          const low = String(sm || '').toLowerCase();
+          if (low) apByKey.set(low, ap);
+        });
         (ap.telemetry?.wifi_stations || []).forEach(st => {
           if (st?.mac) remoteApStationMacs.add(String(st.mac).toLowerCase());
+          if (st?.ip) remoteApStationIps.add(String(st.ip).trim());
         });
         (ap.telemetry?.local_topology?.wired_clients || []).forEach(wc => {
           if (wc?.mac) remoteApWiredMacs.add(String(wc.mac).toLowerCase());
+          if (wc?.ip) remoteApWiredIps.add(String(wc.ip).trim());
         });
       });
       const findApFor = (node) => {
         if (!node) return null;
         const macKey = String(node.mac || '').toLowerCase();
         const ipKey = String(node.ip || '');
-        return (macKey && apByKey.get(macKey)) || (ipKey && apByKey.get(ipKey)) || null;
+        if (macKey && apByKey.get(macKey)) return apByKey.get(macKey);
+        if (ipKey && apByKey.get(ipKey)) return apByKey.get(ipKey);
+        if (Array.isArray(node.sta_macs)) {
+          for (const sm of node.sta_macs) {
+            const hit = apByKey.get(String(sm || '').toLowerCase());
+            if (hit) return hit;
+          }
+        }
+        return null;
       };
       const formatApStations = (ap) => {
         const list = ap?.telemetry?.wifi_stations || [];
@@ -8347,21 +8709,26 @@ function drawStorageIconSmall(x, y, color, parent) {
       const applyApLocalTopology = (targetNode, ap, depth, seenIds) => {
         if (!targetNode || !ap || depth > 5) return;
         const apMac = String(ap.device_id || '').toLowerCase();
+        const modeMeta = getMaxnetModeMeta(ap.mode);
         const nextSeen = new Set(seenIds);
         if (apMac) nextSeen.add(apMac);
+        const staMacs = Array.isArray(ap.sta_macs) ? ap.sta_macs : (Array.isArray(ap.telemetry?.sta_macs) ? ap.telemetry.sta_macs : []);
+        staMacs.forEach(sm => { if (sm) nextSeen.add(String(sm).toLowerCase()); });
 
-        targetNode.type = ap.mode === 'mesh_node' ? 'mesh_node' : 'ap';
+        targetNode.type = modeMeta.type;
         targetNode.mode = ap.mode || targetNode.mode || 'mesh_node';
         targetNode.name = ap.telemetry?.hostname || ap.hostname || targetNode.name;
-        targetNode.model = ap.model || targetNode.model || '';
+        targetNode.model = ap.model || ap.telemetry?.model || targetNode.model || '';
         targetNode.ip = ap.telemetry?.lan_ip || ap.ip || targetNode.ip || '';
         targetNode.mac = apMac || targetNode.mac || '';
+        targetNode.sta_macs = staMacs;
+        targetNode.paired_to_self = !!ap.paired_to_self;
         targetNode.status = ap.online ? 'online' : 'offline';
         targetNode.cpu_pct = ap.telemetry?.cpu_pct ?? targetNode.cpu_pct ?? 0;
         targetNode.ram_pct = ap.telemetry?.ram_pct ?? targetNode.ram_pct ?? 0;
         targetNode.temp_c = ap.telemetry?.temp_c ?? targetNode.temp_c ?? 0;
         targetNode.wifi = ap.telemetry?.wifi || targetNode.wifi || {};
-        targetNode.backhaul = ap.telemetry?.backhaul || targetNode.backhaul || null;
+        targetNode.backhaul = ap.telemetry?.backhaul || ap.backhaul || targetNode.backhaul || null;
         targetNode.wireless_clients = formatApStations(ap);
 
         const localPorts = ap.telemetry?.local_topology?.ports;
@@ -8490,8 +8857,9 @@ function drawStorageIconSmall(x, y, color, parent) {
       };
 
       if (d.operation_mode) tree.operation_mode = d.operation_mode;
-      if (d.operation_mode === 'mesh_node') tree.type = 'mesh_node';
-      else if (d.operation_mode === 'ap' || d.operation_mode === 'bridge') tree.type = 'ap';
+      if (d.operation_mode && ['mesh_node', 'ap', 'repeater', 'bridge', 'wisp', 'router'].includes(d.operation_mode)) {
+        tree.type = getMaxnetModeMeta(d.operation_mode).type;
+      }
 
       // 0. Sync WAN uplink carrier & speed from live telemetry
       if (d.network) {
@@ -8509,7 +8877,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (discoveryMode !== 'wireless' && Array.isArray(tree.ports)) {
         tree.ports.forEach((port, pIdx) => {
           if (port.locked || port.link_type === 'wifi_backhaul' || port.role === 'uplink' || (port.child && (port.child.manual || port.child.isCustom))) {
-            if (port.child && (port.child.type === 'mesh_node' || port.child.type === 'ap')) {
+            if (port.child && ['mesh_node', 'ap', 'repeater', 'bridge', 'wisp', 'router'].includes(port.child.type)) {
               const lockedAp = findApFor(port.child);
               if (lockedAp) applyApLocalTopology(port.child, lockedAp, 1, [String(tree.mac || '').toLowerCase()]);
             }
@@ -8618,8 +8986,8 @@ function drawStorageIconSmall(x, y, color, parent) {
                     if (remoteApStationMacs.has(scMac) || remoteApWiredMacs.has(scMac)) return;
                     if ((scMac && existingWifiMacs.has(scMac)) || (scIp && existingWifiIps.has(scIp))) return;
                     const subAp = findApFor(sc) || (port.child.ports[subWiredIdx]?.child?.type === 'ap' ? findApFor(port.child.ports[subWiredIdx].child) : null);
-                    const isRandPhone = !subAp && /^.[26ae]:/i.test(scMac) && /^(device|\*|android)?$/i.test((sc.name || 'device').trim());
-                    const isScWifi = !subAp && (isRandPhone || /poco|motorola|vivo|v2\d{3}|oppo|realme|iqoo|phone|mobile|iphone|ipad|galaxy|redmi|xiaomi|oneplus|pixel|huawei|honor|infinix|tecno|nothing/i.test(sc.name || '') || sc.is_wifi);
+                    const scClass = typeof classifyLanDevice === 'function' ? classifyLanDevice(sc) : { type: 'client' };
+                    const isScWifi = !subAp && (scClass.type === 'phone' || sc.is_wifi === true || sc.is_wifi === 1);
                     if (isScWifi) {
                       if (!port.child.wireless_clients.some(wc => wc.mac && wc.mac.toLowerCase() === scMac)) {
                         port.child.wireless_clients.push({
@@ -8706,14 +9074,64 @@ function drawStorageIconSmall(x, y, color, parent) {
         });
       }
 
-      // 2. Sync Direct Wireless Clients on Host Gateway (excluding clients owned by synced APs)
+      // 1b. Attach any online wireless-backhaul MAXNET Peer (Repeater, Mesh Node, AP, WISP) not already placed on a LAN port
+      if (Array.isArray(tree.ports)) {
+        const placedPeerIDs = new Set();
+        const markPlaced = (n) => {
+          if (!n) return;
+          if (n.mac) placedPeerIDs.add(String(n.mac).toLowerCase());
+          if (n.ip) placedPeerIDs.add(String(n.ip).trim());
+          if (Array.isArray(n.sta_macs)) n.sta_macs.forEach(s => { if (s) placedPeerIDs.add(String(s).toLowerCase()); });
+          if (Array.isArray(n.ports)) n.ports.forEach(pp => { if (pp.child) markPlaced(pp.child); });
+        };
+        tree.ports.forEach(p => { if (p.child) markPlaced(p.child); });
+
+        onlineMaxnetPeers.forEach((ap, idx) => {
+          const bh = ap.telemetry?.backhaul || ap.backhaul || {};
+          if (bh.type !== 'wifi') return;
+          const apMac = String(ap.device_id || '').toLowerCase();
+          const apIp = String(ap.telemetry?.lan_ip || ap.ip || '').trim();
+          const staList = Array.isArray(ap.sta_macs) ? ap.sta_macs : (Array.isArray(ap.telemetry?.sta_macs) ? ap.telemetry.sta_macs : []);
+          const alreadyPlaced = (apMac && placedPeerIDs.has(apMac)) || (apIp && placedPeerIDs.has(apIp)) || staList.some(s => placedPeerIDs.has(String(s).toLowerCase()));
+          if (alreadyPlaced) return;
+
+          const mm = getMaxnetModeMeta(ap.mode);
+          const wpid = `root-wmesh-${apMac ? apMac.replace(/[:]/g, '') : (idx + 1)}`;
+          const childNode = {
+            id: `ap-${apMac ? apMac.replace(/[:]/g, '') : (idx + 1)}`,
+            type: mm.type,
+            mode: ap.mode || mm.type,
+            name: ap.telemetry?.hostname || ap.hostname || mm.modelLabel,
+            ip: apIp,
+            mac: apMac,
+            uplinkPort: wpid,
+            ports: [],
+            wireless_clients: []
+          };
+          applyApLocalTopology(childNode, ap, 1, [rootMacLow]);
+          tree.ports.push({
+            id: wpid,
+            label: `${mm.modelLabel}`,
+            short_label: mm.chip,
+            role: 'node',
+            link_type: 'wifi_backhaul',
+            link_up: true,
+            speed_mbps: Number(bh.link_mbps) || 866,
+            child: childNode
+          });
+          if (apMac) placedPeerIDs.add(apMac);
+        });
+      }
+
+      // 2. Sync Direct Wireless Clients on Host Gateway (excluding clients & MACs owned by remote MAXNET peers)
       if (!Array.isArray(tree.wireless_clients)) tree.wireless_clients = [];
 
       const activeWifi = [];
       clients.forEach(c => {
         const macLow = String(c.mac || '').toLowerCase();
+        const ipStr = String(c.ip || '').trim();
         if (macLow && (remoteApStationMacs.has(macLow) || remoteApWiredMacs.has(macLow) || apByKey.has(macLow))) return;
-        if (c.ip && apByKey.has(String(c.ip))) return;
+        if (ipStr && (apByKey.has(ipStr) || remoteApStationIps.has(ipStr) || remoteApWiredIps.has(ipStr))) return;
         const isWifi = c.port === 'WiFi' || (c.conn_type && c.conn_type.includes('WiFi')) || c.is_wifi || (!c.port?.startsWith('LAN ') && c.port !== 'LOCAL (Router)');
         if (isWifi && c.connected === true) {
           activeWifi.push(c);
@@ -8722,7 +9140,9 @@ function drawStorageIconSmall(x, y, color, parent) {
       wifiClients.forEach(wc => {
         if (wc.ap_id && wc.ap_id !== 'root') return;
         const wcMac = String(wc.mac || '').toLowerCase();
-        if (wcMac && remoteApStationMacs.has(wcMac)) return;
+        const wcIp = String(wc.ip || '').trim();
+        if (wcMac && (remoteApStationMacs.has(wcMac) || remoteApWiredMacs.has(wcMac) || apByKey.has(wcMac))) return;
+        if (wcIp && (apByKey.has(wcIp) || remoteApStationIps.has(wcIp) || remoteApWiredIps.has(wcIp))) return;
         if (!activeWifi.some(c => c.mac && c.mac.toLowerCase() === wcMac)) {
           activeWifi.push(wc);
         }
@@ -9560,15 +9980,18 @@ function drawStorageIconSmall(x, y, color, parent) {
       const prefs = getTopologyPrefs();
 
       container.innerHTML = `
-        <div class="setting-section-header" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; margin-top:0;" onclick="toggleTopoPreferences()">
+        <div class="setting-section-header" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center;" onclick="toggleTopoPreferences()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTopoPreferences();}">
           <div style="display:flex; align-items:center; gap:8px;">
-            <svg viewBox="0 0 24 24" style="width:14px; height:14px; stroke:currentColor; fill:none; stroke-width:2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span>Topology Preferences</span>
+            <span>Visual &amp; Diagram Preferences</span>
           </div>
-          <svg id="topoPrefsChevron" class="svg-icon acc-chevron" viewBox="0 0 24 24" style="width:14px; height:14px; transition:transform 0.2s; ${window._topoPrefsOpen ? 'transform:rotate(180deg);' : ''}"><polyline points="6 9 12 15 18 9"/></svg>
+          <div style="display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text-dim); font-weight:500;">
+            <span>${escapeHtml((prefs.theme || 'cyan').toUpperCase())}</span>
+            <svg id="topoPrefsChevron" class="svg-icon acc-chevron" viewBox="0 0 24 24" style="width:14px; height:14px; transition:transform 0.2s; ${window._topoPrefsOpen ? 'transform:rotate(180deg);' : ''}"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
         </div>
 
-        <div id="topoPrefsBody" class="mn-surface-group" style="display:${window._topoPrefsOpen ? 'flex' : 'none'}; flex-direction:column;">
+        <div id="topoPrefsBody" style="display:${window._topoPrefsOpen ? 'flex' : 'none'}; flex-direction:column;">
+          <div class="setting-section-header" style="font-size:10.5px; opacity:0.85;">Appearance &amp; Filters</div>
           <!-- 0. Layer Filters -->
           <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div class="setting-label-col">
@@ -9643,6 +10066,8 @@ function drawStorageIconSmall(x, y, color, parent) {
           </div>
 
           <!-- 5. Show Ingress WAN Modems -->
+          <div class="setting-section-divider"></div>
+          <div class="setting-section-header" style="font-size:10.5px; opacity:0.85;">Telemetry &amp; Density</div>
           <div class="setting-row-item">
             <div class="setting-label-col">
               <span class="setting-label-bold">Show WAN Ingress Modems</span>
@@ -9790,9 +10215,10 @@ function drawStorageIconSmall(x, y, color, parent) {
       const uplinkDesc = uplinkPort ? ` (via ${escapeHtml(parentNode.name || 'Host')} &rarr; ${escapeHtml(uplinkPort.label || 'Port')})` : '';
 
       let html = `
-        <div class="topo-node-setting-block" id="topoNodeCard_${escapeHtml(node.id)}" style="display:flex; flex-direction:column; gap:8px;">
+        <div class="topo-node-setting-block" id="topoNodeCard_${escapeHtml(node.id)}" style="display:flex; flex-direction:column;">
+          ${!isRoot ? '<div class="setting-section-divider"></div>' : ''}
           <!-- NODE IDENTITY & HARDWARE HEADER -->
-          <div class="setting-section-header" style="display:flex; justify-content:space-between; align-items:center; margin-top:${isRoot ? '4px' : '18px'};">
+          <div class="setting-section-header" style="display:flex; justify-content:space-between; align-items:center;">
             <span id="topoNodeTitle_${escapeHtml(node.id)}">${isRoot ? 'Host Gateway' : escapeHtml(node.name || 'Subordinate Node')} (${escapeHtml(node.ip || '--')})</span>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="card-badge" style="color:${layerColor}; border-color:${layerColor}; font-size:10px;">
@@ -10638,9 +11064,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         
         if (isStorage) {
           const cap = (d.total_space && d.total_space !== '--') ? d.total_space : 'Ready';
-          const mount = d.mount_point || '/mnt/pendrive';
+          const mount = d.mount_point || '/mnt/storage';
           const shareIp = d.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
-          subInfo = `Storage (${d.filesystem || 'ext4'}) &middot; Mount: ${mount} &middot; ${cap} &middot; Share: \\\\${shareIp}\\${d.share_name || 'Pendrive'}`;
+          subInfo = `Storage (${d.filesystem || 'ext4'}) &middot; Mount: ${mount} &middot; ${cap} &middot; Share: \\\\${shareIp}\\${d.share_name || 'sda1'}`;
           const isSmbUp = d.smb_running !== false;
           controlHtml = `
             <span class="toggle-status-badge ${isSmbUp ? 'on' : 'off'}">${isSmbUp ? 'MOUNTED' : 'UNMOUNTED'}</span>
@@ -10739,7 +11165,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const sHost = document.getElementById('storDevHost');
         if (sHost) sHost.innerText = dev.hostname || 'usb3-Disk-2-0.lan';
         const sMount = document.getElementById('storDevMount');
-        if (sMount) sMount.innerText = `${dev.mount_point || '/mnt/pendrive'} (${dev.mounted ? 'Mounted' : 'Standby'})`;
+        if (sMount) sMount.innerText = `${dev.mount_point || '/mnt/storage'} (${dev.mounted ? 'Mounted' : 'Standby'})`;
         const sCap = document.getElementById('storDevCap');
         if (sCap) sCap.innerText = (dev.total_space && dev.total_space !== '--') ? `${dev.total_space} (${dev.free_space || '0'} free)` : 'Ready (Standby)';
       } else {
@@ -12163,8 +12589,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const descEl = document.getElementById('settingModalDesc');
       const bodyEl = document.getElementById('settingModalBody');
       const saveBtn = document.getElementById('btnModalSave');
+      const cancelBtn = document.getElementById('btnModalCancel');
       if (!overlay || !bodyEl) return;
 
+      if (cancelBtn) cancelBtn.style.display = '';
       if (saveBtn) { saveBtn.style.display = ''; saveBtn.disabled = false; setModalSaveLabel(saveBtn, 'SAVE'); }
 
       if (key === 'topology_add_node') {
@@ -12780,48 +13208,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             }
           }
         }).catch(() => {});
-      } else if (key === 'smb_credentials') {
-        const sc = window._smbConfigCache || {};
-        titleEl.textContent = 'Windows File Sharing Login';
-        descEl.textContent = `Password protection is enabled for shared USB storage (${sc.share_path || '/mnt/pendrive'}).`;
-        const curUser = (document.getElementById('smbUsernameInput')?.value || sc.username || 'maxnet') || 'maxnet';
-        const defKey = (!sc.is_custom_pass && sc.default_key) ? sc.default_key : '';
-        const keyBanner = defKey
-          ? `
-            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px; margin-bottom:10px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
-                <span style="font-size:11px; font-weight:700; color:var(--mn-accent); font-family:var(--font-mono);">DEFAULT AUTO-KEY ACTIVE</span>
-                <span class="mn-pill mn-pill-good mn-pill-mono">PROTECTED</span>
-              </div>
-              <div style="display:flex; gap:6px; align-items:center;">
-                <input type="password" id="modalInput_smb_default_key" class="mh-input" readonly value="${escapeHtml(defKey)}" style="flex:1; padding:7px 10px; font-size:12.5px; font-family:var(--font-mono);">
-                <button type="button" class="mn-btn" style="height:34px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_smb_default_key', this)">Show</button>
-                <button type="button" class="mn-btn mn-btn-primary" style="height:34px; padding:0 10px; font-size:11.5px;" onclick="copyModalSecretValue('modalInput_smb_default_key', 'Copied Samba password')">Copy</button>
-              </div>
-            </div>
-          `
-          : `
-            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:9px 12px; margin-bottom:10px; font-size:11.5px; color:var(--text-dim);">
-              Custom Samba password is active for <strong style="color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(curUser)}</strong>. Set a new password below or restore the router default key.
-            </div>
-          `;
-        bodyEl.innerHTML = `
-          ${keyBanner}
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Share Username</label>
-            <input type="text" id="modalInput_smb_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="e.g. maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-          </div>
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">New Share Password</label>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <input type="password" id="modalInput_smb_pass" class="mh-input" placeholder="Enter new custom password" style="flex:1; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_smb_pass', this)">Show</button>
-            </div>
-          </div>
-          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="resetSmbDefaultPassword()">Reset to Default Key (maxnet)</button>
-          </div>
-        `;
       } else if (key === 'pkg_install') {
         titleEl.textContent = 'Install Gateway Package';
         descEl.textContent = 'Enter package name (e.g. htop, tcpdump, curl, iperf3, wireguard-tools) to install from MAXNET package repository.';
@@ -13091,141 +13477,55 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
         `;
       } else if (key === 'dufs_url') {
-        titleEl.textContent = 'Explorer Link & QR Code';
-        descEl.textContent = 'Scan with a phone or copy the quick login address for file manager apps.';
+        titleEl.textContent = 'Personal Cloud QR';
+        descEl.textContent = '';
         const cfg = window._dufsConfigCache || {};
-        const host = cfg.share_ip || window.location.hostname || '10.0.0.1';
-        const port = document.getElementById('dufsPortInput')?.value || cfg.port || 5000;
-        const plainUrl = `http://${host}:${port}/`;
-        const user = (cfg.user || document.getElementById('dufsUserInput')?.value || '').trim();
-        const pass = (cfg.pass || document.getElementById('dufsPassInput')?.value || '').trim();
-        const hasAuth = !!(cfg.has_auth && user && pass);
-        const directUrl = hasAuth ? `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}/` : plainUrl;
-        window._dufsModalQrUrls = { plainUrl, directUrl, hasAuth };
-        if (saveBtn) setModalSaveLabel(saveBtn, 'DONE');
+        const smbCfg = window._smbConfigCache || {};
+        const host = window.location.hostname || cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+        const hostFmt = String(host).includes(':') && !String(host).startsWith('[') ? `[${host}]` : host;
+        const port = Number(cfg.port) > 0 ? Number(cfg.port) : 5000;
+        const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+        const plainUrl = hostFmt ? `${dufsScheme}://${hostFmt}:${port}/` : '/';
+        const user = (cfg.user || smbCfg.username || document.getElementById('dufsUserInput')?.value || 'maxnet').trim();
+        const pass = (cfg.pass || smbCfg.password || smbCfg.default_key || document.getElementById('dufsPassInput')?.value || '').trim();
+        const allowOpen = !!(cfg.allow_open || smbCfg.guest_ok);
+        const hasAuth = !!(user && pass);
+        const quickUrlV4 = (!allowOpen && hasAuth && cfg.quick_token && hostFmt)
+          ? `${dufsScheme}://${hostFmt}:${port}/_auth/quick?t=${encodeURIComponent(cfg.quick_token)}`
+          : plainUrl;
+        const ipv6Raw = (cfg.share_ipv6 || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.public_ipv6) || '').trim();
+        const ipv6Fmt = ipv6Raw ? (ipv6Raw.startsWith('[') ? ipv6Raw : `[${ipv6Raw}]`) : '';
+        const plainUrlV6 = ipv6Fmt ? `${dufsScheme}://${ipv6Fmt}:${port}/` : '';
+        const quickUrlV6 = ipv6Fmt
+          ? ((!allowOpen && hasAuth && cfg.quick_token)
+              ? (cfg.quick_login_url_v6 || `${dufsScheme}://${ipv6Fmt}:${port}/_auth/quick?t=${encodeURIComponent(cfg.quick_token)}`)
+              : plainUrlV6)
+          : '';
+        const hasV6 = !!quickUrlV6;
+        const hasV4 = !!(plainUrl && hostFmt && !String(host).includes(':')) || !!cfg.share_ip;
+        const initVer = (window.location.hostname.includes(':') && hasV6) ? 'ipv6' : (hasV4 ? 'ipv4' : (hasV6 ? 'ipv6' : 'ipv4'));
+        const initUrl = initVer === 'ipv6' ? quickUrlV6 : quickUrlV4;
+        const directUrl = hasAuth ? `${dufsScheme}://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${hostFmt}:${port}/` : plainUrl;
+        window._dufsModalQrUrls = { plainUrl, quickUrl: quickUrlV4, quickUrlV4, quickUrlV6, plainUrlV6, directUrl, hasAuth, hasV6, activeVer: initVer };
+        if (cancelBtn) cancelBtn.style.display = 'none';
+        if (saveBtn) {
+          saveBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Download QR</span>';
+          saveBtn.setAttribute('aria-label', 'Download QR');
+          saveBtn.title = 'Download QR';
+        }
+        const toggleHtml = (hasV4 && hasV6) ? `
+            <div style="display:inline-flex; align-items:center; gap:4px; padding:3px; border-radius:999px; background:var(--card-inner); border:1px solid var(--border-main);" role="group" aria-label="QR IP Version">
+              <button type="button" id="dufsQrBtnV4" onclick="switchDufsQrIpVersion('ipv4')" style="height:28px; padding:0 14px; border-radius:999px; border:none; font-size:11.5px; font-weight:700; cursor:pointer; background:${initVer === 'ipv4' ? 'var(--mn-accent)' : 'transparent'}; color:${initVer === 'ipv4' ? '#fff' : 'var(--text-muted)'};">IPv4 (LAN)</button>
+              <button type="button" id="dufsQrBtnV6" onclick="switchDufsQrIpVersion('ipv6')" style="height:28px; padding:0 14px; border-radius:999px; border:none; font-size:11.5px; font-weight:700; cursor:pointer; background:${initVer === 'ipv6' ? 'var(--mn-accent)' : 'transparent'}; color:${initVer === 'ipv6' ? '#fff' : 'var(--text-muted)'};">IPv6 (Public)</button>
+            </div>` : '';
         bodyEl.innerHTML = `
-          <div style="display:flex; flex-direction:column; align-items:center; gap:10px; padding:12px; background:var(--card-inner); border:1px solid var(--border-main); border-radius:14px;">
-            <div id="dufsModalQrBox">${generateQrSvg(directUrl, 168)}</div>
-            ${hasAuth ? `
-              <label style="display:inline-flex; align-items:center; gap:7px; font-size:11.5px; color:var(--text-main); cursor:pointer;">
-                <input type="checkbox" id="dufsQrIncludeCreds" checked onchange="toggleDufsQrCreds(this.checked)" style="accent-color:var(--mn-accent); width:15px; height:15px;">
-                <span>Embed login username &amp; password inside QR &amp; copy link</span>
-              </label>
-            ` : ''}
-          </div>
-          ${hasAuth ? `
-            <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px;">
-              <div style="font-size:10px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:4px;">Direct Login URL (File Apps / WebDAV)</div>
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <code style="font-size:12px; font-weight:700; color:var(--mn-accent); word-break:break-all; flex:1;">${escapeHtml(directUrl)}</code>
-                <button type="button" class="mn-btn mn-btn-primary" style="height:30px; padding:0 11px; font-size:11.5px;" onclick="copyTextToClipboard('${escapeHtml(directUrl)}', 'Direct login URL copied')">Copy</button>
-              </div>
-            </div>
-          ` : ''}
-          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <div>
-              <div style="font-size:10px; font-weight:700; color:var(--text-dim); text-transform:uppercase;">Browser Explorer Link</div>
-              <code style="font-size:12px; font-weight:700; color:var(--text-main); word-break:break-all;">${escapeHtml(plainUrl)}</code>
-            </div>
-            <button type="button" class="mn-btn" style="height:30px; padding:0 11px; font-size:11.5px;" onclick="closeSettingModal(); openDufsPortal();">Open Browser</button>
-          </div>
-          <div style="font-size:11px; color:var(--text-dim); line-height:1.45;">
-            For Android apps (Solid Explorer, Cx File Explorer, VLC) or Windows Map Drive, copy the Direct Login URL above. For Chrome/Safari tabs, click <strong>Open Browser</strong>.
-          </div>
-        `;
-      } else if (key === 'dufs_port') {
-        titleEl.textContent = 'USB File Explorer Port';
-        descEl.textContent = 'Port number for the standalone USB File Explorer and WebDAV access (default: 5000).';
-        const curPort = (document.getElementById('dufsPortInput') ? document.getElementById('dufsPortInput').value : '5000') || '5000';
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Port Number</label>
-            <input type="number" id="modalInput_dufs_port" class="mh-input" value="${escapeHtml(curPort)}" min="1" max="65535" placeholder="5000" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-          </div>
-          <div>
-            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Common Port Presets:</span>
-            <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_port').value='5000'">5000 (Default Standard)</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_port').value='8080'">8080</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_port').value='8888'">8888</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dufs_port').value='9000'">9000</button>
-            </div>
-          </div>
-        `;
-      } else if (key === 'dufs_path') {
-        titleEl.textContent = 'Shared Folder Path';
-        descEl.textContent = 'Choose which folder or drive is shared on Port 5000.';
-        const curPath = (document.getElementById('dufsPathInput') ? document.getElementById('dufsPathInput').value : '/mnt/storage') || '/mnt/storage';
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Folder Path on Router</label>
-            <input type="text" id="modalInput_dufs_path" class="mh-input" value="${escapeHtml(curPath)}" placeholder="/mnt/storage" oninput="onDufsPathModalChange(this.value)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-          </div>
-          <div>
-            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Presets:</span>
-            <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/mnt/storage')">USB Drive (Auto)</button>
-              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/mnt/pendrive')">/mnt/pendrive</button>
-              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/tmp')">/tmp (Temporary RAM)</button>
-              <button type="button" class="dns-preset-pill" onclick="selectDufsPathPreset('/')">/ (Router System Root)</button>
-            </div>
-          </div>
-          <div id="dufsModalPathWarn" class="mn-warn-banner" style="display:none; flex-direction:column; align-items:flex-start; gap:6px;">
-            <div style="font-size:12px; font-weight:700; color:#f59e0b;">Caution: Router System Folder</div>
-            <div id="dufsModalPathWarnText" style="font-size:11.5px; color:var(--text-dim); line-height:1.4;">Modifying or deleting system files can break your router. Use Read-Only mode unless you specifically need write access.</div>
-            <label style="display:flex; align-items:center; gap:8px; font-size:12px; font-weight:600; color:var(--text-main); cursor:pointer;">
-              <input type="checkbox" id="modalChk_dufs_safe_ro" style="width:15px; height:15px; accent-color:var(--mn-accent);">
-              <span>Switch Explorer to Read-Only mode (Safe Recommended)</span>
-            </label>
-          </div>
-        `;
-        setTimeout(() => onDufsPathModalChange(curPath), 10);
-      } else if (key === 'dufs_permissions') {
-        titleEl.textContent = 'File Access Permission';
-        descEl.textContent = 'Choose whether connected devices can upload/delete files or only download.';
-        const curUp = document.getElementById('dufsAllowUpload')?.value !== 'false';
-        const curDel = document.getElementById('dufsAllowDelete')?.value !== 'false';
-        let curMode = 'full';
-        if (curUp && curDel) curMode = 'full';
-        else if (curUp) curMode = 'upload_only';
-        else curMode = 'readonly';
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Access Level</label>
-            <select id="modalSelect_dufs_mode" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="full" ${curMode === 'full' ? 'selected' : ''}>Full Access (Browse, Upload, and Delete)</option>
-              <option value="upload_only" ${curMode === 'upload_only' ? 'selected' : ''}>Upload Only (Browse &amp; Upload, No Deletion)</option>
-              <option value="readonly" ${curMode === 'readonly' ? 'selected' : ''}>Read-Only (Browse and Download Only)</option>
-            </select>
-          </div>
-        `;
-      } else if (key === 'dufs_auth') {
-        const dc = window._dufsConfigCache || {};
-        const hasAuth = !!dc.has_auth;
-        const curUser = (dc.user || document.getElementById('dufsUserInput')?.value || 'maxnet');
-        const curPass = (dc.pass || document.getElementById('dufsPassInput')?.value || '');
-        titleEl.textContent = 'Port 5000 Login Password';
-        descEl.textContent = 'Password protection starts automatically when USB storage plugs in. Use this login on Port 5000.';
-        bodyEl.innerHTML = `
-          <div style="background:var(--card-inner); border:1px solid var(--border-main); border-radius:12px; padding:9px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <span style="font-size:11.5px; color:var(--text-dim);">Authentication Policy</span>
-            <span class="mn-pill ${hasAuth ? 'mn-pill-good' : 'mn-pill-warn'} mn-pill-mono">${hasAuth ? 'PROTECTED' : 'OPEN ACCESS'}</span>
-          </div>
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">WebDAV Username</label>
-            <input type="text" id="modalInput_dufs_user" class="mh-input" value="${escapeHtml(curUser)}" placeholder="maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-          </div>
-          <div style="margin-top:10px;">
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">WebDAV Password</label>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <input type="password" id="modalInput_dufs_pass" class="mh-input" value="${escapeHtml(curPass)}" placeholder="Enter password" style="flex:1; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="toggleModalSecretVisibility('modalInput_dufs_pass', this)">Show</button>
-              <button type="button" class="mn-btn" style="height:38px; padding:0 10px; font-size:11.5px;" onclick="copyModalSecretValue('modalInput_dufs_pass', 'Copied Dufs password')">Copy</button>
-            </div>
-          </div>
-          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="mn-btn" style="height:34px; font-size:12px;" onclick="resetDufsDefaultAuth()">Use Default Key (maxnet)</button>
-            <button type="button" class="mn-btn" style="height:34px; font-size:12px; color:#f59e0b;" onclick="disableDufsAuth()">Disable Password (Open Access)</button>
+          <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:4px;">
+            ${toggleHtml}
+            <div id="dufsModalQrBox" style="background:#ffffff; padding:14px; border-radius:18px; display:inline-flex; align-items:center; justify-content:center;">${generateQrSvg(initUrl, 240)}</div>
+            <p id="dufsModalQrModeHint" style="margin:0; font-size:11px; color:var(--text-dim); font-family:var(--font-mono); text-align:center;">${initVer === 'ipv6' ? 'Public IPv6 Access' : 'Local IPv4 Access'}</p>
+            <p style="margin:0; font-size:11.5px; line-height:1.45; text-align:center; color:#f59e0b; max-width:300px; font-weight:600;">
+              Private QR: Do not share in public. Anyone scanning it can access your storage. Save it in a private place.
+            </p>
           </div>
         `;
       } else if (key === 'pppoe_client_creds') {
@@ -14364,6 +14664,52 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function saveSettingModal() {
       if (!currentModalKey) { closeSettingModal(); return; }
+      if (currentModalKey === 'dufs_url') {
+        const svg = document.querySelector('#dufsModalQrBox svg');
+        if (svg) {
+          const svgStr = new XMLSerializer().serializeToString(svg);
+          const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+          const objUrl = URL.createObjectURL(svgBlob);
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const size = 560;
+              const pad = 40;
+              const canvas = document.createElement('canvas');
+              canvas.width = size;
+              canvas.height = size;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, size, size);
+              ctx.drawImage(img, pad, pad, size - pad * 2, size - pad * 2);
+              canvas.toBlob((pngBlob) => {
+                URL.revokeObjectURL(objUrl);
+                const dlUrl = URL.createObjectURL(pngBlob || svgBlob);
+                const a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = pngBlob ? 'maxnet-personal-cloud-qr.png' : 'maxnet-personal-cloud-qr.svg';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => { a.remove(); URL.revokeObjectURL(dlUrl); }, 250);
+              }, 'image/png');
+            } catch {
+              URL.revokeObjectURL(objUrl);
+            }
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objUrl);
+            const a = document.createElement('a');
+            a.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+            a.download = 'maxnet-personal-cloud-qr.svg';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => a.remove(), 200);
+          };
+          img.src = objUrl;
+          if (typeof showToast === 'function') showToast('Downloading QR image...', 'success');
+        }
+        return;
+      }
       if (currentModalKey === 'wifi5_runtime_diag') {
         await refreshWifi5DiagModal();
         return;
@@ -14808,18 +15154,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('newPasswordInput')) document.getElementById('newPasswordInput').value = newP;
         if (document.getElementById('confirmPasswordInput')) document.getElementById('confirmPasswordInput').value = confP;
         if (typeof changeAdminPassword === 'function') changeAdminPassword();
-      } else if (currentModalKey === 'smb_credentials') {
-        const u = (document.getElementById('modalInput_smb_user').value || 'maxnet').trim();
-        const p = document.getElementById('modalInput_smb_pass').value;
-        if (!u || !p) {
-          showToast('Enter both username and password, or click Reset to Default Key', 'error');
-          return;
-        }
-        if (document.getElementById('smbUsernameInput')) document.getElementById('smbUsernameInput').value = u;
-        if (document.getElementById('smbPasswordInput')) document.getElementById('smbPasswordInput').value = p;
-        const disp = document.getElementById('disp_smb_user_desc');
-        if (disp) disp.textContent = `Protected • User "${u}" • Updating...`;
-        if (typeof saveSmbCredentials === 'function') saveSmbCredentials();
       } else if (currentModalKey === 'pkg_install') {
         const pkg = (document.getElementById('modalInput_pkg_name').value || '').trim();
         if (pkg && typeof installPackage === 'function') {
@@ -14978,54 +15312,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         saveWanInterfaceConfig();
       } else if (currentModalKey === 'dufs_url') {
         // Just closed modal
-      } else if (currentModalKey === 'dufs_port') {
-        const port = parseInt(document.getElementById('modalInput_dufs_port')?.value, 10);
-        if (!port || port < 1 || port > 65535) {
-          showToast('Invalid port number (1-65535)', 'error');
-          return;
-        }
-        if (document.getElementById('dufsPortInput')) document.getElementById('dufsPortInput').value = port;
-        saveDufsConfig();
-      } else if (currentModalKey === 'dufs_path') {
-        let path = (document.getElementById('modalInput_dufs_path')?.value || '/mnt/storage').trim();
-        if (path.length > 1) path = path.replace(/\/+$/, '');
-        if (!path.startsWith('/')) {
-          showToast('Folder path must start with / (for example /tmp or /mnt/pendrive)', 'error');
-          return;
-        }
-        if (document.getElementById('dufsPathInput')) document.getElementById('dufsPathInput').value = path;
-        const safeRo = document.getElementById('modalChk_dufs_safe_ro');
-        const extra = { path, custom_path: (path !== '/mnt/storage' && path !== '/mnt/pendrive') };
-        if (safeRo && safeRo.checked) {
-          extra.allow_upload = false;
-          extra.allow_delete = false;
-          if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = 'false';
-          if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = 'false';
-        }
-        saveDufsConfig(extra);
-      } else if (currentModalKey === 'dufs_permissions') {
-        const mode = document.getElementById('modalSelect_dufs_mode')?.value || 'full';
-        let allowUp = 'true';
-        let allowDel = 'true';
-        if (mode === 'upload_only') { allowUp = 'true'; allowDel = 'false'; }
-        else if (mode === 'readonly') { allowUp = 'false'; allowDel = 'false'; }
-        if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = allowUp;
-        if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = allowDel;
-        saveDufsConfig();
-      } else if (currentModalKey === 'dufs_auth') {
-        const user = (document.getElementById('modalInput_dufs_user')?.value || '').trim();
-        const pass = (document.getElementById('modalInput_dufs_pass')?.value || '').trim();
-        if (!user && !pass) {
-          if (typeof disableDufsAuth === 'function') disableDufsAuth();
-          return;
-        }
-        if (!user || !pass) {
-          showToast('Both username and password are required (or click Disable Password)', 'error');
-          return;
-        }
-        if (document.getElementById('dufsUserInput')) document.getElementById('dufsUserInput').value = user;
-        if (document.getElementById('dufsPassInput')) document.getElementById('dufsPassInput').value = pass;
-        saveDufsConfig({ auth_action: 'set', user, pass });
       } else if (currentModalKey === 'pppoe_client_creds') {
         const u = (document.getElementById('modalInput_pppoe_user')?.value || '').trim();
         const p = document.getElementById('modalInput_pppoe_pass')?.value || '';
@@ -15357,16 +15643,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       // Sync checkbox controls
       const sshToggle = document.getElementById('secSshToggle');
       const sessToggle = document.getElementById('secSessionTimeoutToggle');
-      const synToggle = document.getElementById('secSynFloodToggle');
-      const pingToggle = document.getElementById('secWanPingToggle');
-      const bruteToggle = document.getElementById('secBruteForceToggle');
       const httpsToggle = document.getElementById('secHttpsToggle');
 
-      if (sshToggle) sshToggle.checked = !!cachedSecurityPolicy.ssh_enable;
+      if (sshToggle) {
+        sshToggle.checked = !!cachedSecurityPolicy.ssh_enable;
+        const sshSub = document.getElementById('secSshSub') || sshToggle.closest('.setting-row-item')?.querySelector('.setting-label-sub');
+        if (sshSub) {
+          const p = cachedSecurityPolicy.ssh_port || 22;
+          if (cachedSecurityPolicy.ssh_mismatch) {
+            sshSub.textContent = `Socket mismatch on port ${p} (bound: ${cachedSecurityPolicy.ssh_bind_ips || 'none'})`;
+          } else if (cachedSecurityPolicy.ssh_enable && cachedSecurityPolicy.ssh_listening) {
+            sshSub.textContent = `Listening live on port ${p}${cachedSecurityPolicy.ssh_bind_ips ? ` (${cachedSecurityPolicy.ssh_bind_ips})` : ''}`;
+          } else if (!cachedSecurityPolicy.ssh_listening) {
+            sshSub.textContent = `Stopped • SSH daemon not listening on port ${p}`;
+          } else {
+            sshSub.textContent = `Allow secure command-line SSH access on port ${p}`;
+          }
+        }
+      }
       if (sessToggle) sessToggle.checked = !!cachedSecurityPolicy.session_timeout;
-      if (synToggle) synToggle.checked = !!cachedSecurityPolicy.syn_flood;
-      if (pingToggle) pingToggle.checked = !!cachedSecurityPolicy.wan_ping_drop;
-      if (bruteToggle) bruteToggle.checked = !!cachedSecurityPolicy.brute_force;
       if (httpsToggle) httpsToggle.checked = !!cachedSecurityPolicy.force_https;
 
       // Also refresh SSL / TLS certificate status
@@ -15376,11 +15671,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function saveSecurityPolicy(key, value) {
       const prevVal = cachedSecurityPolicy[key];
       cachedSecurityPolicy[key] = value;
+      const toggleIdMap = {
+        ssh_enable: 'secSshToggle',
+        session_timeout: 'secSessionTimeoutToggle',
+        force_https: 'secHttpsToggle'
+      };
       try {
         const res = await apiFetch("/cgi-bin/device?action=security_set", {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(cachedSecurityPolicy)
+          body: JSON.stringify({ [key]: value })
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
@@ -15398,13 +15698,149 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
         } else {
           cachedSecurityPolicy[key] = prevVal;
-          const toggle = document.getElementById(key === 'force_https' ? 'secHttpsToggle' : '');
+          const toggle = document.getElementById(toggleIdMap[key] || '');
           if (toggle) toggle.checked = !!prevVal;
           showToast(data?.message || 'Error saving security policy', 'warning');
         }
       } catch (e) {
+        cachedSecurityPolicy[key] = prevVal;
+        const toggle = document.getElementById(toggleIdMap[key] || '');
+        if (toggle) toggle.checked = !!prevVal;
         console.error("saveSecurityPolicy error", e);
         showToast('Failed to reach router for security policy update', 'error');
+      }
+    }
+
+    // ==================== FIREWALL & PUBLIC IPv6 P2P ====================
+    let cachedFirewallPolicy = {
+      spi_firewall: true,
+      syn_flood: true,
+      wan_ping_drop: false,
+      brute_force: true,
+      ipv6_native_p2p: true,
+      ipv6_inbound_lan: true,
+      ipv6_ping_allow: true,
+      storage_wan_v6: true,
+      flow_offloading: true
+    };
+
+    function applyFirewallStateToUI(data) {
+      if (!data || typeof data !== 'object') return;
+      cachedFirewallPolicy = Object.assign(cachedFirewallPolicy, data);
+      const idMap = {
+        fwSpiToggle: 'spi_firewall',
+        fwSynFloodToggle: 'syn_flood',
+        fwWanPingDropToggle: 'wan_ping_drop',
+        fwBruteForceToggle: 'brute_force',
+        fwIpv6NativeP2pToggle: 'ipv6_native_p2p',
+        fwIpv6InboundLanToggle: 'ipv6_inbound_lan',
+        fwIpv6PingToggle: 'ipv6_ping_allow',
+        fwStorageWanV6Toggle: 'storage_wan_v6',
+        fwFlowOffloadToggle: 'flow_offloading'
+      };
+      Object.entries(idMap).forEach(([elId, k]) => {
+        const el = document.getElementById(elId);
+        if (el && data[k] !== undefined) el.checked = !!data[k];
+      });
+
+      const portEl = document.getElementById('fwStoragePortLabel');
+      if (portEl && data.storage_port) portEl.textContent = `Port ${data.storage_port}`;
+
+      const badge = document.getElementById('fwStatusBadge');
+      const sumEl = document.getElementById('fwLiveSummary');
+      const hintEl = document.getElementById('fwLiveHint');
+      const tsEl = document.getElementById('fwTailscaleSub');
+
+      const v6Count = Number(data.lan_v6_clients_count || 0);
+      const hasV6 = !!(data.public_ipv6 && String(data.public_ipv6).includes(':'));
+      const uplink = data.uplink_type || 'ethernet';
+
+      if (badge) {
+        if (!data.spi_firewall) {
+          badge.textContent = 'OPEN';
+          badge.className = 'card-badge amber';
+        } else if (data.ipv6_native_p2p && data.ipv6_inbound_lan) {
+          badge.textContent = 'P2P READY';
+          badge.className = 'card-badge emerald';
+        } else {
+          badge.textContent = 'PROTECTED';
+          badge.className = 'card-badge emerald';
+        }
+      }
+      if (sumEl) {
+        if (hasV6) {
+          sumEl.textContent = `${data.ipv6_native_p2p ? 'Native IPv6 P2P Active (No NAT66)' : 'NAT66 Compatibility Mode'} • ${v6Count} LAN device(s) on Public IPv6`;
+        } else {
+          sumEl.textContent = data.spi_firewall ? 'SPI Firewall Active (IPv4 Only Uplink)' : 'Firewall Open Mode';
+        }
+      }
+      if (hintEl) {
+        if (uplink === 'usb_tether') {
+          hintEl.textContent = 'USB Carrier Uplink: Direct IPv6 P2P UDP Hole-Punching works 1:1 (No NAT66). Note: mobile carriers may block unsolicited inbound TCP at tower/CGNAT; use Tailscale for full remote access.';
+        } else if (uplink === 'repeater' || uplink === 'bridge') {
+          hintEl.textContent = 'Bridge/Repeater Mode: IPv6 routing & WAN firewall rules are enforced by the Main Router.';
+        } else if (hasV6) {
+          hintEl.textContent = data.ipv6_inbound_lan
+            ? `Public IPv6: ${data.public_ipv6} • LAN devices keep real IPv6 addresses and accept P2P/inbound IPv6.`
+            : `Public IPv6: ${data.public_ipv6} • Outbound IPv6 P2P active (unsolicited WAN-to-LAN inbound blocked).`;
+        } else {
+          hintEl.textContent = 'No public IPv6 prefix detected on WAN yet. Controls take effect automatically once IPv6 connects.';
+        }
+      }
+      if (tsEl) {
+        tsEl.textContent = data.tailscale_online
+          ? 'Tailscale Online'
+          : 'Enable Tailscale for remote access';
+      }
+    }
+
+    async function fetchFirewallSettings() {
+      try {
+        const res = await apiFetch('/cgi-bin/device?action=firewall_get');
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          applyFirewallStateToUI(data);
+        }
+      } catch (e) {
+        console.warn('fetchFirewallSettings error:', e);
+      }
+    }
+
+    async function saveFirewallPolicy(key, value) {
+      const idByKey = {
+        spi_firewall: 'fwSpiToggle',
+        syn_flood: 'fwSynFloodToggle',
+        wan_ping_drop: 'fwWanPingDropToggle',
+        brute_force: 'fwBruteForceToggle',
+        ipv6_native_p2p: 'fwIpv6NativeP2pToggle',
+        ipv6_inbound_lan: 'fwIpv6InboundLanToggle',
+        ipv6_ping_allow: 'fwIpv6PingToggle',
+        storage_wan_v6: 'fwStorageWanV6Toggle',
+        flow_offloading: 'fwFlowOffloadToggle'
+      };
+      const prevVal = cachedFirewallPolicy[key];
+      cachedFirewallPolicy[key] = value;
+      try {
+        const res = await apiFetch('/cgi-bin/device?action=firewall_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [key]: value })
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          applyFirewallStateToUI(data);
+          if (typeof showToast === 'function') showToast('Firewall updated & applied', 'success');
+        } else {
+          cachedFirewallPolicy[key] = prevVal;
+          const el = document.getElementById(idByKey[key] || '');
+          if (el) el.checked = !!prevVal;
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to update firewall', 'warning');
+        }
+      } catch (e) {
+        cachedFirewallPolicy[key] = prevVal;
+        const el = document.getElementById(idByKey[key] || '');
+        if (el) el.checked = !!prevVal;
+        if (typeof showToast === 'function') showToast('Failed to reach router for firewall update', 'error');
       }
     }
 
@@ -17624,6 +18060,29 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     /* ==================== DUFS WEBDAV & PORT 5000 STORAGE CONTROLLER ==================== */
+    function toggleStorageExpandPanel(panelId, chevronId, onOpenCb) {
+      const panel = document.getElementById(panelId);
+      if (!panel) return;
+      const isClosed = panel.style.display === 'none' || panel.style.display === '';
+      panel.style.display = isClosed ? 'flex' : 'none';
+      const chev = chevronId ? document.getElementById(chevronId) : null;
+      if (chev) chev.classList.toggle('expanded', isClosed);
+      if (isClosed && typeof onOpenCb === 'function') onOpenCb();
+    }
+
+    function toggleSecretInputEye(inputId, btn) {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      const show = el.type === 'password';
+      el.type = show ? 'text' : 'password';
+      if (btn) {
+        btn.title = show ? 'Hide Password' : 'Show Password';
+        btn.innerHTML = show
+          ? '<svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+          : '<svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+      }
+    }
+
     function toggleModalSecretVisibility(inputId, btn) {
       const el = document.getElementById(inputId);
       if (!el) return;
@@ -17639,13 +18098,49 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof showToast === 'function') showToast('Nothing to copy yet', 'info');
         return;
       }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(val).then(() => {
-          if (typeof showToast === 'function') showToast(msg || 'Copied to clipboard', 'success');
-        }).catch(() => fallbackCopyText(val, msg || 'Copied to clipboard'));
-      } else {
-        fallbackCopyText(val, msg || 'Copied to clipboard');
+      copyTextToClipboard(val, msg || 'Copied to clipboard');
+    }
+
+    function updateDufsPermSummary(allowUp, allowDel) {
+      const dispPerm = document.getElementById('disp_dufs_permissions');
+      if (!dispPerm) return;
+      const parts = ['Read'];
+      if (allowUp) parts.push('Write');
+      if (allowDel) parts.push('Delete');
+      dispPerm.textContent = parts.length === 1 ? 'Read-Only' : parts.join(' \u2022 ');
+    }
+
+    function onDufsPermCheckboxChange() {
+      const writeChk = document.getElementById('dufsPermWriteChk');
+      const delChk = document.getElementById('dufsPermDeleteChk');
+      const allowUp = writeChk ? !!writeChk.checked : true;
+      const allowDel = delChk ? !!delChk.checked : true;
+      if (document.getElementById('dufsAllowUpload')) document.getElementById('dufsAllowUpload').value = allowUp ? 'true' : 'false';
+      if (document.getElementById('dufsAllowDelete')) document.getElementById('dufsAllowDelete').value = allowDel ? 'true' : 'false';
+      updateDufsPermSummary(allowUp, allowDel);
+      saveDufsConfig({ allow_upload: allowUp, allow_delete: allowDel });
+    }
+
+    function renderDufsUsbPathPresets(drives) {
+      const wrap = document.getElementById('dufsUsbPathPresets');
+      if (!wrap) return;
+      const btns = [
+        `<button type="button" class="dns-preset-pill" onclick="selectDufsPathInlinePreset('/mnt/storage')">All USB (/mnt/storage)</button>`
+      ];
+      const seen = new Set(['/mnt/storage']);
+      if (Array.isArray(drives)) {
+        drives.forEach(d => {
+          const mnt = String(d && d.mount || '').trim();
+          if (!mnt || seen.has(mnt) || !mnt.startsWith('/mnt/storage/')) return;
+          seen.add(mnt);
+          const part = String(d.partition || mnt.split('/').pop() || 'USB').trim();
+          const lbl = String(d.volume_label || d.label || '').trim();
+          const disp = (lbl && lbl !== part) ? `${part} (${lbl})` : part;
+          const fs = d.fs ? ` \u2022 ${String(d.fs).toUpperCase()}` : '';
+          btns.push(`<button type="button" class="dns-preset-pill" onclick="selectDufsPathInlinePreset('${escapeHtml(mnt)}')">/${escapeHtml(disp)}${escapeHtml(fs)}</button>`);
+        });
       }
+      wrap.innerHTML = btns.join('');
     }
 
     async function loadDufsConfig() {
@@ -17655,8 +18150,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const data = await res.json();
         if (data && data.status === 'ok') {
           window._dufsConfigCache = data;
-          const port = data.port || 5000;
-          const path = data.path || '/mnt/storage';
+          const port = 5000;
+          const rawPath = data.path || '/mnt/storage';
+          const path = isAllowedUsbPathUi(rawPath) ? rawPath : '/mnt/storage';
           const allowUp = data.allow_upload !== false;
           const allowDel = data.allow_delete !== false;
           const user = data.user || '';
@@ -17670,53 +18166,81 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (document.getElementById('dufsUserInput')) document.getElementById('dufsUserInput').value = user;
           if (document.getElementById('dufsPassInput')) document.getElementById('dufsPassInput').value = pass;
 
-          const dispPort = document.getElementById('disp_dufs_port');
-          if (dispPort) dispPort.textContent = `Port ${port} (Standalone Web Explorer & WebDAV)`;
+          const writeChk = document.getElementById('dufsPermWriteChk');
+          if (writeChk) writeChk.checked = allowUp;
+          const delChk = document.getElementById('dufsPermDeleteChk');
+          if (delChk) delChk.checked = allowDel;
+          updateDufsPermSummary(allowUp, allowDel);
+
+          renderDufsUsbPathPresets(data.drives || (window._smbConfigCache && window._smbConfigCache.drives) || []);
+
+          const inlinePathEl = document.getElementById('dufsInlinePathInput');
+          if (inlinePathEl && document.activeElement !== inlinePathEl) {
+            inlinePathEl.value = path;
+            onDufsPathInlineChange(path);
+          }
+          const inlineUserEl = document.getElementById('dufsInlineUserInput');
+          if (inlineUserEl && document.activeElement !== inlineUserEl) {
+            inlineUserEl.value = user || 'maxnet';
+          }
+          const inlinePassEl = document.getElementById('dufsInlinePassInput');
+          if (inlinePassEl && document.activeElement !== inlinePassEl) {
+            inlinePassEl.value = pass;
+          }
 
           const dispPath = document.getElementById('disp_dufs_path');
           if (dispPath) {
-            if (data.custom_path) {
-              dispPath.textContent = `${path}${data.is_system_path ? ' (System Folder — Caution)' : ' (Custom Folder)'}`;
-            } else {
-              dispPath.textContent = `${data.mount_path || path} (Auto USB Drive)`;
-            }
-          }
-
-          const riskWarn = document.getElementById('dufsPathRiskWarning');
-          if (riskWarn) {
-            const writable = allowUp || allowDel;
-            riskWarn.style.display = data.is_system_path ? 'flex' : 'none';
-            const riskBtn = document.getElementById('dufsSetReadOnlyBtn');
-            if (riskBtn) riskBtn.style.display = writable ? 'inline-flex' : 'none';
-            const riskSub = document.getElementById('dufsPathRiskSub');
-            if (riskSub) {
-              riskSub.textContent = writable
-                ? `Sharing "${data.mount_path || path}" with write/delete enabled can break router files. Switch to Read-Only for safety.`
-                : `Sharing "${data.mount_path || path}" safely in Read-Only mode (files cannot be modified or deleted).`;
-            }
-          }
-
-          const dispPerm = document.getElementById('disp_dufs_permissions');
-          if (dispPerm) {
-            if (allowUp && allowDel) dispPerm.textContent = 'Full Access: Browse, Upload, and Delete Enabled';
-            else if (allowUp) dispPerm.textContent = 'Upload Only: Browse & Upload Enabled (No Delete)';
-            else dispPerm.textContent = 'Read-Only: Browse & Download Only';
+            dispPath.textContent = data.custom_path
+              ? `${path} (USB Drive)`
+              : `${data.mount_path || path} (Auto USB)`;
           }
 
           const dispAuth = document.getElementById('disp_dufs_auth');
           if (dispAuth) {
-            dispAuth.textContent = hasAuth
-              ? `Protected: User "${user || 'maxnet'}" • Tap to view or change password`
-              : 'Open Access (Warning: No Password Required)';
+            if (data.allow_open) {
+              dispAuth.textContent = `${user || 'maxnet'} \u2022 Guest Open (Personal Cloud & Samba)`;
+            } else {
+              dispAuth.textContent = hasAuth
+                ? `${user || 'maxnet'} \u2022 Protected (Personal Cloud & Samba)`
+                : 'Open Access';
+            }
           }
+          const guestToggle = document.getElementById('smbGuestToggle');
+          if (guestToggle && data.allow_open !== undefined) guestToggle.checked = !!data.allow_open;
 
-          const host = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
-          const webdavUrl = data.url || `http://${host}:${port}/`;
-          const directAuthUrl = data.auth_url || (hasAuth && user && pass ? `http://${user}:${pass}@${host}:${port}/` : webdavUrl);
+          const host = window.location.hostname || data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+          const hostFmt = String(host).includes(':') && !String(host).startsWith('[') ? `[${host}]` : host;
+          const dufsScheme = ((data.url && String(data.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+          const webdavUrl = hostFmt ? `${dufsScheme}://${hostFmt}:${port}/` : (data.url || '/');
+          const quickLoginUrl = (hasAuth && data.quick_token && !data.allow_open && hostFmt)
+            ? `${dufsScheme}://${hostFmt}:${port}/_auth/quick?t=${encodeURIComponent(data.quick_token)}`
+            : webdavUrl;
+          const directAuthUrl = (hasAuth && user && pass && hostFmt)
+            ? `${dufsScheme}://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${hostFmt}:${port}/`
+            : webdavUrl;
+          const ipv6Raw = (data.share_ipv6 || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.public_ipv6) || '').trim();
+          const ipv6Fmt = ipv6Raw ? (ipv6Raw.startsWith('[') ? ipv6Raw : `[${ipv6Raw}]`) : '';
+          const webdavUrlV6 = data.url_v6 || (ipv6Fmt ? `${dufsScheme}://${ipv6Fmt}:${port}/` : '');
+          const quickLoginUrlV6 = data.quick_login_url_v6 || (ipv6Fmt ? ((hasAuth && data.quick_token && !data.allow_open) ? `${dufsScheme}://${ipv6Fmt}:${port}/_auth/quick?t=${encodeURIComponent(data.quick_token)}` : webdavUrlV6) : '');
+          window._dufsQuickLoginUrl = quickLoginUrl;
+          window._dufsQuickLoginUrlV6 = quickLoginUrlV6;
+          window._dufsUrlWithCreds = directAuthUrl;
+          window._dufsPlainUrl = webdavUrl;
+          window._dufsPlainUrlV6 = webdavUrlV6;
+          window._dufsShareIpv6 = ipv6Raw;
 
           const urlText = document.getElementById('dufsWebdavUrlText');
           if (urlText) {
-            urlText.innerHTML = `<strong style="font-family:var(--font-mono); color:var(--mn-accent); word-break:break-all;">${escapeHtml(directAuthUrl)}</strong> &bull; Tap for QR &amp; copy`;
+            urlText.textContent = quickLoginUrl;
+          }
+          const copyV4Btn = document.getElementById('btnCopyDufsIpv4');
+          const copyV6Btn = document.getElementById('btnCopyDufsIpv6');
+          const hasV4Url = !!(data.share_ip || (host && !String(host).includes(':')));
+          if (copyV4Btn) {
+            copyV4Btn.style.display = hasV4Url ? 'inline-flex' : 'none';
+          }
+          if (copyV6Btn) {
+            copyV6Btn.style.display = quickLoginUrlV6 ? 'inline-flex' : 'none';
           }
 
           const isEnabled = !!data.enabled;
@@ -17724,19 +18248,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const dufsToggle = document.getElementById('dufsMasterToggle');
           if (dufsToggle) dufsToggle.checked = isEnabled && isRunning;
 
-          const browsePill = document.getElementById('dufsBrowsePill');
-          if (browsePill) {
-            browsePill.textContent = (isEnabled && isRunning) ? `Open :${port}` : `Start :${port}`;
-          }
-
           const subBanner = document.getElementById('dufsServiceSub');
           if (subBanner) {
             if (isEnabled && isRunning) {
-              subBanner.textContent = `Live on Port ${port} (${data.mount_path || path})${hasAuth ? ' • Password Protected' : ' • Open Access'}`;
+              subBanner.textContent = `Live :${port}${data.allow_open ? ' (Guest Open)' : ''}`;
             } else if (isEnabled && !isRunning) {
-              subBanner.textContent = data.mounted === false ? 'Waiting for USB drive (or choose a custom folder below)...' : 'Configured but service is stopped';
+              subBanner.textContent = data.mounted === false ? 'Waiting for USB storage' : 'Stopped';
             } else {
-              subBanner.textContent = `Stopped • Standalone Port ${port} File Explorer`;
+              subBanner.textContent = `Off (Port ${port})`;
             }
           }
         }
@@ -17747,9 +18266,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function openDufsPortal() {
       const cfg = window._dufsConfigCache || {};
-      const host = cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
-      const port = parseInt(document.getElementById('dufsPortInput')?.value, 10) || cfg.port || 5000;
-      const targetUrl = `http://${host}:${port}/`;
+      const host = window.location.hostname || cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+      const hostFmt = String(host).includes(':') && !String(host).startsWith('[') ? `[${host}]` : host;
+      const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+      const port = 5000;
+      const plainUrl = hostFmt ? `${dufsScheme}://${hostFmt}:${port}/` : '/';
+      const targetUrl = window._dufsQuickLoginUrl || cfg.quick_login_url || plainUrl;
       if (cfg.running === false && !cfg.enabled) {
         if (typeof customConfirm === 'function') {
           customConfirm(
@@ -17778,7 +18300,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: !!enabled })
+          body: JSON.stringify({ enabled: !!enabled, port: 5000 })
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
@@ -17795,7 +18317,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function saveDufsConfig(extraPayload = null) {
-      const port = parseInt(document.getElementById('dufsPortInput')?.value, 10) || 5000;
+      const port = 5000;
       const path = (document.getElementById('dufsPathInput')?.value || '/mnt/storage').trim();
       const allow_upload = document.getElementById('dufsAllowUpload')?.value === 'true';
       const allow_delete = document.getElementById('dufsAllowDelete')?.value === 'true';
@@ -17812,55 +18334,183 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          if (typeof showToast === 'function') showToast('Dufs Port 5000 & WebDAV settings updated!', 'success');
-          await loadDufsConfig();
+          if (typeof showToast === 'function') showToast('Storage settings synced for Personal Cloud & Samba', 'success');
+          await Promise.all([loadDufsConfig(), fetchSmbConfig()]);
         } else {
-          if (typeof showToast === 'function') showToast(data?.message || 'Failed to save Dufs config', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to save storage settings', 'error');
         }
       } catch (e) {
-        if (typeof showToast === 'function') showToast('Error saving Dufs: ' + e.message, 'error');
+        if (typeof showToast === 'function') showToast('Error saving storage settings: ' + e.message, 'error');
       }
+    }
+
+    function isAllowedUsbPathUi(p) {
+      const c = String(p || '').trim().replace(/\/+$/, '');
+      return c === '/mnt/storage' || c.startsWith('/mnt/storage/');
     }
 
     function isRiskyRouterPathUi(p) {
-      const c = String(p || '').trim().replace(/\/+$/, '') || '/';
-      if (c === '/' || c === '/tmp' || c.startsWith('/tmp/')) return true;
-      return ['/etc', '/www', '/usr', '/bin', '/sbin', '/lib', '/overlay', '/rom', '/proc', '/sys', '/dev']
-        .some(x => c === x || c.startsWith(x + '/'));
+      return !isAllowedUsbPathUi(p);
+    }
+
+    function onDufsPathExpandOpen() {
+      const cfg = window._dufsConfigCache || {};
+      const raw = (document.getElementById('dufsPathInput')?.value || cfg.path || '/mnt/storage') || '/mnt/storage';
+      const curPath = isAllowedUsbPathUi(raw) ? raw : '/mnt/storage';
+      const inp = document.getElementById('dufsInlinePathInput');
+      if (inp) inp.value = curPath;
+      renderDufsUsbPathPresets(cfg.drives || (window._smbConfigCache && window._smbConfigCache.drives) || []);
+      onDufsPathInlineChange(curPath);
+    }
+
+    function onDufsPathInlineChange(val) {
+      const err = document.getElementById('dufsInlinePathErr');
+      if (err) err.style.display = isAllowedUsbPathUi(val) ? 'none' : 'block';
+    }
+
+    function selectDufsPathInlinePreset(path) {
+      const inp = document.getElementById('dufsInlinePathInput');
+      if (inp) {
+        inp.value = path;
+        onDufsPathInlineChange(path);
+      }
+    }
+
+    async function saveInlineDufsPath() {
+      let path = (document.getElementById('dufsInlinePathInput')?.value || '/mnt/storage').trim();
+      if (path.length > 1) path = path.replace(/\/+$/, '');
+      if (!isAllowedUsbPathUi(path)) {
+        if (typeof showToast === 'function') showToast('Only USB storage paths (/mnt/storage or /mnt/storage/<dev>) are allowed', 'error');
+        onDufsPathInlineChange(path);
+        return;
+      }
+      if (document.getElementById('dufsPathInput')) document.getElementById('dufsPathInput').value = path;
+      await saveDufsConfig({ path, custom_path: (path !== '/mnt/storage') });
     }
 
     function onDufsPathModalChange(val) {
-      const warn = document.getElementById('dufsModalPathWarn');
-      const warnText = document.getElementById('dufsModalPathWarnText');
-      const chk = document.getElementById('modalChk_dufs_safe_ro');
-      const risky = isRiskyRouterPathUi(val);
-      if (warn) warn.style.display = risky ? 'flex' : 'none';
-      const trimmed = String(val || '').trim();
-      const isRootSys = trimmed === '/' || trimmed.startsWith('/etc') || trimmed.startsWith('/usr') || trimmed.startsWith('/www') || trimmed.startsWith('/overlay');
-      if (warnText) {
-        warnText.textContent = isRootSys
-          ? 'Warning: Accessing system root (/) lets users edit or delete critical OpenWrt firmware files and can brick the router. Always enable Read-Only mode.'
-          : 'Temporary folder /tmp shares router RAM storage. Read-Only mode prevents accidental deletion of active system state files.';
-      }
-      if (chk && risky) {
-        chk.checked = isRootSys;
-      }
+      onDufsPathInlineChange(val);
     }
 
     function selectDufsPathPreset(path) {
-      const inp = document.getElementById('modalInput_dufs_path');
-      if (inp) {
-        inp.value = path;
-        onDufsPathModalChange(path);
+      selectDufsPathInlinePreset(path);
+    }
+
+    function onDufsCredsExpandOpen() {
+      const cfg = window._dufsConfigCache || {};
+      const uEl = document.getElementById('dufsInlineUserInput');
+      const pEl = document.getElementById('dufsInlinePassInput');
+      if (uEl) uEl.value = cfg.user || document.getElementById('dufsUserInput')?.value || 'maxnet';
+      if (pEl) pEl.value = cfg.pass || document.getElementById('dufsPassInput')?.value || '';
+    }
+
+    async function saveInlineDufsAuth() {
+      const user = (document.getElementById('dufsInlineUserInput')?.value || '').trim();
+      const pass = (document.getElementById('dufsInlinePassInput')?.value || '').trim();
+      if (!user && !pass) {
+        await disableDufsAuth();
+        return;
       }
+      if (!user || !pass) {
+        if (typeof showToast === 'function') showToast('Both username and password are required', 'error');
+        return;
+      }
+      if (document.getElementById('dufsUserInput')) document.getElementById('dufsUserInput').value = user;
+      if (document.getElementById('dufsPassInput')) document.getElementById('dufsPassInput').value = pass;
+      await saveDufsConfig({ auth_action: 'set', user, pass });
+    }
+
+    function copyDufsPassword() {
+      const inlinePass = document.getElementById('dufsInlinePassInput')?.value;
+      const cfg = window._dufsConfigCache || {};
+      const pass = inlinePass || cfg.pass || document.getElementById('dufsPassInput')?.value || '';
+      if (!pass) {
+        if (typeof showToast === 'function') showToast('Dufs password is not set (Open Access active)', 'info');
+        return;
+      }
+      copyTextToClipboard(pass, 'Dufs password copied');
+    }
+
+    function copyDufsIpv4Url() {
+      const cfg = window._dufsConfigCache || {};
+      const hostNow = window.location.hostname || '';
+      const host = (hostNow && !hostNow.includes(':'))
+        ? hostNow
+        : (cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '');
+      if (!host) {
+        showToast('IPv4 address unavailable', 'info');
+        return;
+      }
+      const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+      const port = Number(cfg.port) > 0 ? Number(cfg.port) : 5000;
+      const targetUrl = (!cfg.allow_open && cfg.has_auth && cfg.quick_token)
+        ? `${dufsScheme}://${host}:${port}/_auth/quick?t=${encodeURIComponent(cfg.quick_token)}`
+        : `${dufsScheme}://${host}:${port}/`;
+      copyTextToClipboard(targetUrl, 'IPv4 Quick URL copied');
+    }
+
+    function copyDufsIpv6Url() {
+      const targetUrl = window._dufsQuickLoginUrlV6 || window._dufsPlainUrlV6 || '';
+      if (!targetUrl) {
+        showToast('Public IPv6 address not active', 'info');
+        return;
+      }
+      copyTextToClipboard(targetUrl, 'IPv6 Quick URL copied');
+    }
+
+    function copyDufsQuickLoginUrl() {
+      const cfg = window._dufsConfigCache || {};
+      const host = window.location.hostname || cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+      const hostFmt = String(host).includes(':') && !String(host).startsWith('[') ? `[${host}]` : host;
+      const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+      const targetUrl = window._dufsQuickLoginUrl || cfg.quick_login_url || (hostFmt ? `${dufsScheme}://${hostFmt}:5000/` : '/');
+      copyTextToClipboard(targetUrl, 'Quick login URL copied');
+    }
+
+    function copyDufsUrlWithCreds() {
+      const cfg = window._dufsConfigCache || {};
+      const host = window.location.hostname || cfg.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+      const hostFmt = String(host).includes(':') && !String(host).startsWith('[') ? `[${host}]` : host;
+      const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
+      const user = (document.getElementById('dufsInlineUserInput')?.value || cfg.user || document.getElementById('dufsUserInput')?.value || '').trim();
+      const pass = (document.getElementById('dufsInlinePassInput')?.value || cfg.pass || document.getElementById('dufsPassInput')?.value || '').trim();
+      const targetUrl = (user && pass && hostFmt)
+        ? `${dufsScheme}://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${hostFmt}:5000/`
+        : (window._dufsUrlWithCreds || cfg.url || (hostFmt ? `${dufsScheme}://${hostFmt}:5000/` : '/'));
+      copyTextToClipboard(targetUrl, 'WebDAV URL copied');
     }
 
     function toggleDufsQrCreds(includeCreds) {
       const urls = window._dufsModalQrUrls || {};
       const box = document.getElementById('dufsModalQrBox');
       if (!box) return;
-      const target = includeCreds ? (urls.directUrl || urls.plainUrl || '') : (urls.plainUrl || '');
+      const target = includeCreds ? (urls.quickUrl || urls.plainUrl || '') : (urls.plainUrl || '');
       box.innerHTML = generateQrSvg(target, 168);
+    }
+
+    function switchDufsQrIpVersion(ver) {
+      const urls = window._dufsModalQrUrls || {};
+      const nextVer = (ver === 'ipv6' && urls.hasV6 && urls.quickUrlV6) ? 'ipv6' : 'ipv4';
+      urls.activeVer = nextVer;
+      const target = nextVer === 'ipv6' ? (urls.quickUrlV6 || urls.plainUrlV6 || '') : (urls.quickUrlV4 || urls.quickUrl || urls.plainUrl || '');
+      const box = document.getElementById('dufsModalQrBox');
+      if (box && target) {
+        box.innerHTML = generateQrSvg(target, 240);
+      }
+      const btn4 = document.getElementById('dufsQrBtnV4');
+      const btn6 = document.getElementById('dufsQrBtnV6');
+      if (btn4) {
+        btn4.style.background = nextVer === 'ipv4' ? 'var(--mn-accent)' : 'transparent';
+        btn4.style.color = nextVer === 'ipv4' ? '#ffffff' : 'var(--text-muted)';
+      }
+      if (btn6) {
+        btn6.style.background = nextVer === 'ipv6' ? 'var(--mn-accent)' : 'transparent';
+        btn6.style.color = nextVer === 'ipv6' ? '#ffffff' : 'var(--text-muted)';
+      }
+      const hint = document.getElementById('dufsModalQrModeHint');
+      if (hint) {
+        hint.textContent = nextVer === 'ipv6' ? 'Public IPv6 Access' : 'Local IPv4 Access';
+      }
     }
 
     async function setDufsReadOnly() {
@@ -17870,6 +18520,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function resetDufsDefaultAuth() {
+      const statusEl = document.getElementById('smbActionStatus');
       try {
         const res = await apiFetch('/cgi-bin/device?action=dufs_set', {
           method: 'POST',
@@ -17878,24 +18529,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          if (typeof showToast === 'function') showToast('Dufs reset to router default key (user: maxnet)', 'success');
-          await loadDufsConfig();
-          if (window._isSettingModalOpen && window._currentSettingModalKey === 'dufs_auth') {
-            openSettingModal('dufs_auth');
+          if (statusEl) {
+            statusEl.style.color = '#10b981';
+            statusEl.textContent = 'Credentials reset to default (Personal Cloud & Samba)';
           }
+          if (typeof showToast === 'function') showToast('Storage credentials reset to default', 'success');
+          await Promise.all([loadDufsConfig(), fetchSmbConfig()]);
         } else {
-          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset Dufs key', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset storage key', 'error');
         }
       } catch (e) {
-        if (typeof showToast === 'function') showToast('Error resetting Dufs auth: ' + e.message, 'error');
+        if (typeof showToast === 'function') showToast('Error resetting storage auth: ' + e.message, 'error');
       }
     }
 
     async function disableDufsAuth() {
       const ok = await customConfirm(
-        'Disable password protection on Port 5000 and WebDAV? Any device on your Wi-Fi or LAN will be able to access storage without logging in.',
-        'Enable Open Access?',
-        'Disable Password',
+        'Enable Guest Anonymous Access on both Personal Cloud (:5000) and Samba? LAN devices will access storage without a login prompt.',
+        'Enable Guest Access?',
+        'Enable Guest',
         true
       );
       if (!ok) return;
@@ -17907,14 +18559,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          if (typeof showToast === 'function') showToast('Open access enabled on Dufs Port 5000', 'info');
-          await loadDufsConfig();
-          closeSettingModal();
+          if (typeof showToast === 'function') showToast('Guest anonymous access enabled', 'info');
+          await Promise.all([loadDufsConfig(), fetchSmbConfig()]);
         } else {
-          if (typeof showToast === 'function') showToast(data?.message || 'Failed to disable Dufs auth', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to update guest access', 'error');
         }
       } catch (e) {
-        if (typeof showToast === 'function') showToast('Error updating Dufs auth: ' + e.message, 'error');
+        if (typeof showToast === 'function') showToast('Error updating guest access: ' + e.message, 'error');
       }
     }
 
@@ -20038,7 +20689,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    let _tsInflightFetch = null;
     async function fetchTailscale() {
+      if (_tsInflightFetch) return _tsInflightFetch;
+      _tsInflightFetch = (async () => {
       try {
         const res = await apiFetch('/cgi-bin/tailscale');
         const data = await res.json();
@@ -20089,12 +20743,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         const dispIp = document.getElementById('disp_ts_ip');
         const dispIpv6 = document.getElementById('disp_ts_ipv6');
+        const tsIpv6Row = document.getElementById('tsIpv6Row');
         const derpSub = document.getElementById('tsDerpSub');
         if (isLoggedIn) {
           if (badge) { badge.className = 'card-badge emerald'; badge.innerText = 'RUNNING'; }
           if (ipEl) ipEl.value = tsIp;
           if (dispIp) dispIp.textContent = tsIp;
-          if (dispIpv6) dispIpv6.textContent = data.tailscale_ipv6 || '--';
+          if (dispIpv6) dispIpv6.textContent = data.tailscale_ipv6 || '';
+          if (tsIpv6Row) tsIpv6Row.style.display = data.tailscale_ipv6 ? 'flex' : 'none';
           if (derpSub) {
             const parts = [];
             if (data.relay) parts.push(`DERP Relay: ${data.relay.toUpperCase()}`);
@@ -20109,7 +20765,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (badge) { badge.className = 'card-badge'; badge.innerText = (state === 'NeedsLogin' ? 'NEEDS LOGIN' : (state === 'Stopped' ? 'STOPPED' : 'NOT CONNECTED')); }
           if (ipEl) ipEl.value = '';
           if (dispIp) dispIp.textContent = 'Not Connected';
-          if (dispIpv6) dispIpv6.textContent = '--';
+          if (dispIpv6) dispIpv6.textContent = '';
+          if (tsIpv6Row) tsIpv6Row.style.display = 'none';
           if (derpSub) derpSub.textContent = '--';
           setTailscaleLoginState(false);
         }
@@ -20212,6 +20869,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           dispNf.textContent = nfMap[nf] || nf;
         }
 
+        renderTailscaleFunnelUI(data);
         renderTsRoutesTable(data);
         renderTailscaleAccount(data);
         renderTailscaleDevices(data);
@@ -20230,7 +20888,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const badge = document.getElementById('tsStatusBadge');
         if (badge) { badge.className = 'card-badge'; badge.innerText = 'OFFLINE'; }
         applyTailscaleControlsAvailability(false);
+      } finally {
+        _tsInflightFetch = null;
       }
+      })();
+      return _tsInflightFetch;
     }
 
     async function toggleTailscaleService(enabled) {
@@ -20426,6 +21088,265 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    function tsFunnelNormalizeProto(mode) {
+      if (mode === 'http' || mode === 'custom_http') return 'http';
+      if (mode === 'tcp' || mode === 'custom_tcp') return 'tcp';
+      return 'https';
+    }
+
+    function tsFunnelSelectedProto() {
+      return document.querySelector('input[name="tsFunnelProtoRadio"]:checked')?.value || 'https';
+    }
+
+    function tsFunnelSelectedTargetMode() {
+      return document.querySelector('input[name="tsFunnelTargetRadio"]:checked')?.value || 'router';
+    }
+
+    function onTsFunnelTargetRadioChange() {
+      const targetMode = tsFunnelSelectedTargetMode();
+      const hostRow = document.getElementById('tsFunnelHostRow');
+      const hostEl = document.getElementById('tsFunnelTargetHost');
+      const routerIp = window._tsFunnelRouterIp || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+      const isCustom = targetMode === 'custom';
+      if (hostRow) hostRow.style.display = isCustom ? 'flex' : 'none';
+      if (hostEl) {
+        if (!isCustom) {
+          hostEl.value = routerIp;
+        } else if (!hostEl.value || hostEl.value === routerIp) {
+          hostEl.value = '';
+          hostEl.placeholder = routerIp ? `e.g. ${routerIp}` : 'LAN IP';
+        }
+      }
+    }
+
+    function onTsFunnelProtoRadioChange() {
+      const proto = tsFunnelSelectedProto();
+      const portEl = document.getElementById('tsFunnelTargetPort');
+      if (portEl) {
+        const cur = String(portEl.value || '').trim();
+        if (!cur || cur === '443' || cur === '80') {
+          portEl.value = proto === 'http' ? '80' : '443';
+        }
+      }
+    }
+
+    function onTsFunnelSubdomainInput(el) {
+      if (!el) return;
+      const cleaned = String(el.value || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (el.value !== cleaned) el.value = cleaned;
+    }
+
+    function onTsFunnelCustomPortToggle(checked) {
+      const portWrap = document.getElementById('tsFunnelPortWrap');
+      const portEl = document.getElementById('tsFunnelPort');
+      const portSub = document.getElementById('tsFunnelPortSub');
+      if (portWrap) portWrap.style.display = checked ? 'flex' : 'none';
+      if (!checked && portEl) portEl.value = '443';
+      if (portSub) {
+        portSub.textContent = checked ? 'Custom public port' : 'Default: 443';
+      }
+    }
+
+    function renderTailscaleFunnelUI(data) {
+      const funnel = (data && data.funnel) ? data.funnel : {};
+      const toggle = document.getElementById('tsFunnelToggle');
+      const badge = document.getElementById('tsFunnelBadge');
+      const urlRow = document.getElementById('tsFunnelUrlRow');
+      const urlText = document.getElementById('tsFunnelUrlText');
+      const openLink = document.getElementById('tsFunnelOpenLink');
+      const routerHint = document.getElementById('tsFunnelRouterIpHint');
+      const radioRouter = document.getElementById('tsFunnelTargetRouter');
+      const radioCustom = document.getElementById('tsFunnelTargetCustom');
+      const protoHttps = document.getElementById('tsFunnelProtoHttps');
+      const protoHttp = document.getElementById('tsFunnelProtoHttp');
+      const protoTcp = document.getElementById('tsFunnelProtoTcp');
+      const customPortToggle = document.getElementById('tsFunnelCustomPortToggle');
+      const portEl = document.getElementById('tsFunnelPort');
+      const hostEl = document.getElementById('tsFunnelTargetHost');
+      const targetPortEl = document.getElementById('tsFunnelTargetPort');
+      const subEl = document.getElementById('tsFunnelSub');
+
+      const enabled = !!funnel.enabled;
+      const active = !!funnel.active;
+      const allowed = funnel.acl_capable !== undefined ? !!funnel.acl_capable : (funnel.allowed !== undefined ? !!funnel.allowed : true);
+      const url = (funnel.public_url || funnel.url || '').trim();
+      const routerIp = (funnel.router_ip || (data && data.lan_ip) || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '').trim();
+      window._tsFunnelRouterIp = routerIp;
+      window._tsFunnelPublicUrl = url;
+
+      if (routerHint) routerHint.textContent = routerIp || 'Auto IP';
+
+      if (toggle) {
+        toggle.checked = enabled;
+        toggle.disabled = !allowed && !enabled;
+      }
+      if (badge) {
+        if (active && url) {
+          badge.className = 'mn-pill mn-pill-mono mn-pill-ok';
+          badge.textContent = 'LIVE';
+        } else if (enabled && !active) {
+          badge.className = 'mn-pill mn-pill-mono mn-pill-warn';
+          badge.textContent = 'PENDING';
+        } else if (!allowed) {
+          badge.className = 'mn-pill mn-pill-mono mn-pill-danger';
+          badge.textContent = 'ACL OFF';
+        } else {
+          badge.className = 'mn-pill mn-pill-mono mn-pill-neutral';
+          badge.textContent = 'OFF';
+        }
+      }
+
+      const proto = tsFunnelNormalizeProto(funnel.mode);
+      if (protoHttps) protoHttps.checked = proto === 'https';
+      if (protoHttp) protoHttp.checked = proto === 'http';
+      if (protoTcp) protoTcp.checked = proto === 'tcp';
+
+      const fPort = String(funnel.https_port || funnel.port || '443');
+      const useCustomPort = funnel.custom_port !== undefined ? !!funnel.custom_port : (fPort !== '443');
+      if (customPortToggle) customPortToggle.checked = useCustomPort;
+      if (portEl) portEl.value = fPort;
+      onTsFunnelCustomPortToggle(useCustomPort);
+
+      const th = (funnel.target_host || routerIp || '').trim();
+      const useCustomLan = funnel.custom_lan !== undefined ? !!funnel.custom_lan : (!!th && th !== routerIp && th !== '127.0.0.1');
+      if (radioRouter) radioRouter.checked = !useCustomLan;
+      if (radioCustom) radioCustom.checked = useCustomLan;
+      if (hostEl) hostEl.value = useCustomLan ? th : routerIp;
+      onTsFunnelTargetRadioChange();
+
+      if (targetPortEl) {
+        targetPortEl.value = funnel.target_port ? String(funnel.target_port) : (proto === 'http' ? '80' : '443');
+      }
+
+      const subRow = document.getElementById('tsFunnelSubdomainRow');
+      const subInput = document.getElementById('tsFunnelSubdomainInput');
+      const domSuffixEl = document.getElementById('tsFunnelDomainSuffix');
+      const rawDns = String(funnel.dns_name || (data && data.dns_name) || '').replace(/\.$/, '');
+      let curSub = String(funnel.subdomain || '').trim();
+      let curSuffix = String(funnel.domain_suffix || '').trim();
+      if (!curSuffix && rawDns.includes('.')) {
+        const dotIdx = rawDns.indexOf('.');
+        curSub = curSub || rawDns.slice(0, dotIdx);
+        curSuffix = rawDns.slice(dotIdx);
+      } else if (!curSuffix && data && data.tailnet) {
+        const tn = String(data.tailnet).replace(/^\.+|\.+$/g, '');
+        if (tn) curSuffix = `.${tn}`;
+      }
+      if (!curSub && data && data.hostname) {
+        curSub = String(data.hostname).trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+      }
+      if (subRow) {
+        subRow.style.display = curSuffix ? 'flex' : 'none';
+      }
+      if (subInput && document.activeElement !== subInput) {
+        subInput.value = curSub;
+      }
+      if (domSuffixEl && curSuffix) {
+        domSuffixEl.textContent = curSuffix;
+      }
+      window._tsFunnelSubdomain = curSub;
+
+      if (urlRow) {
+        if (active && url) {
+          urlRow.style.display = 'flex';
+          if (urlText) urlText.textContent = url;
+          if (openLink) openLink.href = url;
+        } else {
+          urlRow.style.display = 'none';
+        }
+      }
+
+      if (subEl) {
+        if (!allowed) {
+          subEl.textContent = 'Enable funnel nodeAttr in Tailscale Admin ACL';
+        } else if (funnel.error || funnel.last_error) {
+          subEl.textContent = String(funnel.error || funnel.last_error);
+        } else if (active) {
+          subEl.textContent = `Active on port ${fPort}`;
+        } else if (enabled) {
+          subEl.textContent = 'Starting...';
+        } else {
+          subEl.textContent = 'Disabled';
+        }
+      }
+    }
+
+    async function saveTailscaleFunnelConfig(enabledOverride) {
+      const toggle = document.getElementById('tsFunnelToggle');
+      const enabled = (enabledOverride !== undefined) ? !!enabledOverride : !!(toggle && toggle.checked);
+      const mode = tsFunnelSelectedProto();
+      const customPort = !!document.getElementById('tsFunnelCustomPortToggle')?.checked;
+      const port = customPort ? String(parseInt(document.getElementById('tsFunnelPort')?.value || '443', 10) || 443) : '443';
+      const customLan = tsFunnelSelectedTargetMode() === 'custom';
+      const routerIp = window._tsFunnelRouterIp || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '';
+      const targetHost = customLan ? ((document.getElementById('tsFunnelTargetHost')?.value || '').trim()) : routerIp;
+      const defaultPort = mode === 'http' ? 80 : 443;
+      const targetPort = parseInt(document.getElementById('tsFunnelTargetPort')?.value || String(defaultPort), 10) || defaultPort;
+      const subRowEl = document.getElementById('tsFunnelSubdomainRow');
+      const subRaw = (subRowEl && subRowEl.style.display !== 'none')
+        ? (document.getElementById('tsFunnelSubdomainInput')?.value || '').trim().toLowerCase()
+        : '';
+      if (subRaw && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subRaw)) {
+        showToast('Subdomain: letters, digits, hyphens only', 'error');
+        return;
+      }
+
+      if (customLan && !targetHost) {
+        showToast('Enter device IP address', 'error');
+        return;
+      }
+
+      if (toggle) toggle.disabled = true;
+      showToast(enabled ? 'Applying Tailscale Funnel...' : 'Disabling Tailscale Funnel...', 'info');
+      try {
+        const bodyPayload = {
+          action: 'funnel_set',
+          enabled,
+          mode,
+          custom_port: customPort,
+          https_port: port,
+          custom_lan: customLan,
+          target_host: targetHost,
+          target_port: targetPort
+        };
+        if (subRaw && subRaw !== (window._tsFunnelSubdomain || '')) {
+          bodyPayload.subdomain = subRaw;
+        }
+        const res = await apiFetch('/cgi-bin/tailscale', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyPayload)
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (data.funnel) renderTailscaleFunnelUI({ funnel: data.funnel });
+          showToast(data.message || (enabled ? 'Tailscale Funnel is live' : 'Tailscale Funnel disabled'), 'success');
+          if (typeof fetchTailscale === 'function') fetchTailscale();
+        } else {
+          showToast((data && data.message) || 'Failed to configure Tailscale Funnel', 'error');
+          if (typeof fetchTailscale === 'function') fetchTailscale();
+        }
+      } catch (e) {
+        console.error('saveTailscaleFunnelConfig error', e);
+        showToast('Failed to reach Tailscale Funnel API', 'error');
+      } finally {
+        if (toggle) toggle.disabled = false;
+      }
+    }
+
+    async function toggleTailscaleFunnel(checked) {
+      await saveTailscaleFunnelConfig(!!checked);
+    }
+
+    function copyTailscaleFunnelUrl() {
+      const url = window._tsFunnelPublicUrl || document.getElementById('tsFunnelUrlText')?.textContent || '';
+      if (!url || url === '--') {
+        showToast('Funnel URL not active yet', 'info');
+        return;
+      }
+      copyTextToClipboard(url, 'Public Funnel URL copied');
+    }
+
     async function runTailscaleNetcheck(alreadyOpen = false) {
       if (!alreadyOpen) {
         openSettingModal('ts_netcheck');
@@ -20555,39 +21476,55 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (freeEl) freeEl.innerText = data.free_space || '--';
 
           const pathEl = document.getElementById('smbMountPath');
-          if (pathEl) pathEl.innerText = data.share_path || '/mnt/pendrive';
+          if (pathEl) pathEl.innerText = data.share_path || '/mnt/storage';
 
           const devStateEl = document.getElementById('smbDevState');
+          const devTitleEl = document.getElementById('smbDevTitle');
+          const capBadge = document.getElementById('smbCapacityBadge');
+          const drives = Array.isArray(data.drives) ? data.drives : [];
           if (devStateEl) {
             if (data.mounted) {
-              const fsTxt = data.fs_type && data.fs_type !== '--' && data.fs_type !== 'unknown' ? ` • ${String(data.fs_type).toUpperCase()}` : '';
-              devStateEl.textContent = `${data.device || 'USB Drive'} mounted on ${data.share_path || '/mnt/pendrive'}${fsTxt}`;
+              const rawFs = String(data.fs_type || (drives[0] && drives[0].fs) || '').trim().toUpperCase();
+              if (drives.length > 1) {
+                if (devTitleEl) devTitleEl.textContent = `${drives.length} USB Drives Connected`;
+                devStateEl.textContent = drives.map(d => '/' + (d.partition || 'usb')).join(', ');
+                if (capBadge) capBadge.textContent = '';
+              } else {
+                const d0 = drives[0] || {};
+                const part = d0.partition || String(data.device || 'sda').replace(/^\/dev\//, '');
+                if (devTitleEl) devTitleEl.textContent = d0.label ? `${d0.label} (/${part})` : `/${part}`;
+                devStateEl.textContent = `${rawFs && rawFs !== '--' ? rawFs + ' • ' : ''}${data.free_space || '--'} free of ${data.total_space || '--'}`;
+                if (capBadge) capBadge.textContent = data.total_space || '--';
+              }
             } else {
-              devStateEl.textContent = 'No external USB disk detected';
+              if (devTitleEl) devTitleEl.textContent = 'Connected USB';
+              devStateEl.textContent = 'No USB Pendrive or SSD detected';
+              if (capBadge) capBadge.textContent = '--';
             }
-          }
-          const capBadge = document.getElementById('smbCapacityBadge');
-          if (capBadge) {
-            capBadge.textContent = data.mounted ? `${data.total_space || '--'} (${data.free_space || '--'} free)` : 'No Storage';
-            capBadge.className = data.mounted ? 'mn-pill mn-pill-good mn-pill-mono' : 'mn-pill mn-pill-neutral mn-pill-mono';
           }
           const extraList = document.getElementById('smbExtraDrivesList');
           if (extraList) {
-            const drives = Array.isArray(data.drives) ? data.drives : [];
             if (drives.length > 1) {
               extraList.style.display = 'flex';
-              extraList.style.flexDirection = 'column';
-              extraList.innerHTML = drives.map(d => `
-                <div class="setting-row-item">
-                  <div class="setting-label-col">
-                    <span class="setting-label-bold">${escapeHtml(d.label || d.partition || 'USB Volume')}</span>
-                    <span class="setting-label-sub">/dev/${escapeHtml(d.partition || '')} mounted on ${escapeHtml(d.mount || '')}</span>
+              extraList.innerHTML = drives.map(d => {
+                const dFs = String(d.fs || '').trim().toUpperCase();
+                const part = d.partition || 'usb';
+                const lbl = d.label && d.label !== part ? `${d.label} (/${part})` : `/${part}`;
+                const subParts = [dFs && dFs !== 'UNKNOWN' ? dFs : '', `${d.free_space || '--'} free of ${d.total_space || '--'}`].filter(Boolean).join(' • ');
+                return `
+                  <div class="setting-row-item">
+                    <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                      <div style="width:28px; height:28px; border-radius:8px; background:rgba(16,185,129,0.1); color:#10b981; display:flex; align-items:center; justify-content:center; flex-shrink:0;" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" style="width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2;"><rect x="7" y="8" width="10" height="12" rx="2"/><path d="M9 8V4h6v4"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold" style="font-size:13px;">${escapeHtml(lbl)}</span>
+                        <span class="setting-label-sub">${escapeHtml(subParts)}</span>
+                      </div>
+                    </div>
                   </div>
-                  <div class="setting-control-col">
-                    <span class="mn-pill mn-pill-mono mn-pill-neutral">${escapeHtml(d.total_space || '--')} (${escapeHtml(d.free_space || '--')} free)</span>
-                  </div>
-                </div>
-              `).join('');
+                `;
+              }).join('');
             } else {
               extraList.style.display = 'none';
               extraList.innerHTML = '';
@@ -20600,21 +21537,24 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             shareAddrEl.textContent = data.share_url || `smb://${ip}/${shareName}`;
           }
           window._smbConfigCache = data;
+          const activePass = (data.password !== undefined && data.password !== '') ? data.password : (!data.is_custom_pass && data.default_key ? data.default_key : '');
           const smbUserInput = document.getElementById('smbUsernameInput');
           if (smbUserInput) smbUserInput.value = data.username || 'maxnet';
+          const smbPassInput = document.getElementById('smbPasswordInput');
+          if (smbPassInput) smbPassInput.value = activePass;
+          const smbInlineUser = document.getElementById('smbInlineUserInput');
+          if (smbInlineUser && document.activeElement !== smbInlineUser) smbInlineUser.value = data.username || 'maxnet';
+          const smbInlinePass = document.getElementById('smbInlinePassInput');
+          if (smbInlinePass && document.activeElement !== smbInlinePass) smbInlinePass.value = activePass;
           const guestToggle = document.getElementById('smbGuestToggle');
           if (guestToggle && data.guest_ok !== undefined) guestToggle.checked = !!data.guest_ok;
           const autoMountToggle = document.getElementById('smbAutoMountToggle');
           if (autoMountToggle && data.auto_mount !== undefined) autoMountToggle.checked = !!data.auto_mount;
           const userDescEl = document.getElementById('disp_smb_user_desc');
           if (userDescEl) {
-            if (data.guest_ok) {
-              userDescEl.textContent = `Open Guest Access Enabled • User: ${data.username || 'maxnet'} • Tap to manage`;
-            } else if (!data.is_custom_pass && data.default_key) {
-              userDescEl.textContent = `Protected • Default user "${data.username || 'maxnet'}" • Tap to view or copy key`;
-            } else {
-              userDescEl.textContent = `Protected • User "${data.username || 'maxnet'}" • Tap to update or reset`;
-            }
+            userDescEl.textContent = data.guest_ok
+              ? `Guest Access Enabled • User "${data.username || 'maxnet'}"`
+              : `User "${data.username || 'maxnet'}" • Expand to view or edit`;
           }
           const masterToggle = document.getElementById('smbMasterToggle');
           if (masterToggle) masterToggle.checked = isUp;
@@ -20666,10 +21606,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const d = await res.json();
         showToast(d.message || (enabled ? 'Guest access enabled' : 'Guest access disabled'), d.status === 'ok' ? 'success' : 'error');
-        await fetchSmbConfig();
+        await Promise.all([fetchSmbConfig(), loadDufsConfig()]);
       } catch (e) {
-        showToast('Failed to update Samba guest policy: ' + e.message, 'error');
-        await fetchSmbConfig();
+        showToast('Failed to update guest policy: ' + e.message, 'error');
+        await Promise.all([fetchSmbConfig(), loadDufsConfig()]);
       }
     }
 
@@ -20689,12 +21629,37 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    function onSmbCredsExpandOpen() {
+      const sc = window._smbConfigCache || {};
+      const activePass = (sc.password !== undefined && sc.password !== '') ? sc.password : (!sc.is_custom_pass && sc.default_key ? sc.default_key : '');
+      const uEl = document.getElementById('smbInlineUserInput');
+      const pEl = document.getElementById('smbInlinePassInput');
+      if (uEl) uEl.value = sc.username || document.getElementById('smbUsernameInput')?.value || 'maxnet';
+      if (pEl) pEl.value = activePass || document.getElementById('smbPasswordInput')?.value || '';
+    }
+
+    function copySmbPassword() {
+      const sc = window._smbConfigCache || {};
+      const pass = document.getElementById('smbInlinePassInput')?.value
+        || sc.password
+        || (!sc.is_custom_pass ? sc.default_key : '')
+        || document.getElementById('smbPasswordInput')?.value
+        || '';
+      if (!pass) {
+        if (typeof showToast === 'function') showToast('Save a Samba password first', 'info');
+        return;
+      }
+      copyTextToClipboard(pass, 'Samba password copied');
+    }
+
     async function saveSmbCredentials() {
-      const userEl = document.getElementById('smbUsernameInput');
-      const passEl = document.getElementById('smbPasswordInput');
+      const inlineUserEl = document.getElementById('dufsInlineUserInput') || document.getElementById('smbInlineUserInput');
+      const inlinePassEl = document.getElementById('dufsInlinePassInput') || document.getElementById('smbInlinePassInput');
+      const hiddenUserEl = document.getElementById('smbUsernameInput');
+      const hiddenPassEl = document.getElementById('smbPasswordInput');
       const statusEl = document.getElementById('smbActionStatus');
-      const user = userEl ? userEl.value.trim() : '';
-      const pass = passEl ? passEl.value : '';
+      const user = (inlineUserEl?.value || hiddenUserEl?.value || '').trim();
+      const pass = inlinePassEl ? inlinePassEl.value : (hiddenPassEl ? hiddenPassEl.value : '');
 
       if (!user || !pass) {
         if (statusEl) {
@@ -20717,11 +21682,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data.status === 'ok') {
+          const savedPass = data.password || pass;
+          if (hiddenUserEl) hiddenUserEl.value = user;
+          if (hiddenPassEl) hiddenPassEl.value = savedPass;
+          if (inlineUserEl) inlineUserEl.value = user;
+          if (inlinePassEl) inlinePassEl.value = savedPass;
           if (statusEl) {
             statusEl.style.color = '#10b981';
             statusEl.innerText = data.message || 'Credentials saved and Samba restarted';
           }
-          if (passEl) passEl.value = '';
           if (typeof showToast === 'function') showToast('Samba credentials updated', 'success');
         } else {
           if (statusEl) {
@@ -20730,7 +21699,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
           if (typeof showToast === 'function') showToast(data.message || 'Failed to update Samba credentials', 'error');
         }
-        await fetchSmbConfig();
+        await Promise.all([fetchSmbConfig(), loadDufsConfig()]);
       } catch (e) {
         if (statusEl) {
           statusEl.style.color = '#ef4444';
@@ -20748,16 +21717,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
-          if (typeof showToast === 'function') showToast(data.message || 'Samba reset to default key', 'success');
-          await fetchSmbConfig();
-          if (window._isSettingModalOpen && window._currentSettingModalKey === 'smb_credentials') {
-            openSettingModal('smb_credentials');
+          const statusEl = document.getElementById('smbActionStatus');
+          if (statusEl) {
+            statusEl.style.color = '#10b981';
+            statusEl.innerText = data.message || 'Storage credentials reset to default';
           }
+          if (typeof showToast === 'function') showToast(data.message || 'Storage credentials reset to default', 'success');
+          await Promise.all([fetchSmbConfig(), loadDufsConfig()]);
         } else {
-          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset Samba key', 'error');
+          if (typeof showToast === 'function') showToast(data?.message || 'Failed to reset credentials', 'error');
         }
       } catch (e) {
-        if (typeof showToast === 'function') showToast('Samba reset failed: ' + e.message, 'error');
+        if (typeof showToast === 'function') showToast('Reset failed: ' + e.message, 'error');
       }
     }
 
@@ -20765,18 +21736,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const displayed = (document.getElementById('smbShareAddressText')?.textContent || '').trim();
       const ip = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
       const path = (displayed && displayed.startsWith('smb://')) ? displayed : `smb://${ip}/Pendrive`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(path).then(() => {
-          if (typeof showToast === 'function') showToast(`Copied ${path} to clipboard`, 'success');
-        }).catch(() => {
-          fallbackCopyText(path);
-        });
-      } else {
-        fallbackCopyText(path);
-      }
+      copyTextToClipboard(path, `Copied ${path}`);
     }
 
-    function fallbackCopyText(text) {
+    function fallbackCopyText(text, msg) {
       try {
         const ta = document.createElement('textarea');
         ta.value = text;
@@ -20786,7 +21749,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         ta.select();
         document.execCommand('copy');
         document.body.removeChild(ta);
-        if (typeof showToast === 'function') showToast(`Copied ${text} to clipboard`, 'success');
+        if (typeof showToast === 'function') showToast(msg || 'Copied to clipboard', 'success');
       } catch (e) {}
     }
 
@@ -24153,16 +25116,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (box) box.style.display = 'flex';
     }
 
-    function copyTextToClipboard(text) {
+    function copyTextToClipboard(text, msg) {
       if (!text) return;
+      const toastMsg = msg || 'Copied to clipboard!';
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(() => {
-          showToast('Copied to clipboard!', 'success');
+          showToast(toastMsg, 'success');
         }).catch(() => {
-          fallbackCopyText(text);
+          fallbackCopyText(text, toastMsg);
         });
       } else {
-        fallbackCopyText(text);
+        fallbackCopyText(text, toastMsg);
       }
     }
 
@@ -24794,6 +25758,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         // Physical Ports
         renderDeviceInfoPorts(data.ports || []);
 
+        // Network & IP Addressing
+        renderDeviceInfoNetwork(data.network || {});
+
         // System & Firmware
         const boardModelEl = document.getElementById('sysBoardModel');
         if (boardModelEl) boardModelEl.textContent = sys.model || 'MAXNET Gateway AX6000';
@@ -24873,6 +25840,64 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <span class="setting-label-bold">${escapeHtml(p.label)}</span>
               <span class="setting-label-sub">${statusText} &bull; ${escapeHtml(p.iface)} &bull; MAC: ${escapeHtml(p.mac)}${p.ip ? ' &bull; IP: ' + escapeHtml(p.ip) : ''} &bull; RX: ${rxMb}MB / TX: ${txMb}MB</span>
             </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderDeviceInfoNetwork(net) {
+      const container = document.getElementById('sysNetworkContainer');
+      if (!container) return;
+      if (!net || typeof net !== 'object' || Object.keys(net).length === 0) {
+        container.innerHTML = '<div style="padding:10px 14px; color:var(--text-dim); font-size:11.5px;">Network addressing unavailable.</div>';
+        return;
+      }
+
+      const subnetsList = Array.isArray(net.subnets) ? net.subnets : [];
+      const subnetsSummary = subnetsList.length
+        ? subnetsList.map(s => `${s.cidr} (${s.ip} / ${s.netmask})`).join(', ')
+        : (net.lan_cidr ? `${net.lan_cidr} (${net.lan_ipv4 || '--'} / ${net.lan_netmask || '--'})` : (net.lan_ipv4 || '--'));
+
+      const v6Addrs = Array.isArray(net.ipv6_global_addrs) ? net.ipv6_global_addrs : [];
+      const v6Prefixes = Array.isArray(net.ipv6_prefixes) ? net.ipv6_prefixes : [];
+      const lanV6Summary = [
+        v6Addrs.length ? v6Addrs.join(', ') : '',
+        net.lan_ipv6_ula ? `ULA: ${net.lan_ipv6_ula}` : '',
+        v6Prefixes.length ? `Prefixes: ${v6Prefixes.join(', ')}` : ''
+      ].filter(Boolean).join(' • ') || 'Not assigned';
+
+      const dnsV4 = Array.isArray(net.dns_v4) && net.dns_v4.length ? net.dns_v4.join(', ') : '';
+      const dnsV6 = Array.isArray(net.dns_v6) && net.dns_v6.length ? net.dns_v6.join(', ') : '';
+      const dnsSummary = [dnsV4, dnsV6].filter(Boolean).join(' • ') || 'Auto / System Default';
+      const gwSummary = [net.gateway_v4 ? `IPv4: ${net.gateway_v4}` : '', net.gateway_v6 ? `IPv6: ${net.gateway_v6}` : ''].filter(Boolean).join(' • ') || 'Offline';
+
+      const rows = [
+        { label: 'Public IPv4 Address', value: net.public_ipv4 || '', display: net.public_ipv4 || 'Unavailable (Offline / NAT)', sub: 'External internet IPv4 visible to public servers' },
+        { label: 'Public IPv6 Address', value: net.public_ipv6 || '', display: net.public_ipv6 || 'Unavailable (IPv4 Only)', sub: 'Globally reachable router IPv6 address (2000::/3)' },
+        { label: 'WAN Uplink Interface IP', value: net.wan_ipv4 || '', display: net.wan_ipv4 ? `${net.wan_ipv4}${net.wan_dev ? ' (' + net.wan_dev + ')' : ''}` : 'Disconnected', sub: 'Active upstream carrier or ISP WAN IPv4' },
+        { label: 'LAN IPv4 & Subnets', value: subnetsSummary, display: subnetsSummary, sub: `Gateway LAN IP: ${net.lan_ipv4 || '--'} • Mask: ${net.lan_netmask || '--'}` },
+        { label: 'LAN IPv6 & Routed Prefixes', value: v6Addrs.join(', ') || net.lan_ipv6_ula || '', display: lanV6Summary, sub: 'Assigned global IPv6 addresses, ULA & delegated /64 prefixes' },
+        { label: 'Default Gateways', value: [net.gateway_v4, net.gateway_v6].filter(Boolean).join(', '), display: gwSummary, sub: 'Upstream IPv4 & IPv6 next-hop gateways' },
+        { label: 'DNS Resolvers', value: [dnsV4, dnsV6].filter(Boolean).join(', '), display: dnsSummary, sub: 'Upstream recursive DNS servers in use' },
+        { label: 'Bridge MAC Address', value: net.lan_mac || '', display: net.lan_mac || '--', sub: `Operating Mode: ${(net.mode || 'router').toUpperCase()}` }
+      ];
+
+      container.innerHTML = rows.map(row => {
+        const copyVal = row.value || '';
+        const copyAttrs = copyVal
+          ? `class="setting-row-item setting-clickable-row" role="button" tabindex="0" data-copy="${escapeHtml(copyVal)}" data-label="${escapeHtml(row.label)}" onclick="copyTextToClipboard(this.getAttribute('data-copy'), this.getAttribute('data-label') + ' copied')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();copyTextToClipboard(this.getAttribute('data-copy'), this.getAttribute('data-label') + ' copied');}" style="cursor:pointer;"`
+          : 'class="setting-row-item"';
+        const copyBtn = copyVal
+          ? `<div class="setting-control-col"><button type="button" class="round-action-btn" data-copy="${escapeHtml(copyVal)}" data-label="${escapeHtml(row.label)}" onclick="event.stopPropagation(); copyTextToClipboard(this.getAttribute('data-copy'), this.getAttribute('data-label') + ' copied')" title="Copy ${escapeHtml(row.label)}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>`
+          : '';
+        return `
+          <div ${copyAttrs}>
+            <div class="setting-label-col" style="min-width:0; flex:1;">
+              <span class="setting-label-bold">${escapeHtml(row.label)}</span>
+              <span class="setting-label-sub" style="font-family:var(--font-mono); color:${copyVal ? 'var(--text-main)' : 'var(--text-dim)'}; word-break:break-all; margin-top:2px;">${escapeHtml(row.display)}</span>
+              <span class="setting-label-sub" style="font-size:10.5px; opacity:0.8;">${escapeHtml(row.sub)}</span>
+            </div>
+            ${copyBtn}
           </div>
         `;
       }).join('');
@@ -25035,8 +26060,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setApDisabledElement('rowIpv6Privacy', isL2Only || isRepeater);
       setApDisabledElement('rowNetMssClamp', isL2Only || isRepeater);
       setApDisabledElement('rowNetDnsRebind', isL2Only || isRepeater);
-      setApDisabledElement('rowSecSynFlood', isL2Only || isRepeater);
-      setApDisabledElement('rowSecWanPing', isL2Only || isRepeater);
+      const fwNotice = document.getElementById('fwUpstreamNotice');
+      const fwWrap = document.getElementById('fwControlsWrap');
+      if (fwNotice) fwNotice.style.display = (isL2Only || isRepeater) ? 'flex' : 'none';
+      if (fwWrap) {
+        fwWrap.classList.toggle('setting-ap-disabled', isL2Only || isRepeater);
+        fwWrap.querySelectorAll('input, select, button').forEach(el => {
+          el.disabled = isL2Only || isRepeater;
+        });
+      }
 
       const isSyncedMeshNode = !!(r === 'mesh_node' && d.paired_controller?.id && d.auto_sync_wifi !== false);
       const wifiNotice = document.getElementById('wifiApAutoSyncNotice');
@@ -26989,6 +28021,8 @@ if (typeof window !== 'undefined') {
     saveSettingModal,
     fetchSecuritySettings,
     saveSecurityPolicy,
+    fetchFirewallSettings,
+    saveFirewallPolicy,
     fetchAdbDeviceList,
     renderAdbDevicesCards,
     openAdbDeviceDetail,
@@ -27061,6 +28095,8 @@ if (typeof window !== 'undefined') {
     togglePppoeSubscriberPassword,
     togglePppoePasswordInput,
     loadDufsConfig,
+    copyDufsIpv4Url,
+    copyDufsIpv6Url,
     toggleDufsService,
     saveDufsConfig,
     openNotificationPage,
@@ -27111,6 +28147,14 @@ if (typeof window !== 'undefined') {
     updateTailscaleWebLoginUrl,
     renderTailscaleAccount,
     renderTailscaleDevices,
+    renderTailscaleFunnelUI,
+    onTsFunnelTargetRadioChange,
+    onTsFunnelProtoRadioChange,
+    onTsFunnelCustomPortToggle,
+    onTsFunnelSubdomainInput,
+    saveTailscaleFunnelConfig,
+    toggleTailscaleFunnel,
+    copyTailscaleFunnelUrl,
     fetchTailscale,
     toggleTailscaleService,
     startTailscaleWebLogin,
@@ -27192,12 +28236,27 @@ if (typeof window !== 'undefined') {
     onDufsPathModalChange,
     selectDufsPathPreset,
     toggleDufsQrCreds,
+    switchDufsQrIpVersion,
     setDufsReadOnly,
     resetDufsDefaultAuth,
     disableDufsAuth,
     resetSmbDefaultPassword,
     copyModalSecretValue,
     toggleModalSecretVisibility,
+    toggleStorageExpandPanel,
+    toggleSecretInputEye,
+    onDufsPathExpandOpen,
+    onDufsPathInlineChange,
+    selectDufsPathInlinePreset,
+    saveInlineDufsPath,
+    onDufsPermCheckboxChange,
+    onDufsCredsExpandOpen,
+    saveInlineDufsAuth,
+    copyDufsPassword,
+    copyDufsQuickLoginUrl,
+    copyDufsUrlWithCreds,
+    onSmbCredsExpandOpen,
+    copySmbPassword,
     saveWifiSettings,
     toggleWifiMasterPower,
     togglePasswordVisibility,
@@ -27223,6 +28282,7 @@ if (typeof window !== 'undefined') {
     renderDeviceInfoThermals,
     renderDeviceInfoStorage,
     renderDeviceInfoPorts,
+    renderDeviceInfoNetwork,
     activeAdbDevices,
     selectedAdbSerial,
     cachedClients,
@@ -27233,12 +28293,27 @@ if (typeof window !== 'undefined') {
   onDufsPathModalChange,
   selectDufsPathPreset,
   toggleDufsQrCreds,
+  switchDufsQrIpVersion,
   setDufsReadOnly,
   resetDufsDefaultAuth,
   disableDufsAuth,
   resetSmbDefaultPassword,
   copyModalSecretValue,
   toggleModalSecretVisibility,
+  toggleStorageExpandPanel,
+  toggleSecretInputEye,
+  onDufsPathExpandOpen,
+  onDufsPathInlineChange,
+  selectDufsPathInlinePreset,
+  saveInlineDufsPath,
+  onDufsPermCheckboxChange,
+  onDufsCredsExpandOpen,
+  saveInlineDufsAuth,
+  copyDufsPassword,
+  copyDufsQuickLoginUrl,
+  copyDufsUrlWithCreds,
+  onSmbCredsExpandOpen,
+  copySmbPassword,
     sendTerminalKey,
     clearTerminalScreen,
     submitMobileTermCmd,
@@ -27567,6 +28642,8 @@ export {
   saveSettingModal,
   fetchSecuritySettings,
   saveSecurityPolicy,
+  fetchFirewallSettings,
+  saveFirewallPolicy,
   fetchAdbDeviceList,
   renderAdbDevicesCards,
   openAdbDeviceDetail,
@@ -27639,6 +28716,8 @@ export {
   togglePppoeSubscriberPassword,
   togglePppoePasswordInput,
   loadDufsConfig,
+  copyDufsIpv4Url,
+  copyDufsIpv6Url,
   toggleDufsService,
   saveDufsConfig,
   openNotificationPage,
@@ -27689,6 +28768,14 @@ export {
   updateTailscaleWebLoginUrl,
   renderTailscaleAccount,
   renderTailscaleDevices,
+  renderTailscaleFunnelUI,
+  onTsFunnelTargetRadioChange,
+  onTsFunnelProtoRadioChange,
+  onTsFunnelCustomPortToggle,
+  onTsFunnelSubdomainInput,
+  saveTailscaleFunnelConfig,
+  toggleTailscaleFunnel,
+  copyTailscaleFunnelUrl,
   fetchTailscale,
   toggleTailscaleService,
   startTailscaleWebLogin,
@@ -27797,6 +28884,7 @@ export {
   renderDeviceInfoThermals,
   renderDeviceInfoStorage,
   renderDeviceInfoPorts,
+  renderDeviceInfoNetwork,
   activeAdbDevices,
   selectedAdbSerial,
   cachedClients,
@@ -27824,12 +28912,27 @@ export {
   onDufsPathModalChange,
   selectDufsPathPreset,
   toggleDufsQrCreds,
+  switchDufsQrIpVersion,
   setDufsReadOnly,
   resetDufsDefaultAuth,
   disableDufsAuth,
   resetSmbDefaultPassword,
   copyModalSecretValue,
   toggleModalSecretVisibility,
+  toggleStorageExpandPanel,
+  toggleSecretInputEye,
+  onDufsPathExpandOpen,
+  onDufsPathInlineChange,
+  selectDufsPathInlinePreset,
+  saveInlineDufsPath,
+  onDufsPermCheckboxChange,
+  onDufsCredsExpandOpen,
+  saveInlineDufsAuth,
+  copyDufsPassword,
+  copyDufsQuickLoginUrl,
+  copyDufsUrlWithCreds,
+  onSmbCredsExpandOpen,
+  copySmbPassword,
   sendTerminalKey,
   clearTerminalScreen,
   submitMobileTermCmd,

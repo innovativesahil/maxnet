@@ -4250,18 +4250,105 @@ body[data-theme="dark"] {
       -webkit-user-select: none;
       background: transparent;
     }
-    .bw-box svg {
+    .bw-box > svg {
       overflow: visible !important;
     }
     [data-theme="light"] .bw-box {
       background: transparent;
     }
-    .bw-box svg {
+    .bw-box > svg {
       width: 100% !important;
       height: 100% !important;
       max-width: 100% !important;
       display: block;
       transform-origin: center center;
+      transition: opacity 0.25s ease;
+    }
+    .bw-box.is-topo-loading > svg {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .topo-loading-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: var(--bg, #06090c);
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      opacity: 1;
+      visibility: visible;
+      transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s ease;
+    }
+    .topo-loading-overlay.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+    }
+    .topo-loading-logo {
+      width: 72px;
+      height: auto;
+      filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.45));
+    }
+    [data-theme="light"] .topo-loading-logo {
+      filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.08));
+    }
+    .topo-loading-logo .maxnet-router-mark {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: visible;
+    }
+    .topo-loading-logo .cutout-fill {
+      fill: var(--bg, #06090c);
+    }
+    .topo-loading-logo .data-pulse {
+      stroke: var(--bg, #06090c);
+    }
+    .topo-loading-meta {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      text-align: center;
+    }
+    .topo-loading-title {
+      font-family: var(--font-mono, monospace);
+      font-size: 13px;
+      font-weight: 900;
+      letter-spacing: 4px;
+      color: var(--text-main, #f3f5f8);
+      text-transform: uppercase;
+    }
+    .topo-loading-sub {
+      font-family: var(--font-mono, monospace);
+      font-size: 11px;
+      color: var(--text-muted, #9aa3b2);
+      letter-spacing: 0.4px;
+    }
+    .topo-loading-bar-wrap {
+      width: 120px;
+      height: 2px;
+      background: var(--border, #1f242d);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .topo-loading-bar-fill {
+      width: 40%;
+      height: 100%;
+      background: var(--text-main, #f3f5f8);
+      border-radius: 2px;
+      animation: topoLoaderSlide 1.3s infinite cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    @keyframes topoLoaderSlide {
+      0% { transform: translateX(-100%); }
+      50% { transform: translateX(100%); }
+      100% { transform: translateX(300%); }
     }
     @media (max-width: 768px) {
       .usb-bw-container {
@@ -6977,6 +7064,18 @@ body[data-theme="dark"] {
     .topo-pulse-dot {
       animation: topoDotPulse 2.4s ease-in-out infinite;
     }
+    @keyframes topoRj45Activity {
+      0%, 100% { opacity: 1; }
+      30% { opacity: 0.25; }
+      55% { opacity: 0.95; }
+      75% { opacity: 0.18; }
+    }
+    .topo-led-txrx {
+      animation: topoRj45Activity 1.35s steps(2, end) infinite;
+    }
+    .topo-led-txrx-alt {
+      animation: topoRj45Activity 1.05s steps(2, end) infinite;
+    }
     .topo-offline-node {
       opacity: 0.55;
       filter: grayscale(80%);
@@ -7039,6 +7138,8 @@ body[data-theme="dark"] {
     @media (prefers-reduced-motion: reduce) {
       .topo-node-enter,
       .topo-pulse-dot,
+      .topo-led-txrx,
+      .topo-led-txrx-alt,
       .flow,
       .flow-pt,
       animateMotion,
@@ -13068,4 +13169,158 @@ body.dense-mode .setting-row-item {
 
 body.dense-mode #settingsGrid .settings-nav-card {
   padding: 10px 14px !important;
+}
+
+/* Inline Expandable Panels (Storage Shared Folder & Credentials) */
+.settings-detail-panel .setting-row-item .acc-chevron {
+  display: inline-block !important;
+}
+.acc-chevron {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--text-dim, #94a3b8);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+.acc-chevron.expanded { transform: rotate(180deg); }
+.mn-expand-panel {
+  padding: 12px 14px;
+  margin: 0 0 10px 0;
+  background: var(--card-inner, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html[data-theme="light"] .mn-expand-panel {
+  background: #f8fafc !important;
+  border-color: #d4dce7 !important;
+}
+.mn-expand-field-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  margin-bottom: 4px;
+  display: block;
+}
+.mn-secret-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.mn-secret-input-row .mh-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-family: var(--font-mono);
+}
+.mn-expand-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* USB Filesystem Capsule + Unified Badges + Inline Permissions */
+.mn-drive-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mn-fs-capsule {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  white-space: nowrap;
+}
+html[data-theme="light"] .mn-fs-capsule {
+  background: rgba(5, 150, 105, 0.11);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.3);
+}
+.mn-perm-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mn-perm-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--card-inner, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.09));
+}
+.mn-perm-chk input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--mn-accent, #10b981);
+  cursor: pointer;
+}
+.mn-perm-chk.mn-perm-locked {
+  opacity: 0.78;
+  cursor: default;
+}
+html[data-theme="light"] .mn-perm-chk {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+/* Desktop Split-Screen: Center Settings Modals Inside Active Settings Pane */
+@media (min-width: 900px) {
+  body.settings-side-open .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay),
+  body:has(#dashboardContainer.settings-side-open) .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay) {
+    left: auto !important;
+    right: 0 !important;
+    width: min(480px, 44vw) !important;
+    padding: 16px !important;
+  }
+  body.settings-side-open .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay) .android-modal-card,
+  body:has(#dashboardContainer.settings-side-open) .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay) .android-modal-card {
+    width: min(440px, calc(100% - 24px)) !important;
+    max-width: calc(100% - 24px) !important;
+  }
+  body.settings-side-open:has(#acc-terminal-cli.page-active) .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay),
+  body.terminal-active.settings-side-open .android-modal-overlay:not(#topoNodeDetailOverlay):not(#topoEvidenceModalOverlay) {
+    width: min(560px, 48vw) !important;
+  }
+  body.settings-side-open #topoNodeDetailOverlay.android-modal-overlay,
+  body.settings-side-open #topoEvidenceModalOverlay.android-modal-overlay,
+  body:has(#dashboardContainer.settings-side-open) #topoNodeDetailOverlay.android-modal-overlay,
+  body:has(#dashboardContainer.settings-side-open) #topoEvidenceModalOverlay.android-modal-overlay {
+    left: 0 !important;
+    right: min(480px, 44vw) !important;
+    width: calc(100vw - min(480px, 44vw)) !important;
+  }
 }

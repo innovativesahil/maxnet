@@ -57,18 +57,37 @@ init_adb_context() {
 
 ensure_uhttpd_tls_cert() {
     local crt="/etc/uhttpd.crt" key="/etc/uhttpd.key" lan_ip san_list need_gen=0
-    lan_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    lan_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "")
+    if [ -z "$lan_ip" ]; then
+        lan_ip=$(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
+    fi
+    if [ -z "$lan_ip" ]; then
+        lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+    fi
     [ -n "$lan_ip" ] || lan_ip="10.0.0.1"
 
     if [ ! -s "$crt" ] || [ ! -s "$key" ]; then
         need_gen=1
     elif command -v openssl >/dev/null 2>&1; then
-        if ! openssl x509 -in "$crt" -noout >/dev/null 2>&1 || ! openssl rsa -in "$key" -check -noout >/dev/null 2>&1; then
+        if ! openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1; then
+            need_gen=1
+        elif ! openssl pkey -in "$key" -noout >/dev/null 2>&1; then
             need_gen=1
         elif ! openssl x509 -in "$crt" -noout -text 2>/dev/null | grep -q "Subject Alternative Name"; then
             need_gen=1
         elif ! openssl x509 -in "$crt" -noout -text 2>/dev/null | grep -q "IP Address:${lan_ip}"; then
             need_gen=1
+        else
+            # Detect clock-jump where NotBefore ended up in the future relative to current clock
+            local nb_raw now_utc nb_epoch
+            nb_raw=$(openssl x509 -in "$crt" -noout -startdate 2>/dev/null | sed 's/^notBefore=//')
+            if [ -n "$nb_raw" ]; then
+                nb_epoch=$(date -u -d "$nb_raw" +%s 2>/dev/null || echo 0)
+                now_utc=$(date -u +%s 2>/dev/null || echo 0)
+                if [ "${nb_epoch:-0}" -gt "${now_utc:-0}" ] 2>/dev/null && [ "${now_utc:-0}" -gt 1577836800 ] 2>/dev/null; then
+                    need_gen=1
+                fi
+            fi
         fi
     fi
 
@@ -77,11 +96,7 @@ ensure_uhttpd_tls_cert() {
         return 0
     fi
 
-    if [ "$lan_ip" = "10.0.0.1" ]; then
-        san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:10.0.0.1"
-    else
-        san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip},IP:10.0.0.1"
-    fi
+    san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip}"
 
     rm -f "${crt}.tmp" "${key}.tmp"
     if command -v openssl >/dev/null 2>&1; then
@@ -109,11 +124,88 @@ ensure_uhttpd_tls_cert() {
 
 port_is_listening() {
     local p="$1"
+    local hp
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    hp=$(printf '%04X' "$p" 2>/dev/null)
+    awk -v p=":$hp" 'NR>1 && $4=="0A" && index($2, p)>0 {f=1; exit} END{exit !f}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && return 0
     netstat -ltn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" || ss -ltn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"
 }
 
+get_active_ssh_port() {
+    local sp
+    sp=$(uci -q get dropbear.main.Port 2>/dev/null || uci -q get dropbear.@dropbear[0].Port 2>/dev/null || echo 22)
+    case "$sp" in ''|*[!0-9]*) sp=22 ;; esac
+    [ "$sp" -ge 1 ] 2>/dev/null && [ "$sp" -le 65535 ] 2>/dev/null || sp=22
+    printf '%s' "$sp"
+}
+
+inspect_live_ssh_state() {
+    local ssh_port hp mode rt_ip rt_hex bind_ips="" any_listen=0 ok_listen=0 mismatch=0
+    ssh_port=$(get_active_ssh_port)
+    hp=$(printf '%04X' "$ssh_port")
+    mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
+    if [ -n "$rt_ip" ]; then
+        rt_hex=$(awk -v ip="$rt_ip" 'BEGIN{split(ip,a,"."); if(a[1]!="") printf "%02X%02X%02X%02X",a[4],a[3],a[2],a[1]}')
+    else
+        rt_hex=""
+    fi
+
+    bind_ips=$(awk -v hp=":$hp" '
+        function hx(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        function h2b(s) { return hx(substr(s,1,1))*16 + hx(substr(s,2,1)) }
+        function hex2ip(h) {
+            if (length(h) != 8) return h
+            return sprintf("%d.%d.%d.%d", h2b(substr(h,7,2)), h2b(substr(h,5,2)), h2b(substr(h,3,2)), h2b(substr(h,1,2)))
+        }
+        NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {
+            addr=substr($2, 1, length($2)-5)
+            if (length(addr)==8) printf "%s ", hex2ip(addr)
+            else if (addr=="00000000000000000000000000000000") printf ":: "
+            else printf "v6 "
+        }
+    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sed 's/ $//')
+    if [ -z "$bind_ips" ] && command -v netstat >/dev/null 2>&1; then
+        bind_ips=$(netstat -ltn 2>/dev/null | awk -v p=":${ssh_port}$" '$4 ~ p || $4 ~ (":" p) {print $4}' | tr '\n' ' ' | sed 's/ $//')
+    fi
+
+    if awk -v hp=":$hp" 'NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {f=1; exit} END{exit !f}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+        any_listen=1
+    fi
+
+    if [ "$any_listen" -eq 1 ]; then
+        if [ "$mode" = "repeater" ]; then
+            if awk -v hp=":$hp" -v rtx="$rt_hex" '
+                NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {
+                    addr=substr($2, 1, length($2)-5)
+                    if (addr=="00000000" || addr=="00000000000000000000000000000000" || (rtx!="" && addr==rtx)) { ok=1; exit }
+                }
+                END { exit !ok }
+            ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                ok_listen=1
+            else
+                mismatch=1
+            fi
+        else
+            if awk -v hp=":$hp" -v rtx="$rt_hex" '
+                NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {
+                    addr=substr($2, 1, length($2)-5)
+                    if (addr=="00000000" || addr=="00000000000000000000000000000000" || (rtx!="" && addr==rtx) || rtx=="") { ok=1; exit }
+                }
+                END { exit !ok }
+            ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                ok_listen=1
+            else
+                mismatch=1
+            fi
+        fi
+    fi
+
+    printf '%s|%s|%s|%s|%s\n' "$ssh_port" "$any_listen" "$ok_listen" "$mismatch" "$bind_ips"
+}
+
 dufs_active_mount() {
-    awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts 2>/dev/null
+    awk '($2 == "/mnt/storage" || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts 2>/dev/null
 }
 
 dufs_path_is_risky() {
@@ -132,11 +224,13 @@ emit_dufs_state_json() {
     rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
     port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
     path_cfg=$(jq -r '.path // "/mnt/storage"' "$conf" 2>/dev/null || echo "/mnt/storage")
-    [ -n "$path_cfg" ] || path_cfg="/mnt/storage"
+    case "$path_cfg" in
+        /mnt/storage|/mnt/storage/*) ;;
+        *) path_cfg="/mnt/storage" ;;
+    esac
     custom_path=$(jq -r 'if .custom_path == true then true else false end' "$conf" 2>/dev/null || echo false)
-    if [ "$custom_path" != "true" ] && [ "$path_cfg" != "/mnt/storage" ] && [ "$path_cfg" != "/mnt/pendrive" ]; then
-        custom_path=true
-    fi
+    local drives_json="[]"
+    [ -s /tmp/storage_status.json ] && drives_json=$(jq -c '.drives // []' /tmp/storage_status.json 2>/dev/null || echo "[]")
     allow_up=$(jq -r 'if .allow_upload == false then false else true end' "$conf" 2>/dev/null || echo true)
     allow_del=$(jq -r 'if .allow_delete == false then false else true end' "$conf" 2>/dev/null || echo true)
     user_val=$(jq -r '.user // ""' "$conf" 2>/dev/null || echo "")
@@ -147,22 +241,64 @@ emit_dufs_state_json() {
     enabled_val=$(jq -r 'if .enabled == true then true else false end' "$conf" 2>/dev/null || echo false)
     pgrep -x dufs >/dev/null 2>&1 && running_val=true || running_val=false
     mount_dir=$(dufs_active_mount)
+    local mcount
+    mcount=$(awk '(index($2, "/mnt/storage/") == 1) { c++ } END { print c+0 }' /proc/mounts 2>/dev/null || echo 0)
     if [ "$custom_path" = "true" ] && [ -d "$path_cfg" ]; then
         eff_path="$path_cfg"
         [ -n "$mount_dir" ] && mounted_val=true || mounted_val=false
+    elif [ "${mcount:-0}" -ge 1 ]; then
+        mounted_val=true
+        eff_path="/mnt/storage"
     elif [ -n "$mount_dir" ] && [ -d "$mount_dir" ]; then
         mounted_val=true
         eff_path="$mount_dir"
     else
         mounted_val=false
-        eff_path="$path_cfg"
+        eff_path="/mnt/storage"
     fi
-    dufs_path_is_risky "$eff_path" && is_risky=true || is_risky=false
-    url="http://${rt_ip}:${port}/"
+    is_risky=false
+    local scheme="http" cfg_https host_fmt="$rt_ip" rt_ip6="" url_v6="" quick_url_v6="" auth_url_v6=""
+    cfg_https=$(jq -r 'if has("force_https") then (.force_https | tostring) else "true" end' /etc/maxnet_security.json 2>/dev/null || echo "true")
+    if [ "$cfg_https" = "true" ] && [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ]; then
+        scheme="https"
+    fi
+    case "$rt_ip" in
+        *:*)
+            case "$rt_ip" in \[*\]) ;; *) host_fmt="[${rt_ip}]" ;; esac
+            ;;
+    esac
+    url="${scheme}://${host_fmt}:${port}/"
+    rt_ip6=$(type get_runtime_public_ipv6 >/dev/null 2>&1 && get_runtime_public_ipv6 || true)
+    q_tok=$(jq -r '.quick_token // ""' "$conf" 2>/dev/null || echo "")
     if [ "$has_auth" = "true" ]; then
-        auth_url="http://${user_val}:${pass_val}@${rt_ip}:${port}/"
+        if [ "${#q_tok}" -lt 24 ]; then
+            q_tok=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
+            [ -n "$q_tok" ] && jq --arg qt "$q_tok" '. + {"quick_token":$qt}' "$conf" > "${conf}.tmp" 2>/dev/null && chmod 600 "${conf}.tmp" 2>/dev/null && mv -f "${conf}.tmp" "$conf" 2>/dev/null || true
+        fi
+        quick_url="${scheme}://${host_fmt}:${port}/_auth/quick?t=${q_tok}"
+        auth_url="$quick_url"
     else
+        q_tok=""
+        quick_url="$url"
         auth_url="$url"
+    fi
+    if [ -n "$rt_ip6" ]; then
+        url_v6="${scheme}://[${rt_ip6}]:${port}/"
+        if [ "$has_auth" = "true" ] && [ -n "$q_tok" ]; then
+            quick_url_v6="${scheme}://[${rt_ip6}]:${port}/_auth/quick?t=${q_tok}"
+            auth_url_v6="$quick_url_v6"
+        else
+            quick_url_v6="$url_v6"
+            auth_url_v6="$url_v6"
+        fi
+    fi
+    local funnel_url="" funnel_active=false
+    if [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
+        . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
+        local f_json
+        f_json=$(emit_tailscale_funnel_active_only 2>/dev/null || echo '{}')
+        funnel_active=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
+        [ "$funnel_active" = "true" ] && funnel_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
     fi
     jq -cn \
         --argjson enabled "$enabled_val" \
@@ -174,8 +310,17 @@ emit_dufs_state_json() {
         --argjson is_system_path "$is_risky" \
         --argjson mounted "$mounted_val" \
         --arg share_ip "$rt_ip" \
+        --arg share_ipv6 "$rt_ip6" \
         --arg url "$url" \
+        --arg url_v6 "$url_v6" \
         --arg auth_url "$auth_url" \
+        --arg auth_url_v6 "$auth_url_v6" \
+        --arg quick_login_url "$quick_url" \
+        --arg quick_login_url_v6 "$quick_url_v6" \
+        --arg quick_token "$q_tok" \
+        --arg funnel_url "$funnel_url" \
+        --argjson funnel_active "$funnel_active" \
+        --argjson drives "${drives_json:-[]}" \
         --argjson allow_upload "$allow_up" \
         --argjson allow_delete "$allow_del" \
         --arg user "$user_val" \
@@ -184,7 +329,7 @@ emit_dufs_state_json() {
         --argjson has_auth "$has_auth" \
         --argjson allow_open "$allow_open" \
         --arg message "$msg" \
-        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,url:$url,auth_url:$auth_url,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,share_ipv6:$share_ipv6,url:$url,url_v6:$url_v6,auth_url:$auth_url,auth_url_v6:$auth_url_v6,quick_login_url:$quick_login_url,quick_login_url_v6:$quick_login_url_v6,quick_token:$quick_token,funnel_url:$funnel_url,funnel_active:$funnel_active,drives:$drives,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
 }
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
@@ -272,7 +417,7 @@ fi
 if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
     SEC_FILE="/etc/maxnet_security.json"
     if [ ! -f "$SEC_FILE" ] || ! jq -e 'type=="object"' "$SEC_FILE" >/dev/null 2>&1; then
-        DROPBEAR_EN=$(uci get dropbear.main.enable 2>/dev/null || echo 1)
+        DROPBEAR_EN=$(uci -q get dropbear.main.enable || uci -q get dropbear.@dropbear[0].enable || echo 1)
         [ "$DROPBEAR_EN" = "1" ] && SSH_DEFAULT=true || SSH_DEFAULT=false
         SYN_EN=$(uci get firewall.@defaults[0].syn_flood 2>/dev/null || echo 1)
         [ "$SYN_EN" = "1" ] && SYN_DEFAULT=true || SYN_DEFAULT=false
@@ -294,29 +439,70 @@ EOF
     if [ "$CFG_HTTPS" = "true" ] && [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ] && port_is_listening 443; then
         LIVE_HTTPS=true
     fi
-    jq --argjson fh "$LIVE_HTTPS" --argjson p443 "$(port_is_listening 443 && echo true || echo false)" '. + {"status":"ok","force_https":$fh,"https_listening":$p443}' "$SEC_FILE" 2>/dev/null || cat "$SEC_FILE"
+    CFG_SSH=$(jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else "true" end' "$SEC_FILE" 2>/dev/null)
+    SSH_STATE=$(inspect_live_ssh_state)
+    SSH_PORT=$(printf '%s' "$SSH_STATE" | cut -d'|' -f1)
+    SSH_ANY=$(printf '%s' "$SSH_STATE" | cut -d'|' -f2)
+    SSH_OK=$(printf '%s' "$SSH_STATE" | cut -d'|' -f3)
+    SSH_MISMATCH_NUM=$(printf '%s' "$SSH_STATE" | cut -d'|' -f4)
+    SSH_BIND_IPS=$(printf '%s' "$SSH_STATE" | cut -d'|' -f5)
+    [ "$SSH_OK" = "1" ] && SSH_LISTENING=true || SSH_LISTENING=false
+    [ "$SSH_MISMATCH_NUM" = "1" ] && SSH_MISMATCH=true || SSH_MISMATCH=false
+    LIVE_SSH=false
+    [ "$CFG_SSH" = "true" ] && [ "$SSH_LISTENING" = "true" ] && LIVE_SSH=true
+    jq --argjson fh "$LIVE_HTTPS" \
+       --argjson p443 "$(port_is_listening 443 && echo true || echo false)" \
+       --argjson lssh "$LIVE_SSH" \
+       --argjson cssh "$([ "$CFG_SSH" = "true" ] && echo true || echo false)" \
+       --argjson sshl "$SSH_LISTENING" \
+       --argjson sshm "$SSH_MISMATCH" \
+       --argjson sshp "${SSH_PORT:-22}" \
+       --arg sshb "$SSH_BIND_IPS" \
+       '. + {"status":"ok","force_https":$fh,"https_listening":$p443,"ssh_enable":$lssh,"ssh_configured":$cssh,"ssh_listening":$sshl,"ssh_mismatch":$sshm,"ssh_port":$sshp,"ssh_bind_ips":$sshb}' \
+       "$SEC_FILE" 2>/dev/null || cat "$SEC_FILE"
     exit 0
 fi
 
 if [ "$ACTION" = "security_set" ]; then
     SEC_FILE="/etc/maxnet_security.json"
     [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
-    SSH_EN=$(echo "$POST_DATA" | jq -r '.ssh_enable // empty' 2>/dev/null)
-    SESS_TO=$(echo "$POST_DATA" | jq -r '.session_timeout // empty' 2>/dev/null)
-    SYN_FL=$(echo "$POST_DATA" | jq -r '.syn_flood // empty' 2>/dev/null)
-    WAN_PING=$(echo "$POST_DATA" | jq -r '.wan_ping_drop // empty' 2>/dev/null)
-    BRUTE_F=$(echo "$POST_DATA" | jq -r '.brute_force // empty' 2>/dev/null)
+    SSH_EN=$(echo "$POST_DATA" | jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else empty end' 2>/dev/null)
+    SESS_TO=$(echo "$POST_DATA" | jq -r 'if has("session_timeout") then (.session_timeout | tostring) else empty end' 2>/dev/null)
+    SYN_FL=$(echo "$POST_DATA" | jq -r 'if has("syn_flood") then (.syn_flood | tostring) else empty end' 2>/dev/null)
+    WAN_PING=$(echo "$POST_DATA" | jq -r 'if has("wan_ping_drop") then (.wan_ping_drop | tostring) else empty end' 2>/dev/null)
+    BRUTE_F=$(echo "$POST_DATA" | jq -r 'if has("brute_force") then (.brute_force | tostring) else empty end' 2>/dev/null)
     HTTPS_EN=$(echo "$POST_DATA" | jq -r 'if has("force_https") then (.force_https | tostring) else empty end' 2>/dev/null)
 
     if [ -n "$SSH_EN" ]; then
+        CUR_OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+        DB_SECS=$(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p')
+        if [ -z "$DB_SECS" ]; then
+            uci -q set dropbear.main=dropbear
+            uci -q set dropbear.main.PasswordAuth='on'
+            uci -q set dropbear.main.RootPasswordAuth='on'
+            uci -q set dropbear.main.Port='22'
+            DB_SECS="main"
+        fi
         if [ "$SSH_EN" = "true" ]; then
-            uci set dropbear.main.enable=1 2>/dev/null
+            for db_sec in $DB_SECS; do
+                uci -q set "dropbear.${db_sec}.enable=1"
+                if [ "$CUR_OP_MODE" = "repeater" ]; then
+                    uci -q delete "dropbear.${db_sec}.Interface"
+                    uci -q delete "dropbear.${db_sec}.DirectInterface"
+                else
+                    uci -q set "dropbear.${db_sec}.Interface=lan"
+                fi
+            done
             uci commit dropbear 2>/dev/null
+            /etc/init.d/dropbear enable >/dev/null 2>&1 || true
             /etc/init.d/dropbear restart >/dev/null 2>&1
         else
-            uci set dropbear.main.enable=0 2>/dev/null
+            for db_sec in $DB_SECS; do
+                uci -q set "dropbear.${db_sec}.enable=0"
+            done
             uci commit dropbear 2>/dev/null
             /etc/init.d/dropbear stop >/dev/null 2>&1
+            killall dropbear 2>/dev/null || true
         fi
     fi
 
@@ -338,11 +524,12 @@ if [ "$ACTION" = "security_set" ]; then
     if [ -n "$BRUTE_F" ]; then
         if [ "$BRUTE_F" = "true" ]; then
             if ! uci show firewall | grep -q 'Anti-Bruteforce-SSH'; then
+                CUR_SSH_PORT=$(get_active_ssh_port)
                 uci add firewall rule >/dev/null
                 uci set firewall.@rule[-1].name='Anti-Bruteforce-SSH'
                 uci set firewall.@rule[-1].src='lan'
                 uci set firewall.@rule[-1].proto='tcp'
-                uci set firewall.@rule[-1].dest_port='22'
+                uci set firewall.@rule[-1].dest_port="$CUR_SSH_PORT"
                 uci set firewall.@rule[-1].limit='5/minute'
                 uci set firewall.@rule[-1].limit_burst='10'
                 uci set firewall.@rule[-1].target='ACCEPT'
@@ -375,7 +562,9 @@ if [ "$ACTION" = "security_set" ]; then
         fi
     fi
 
-    MERGED_SEC=$(echo "$POST_DATA" | jq -s '.[0] * .[1] + {"status": "ok"}' "$SEC_FILE" - 2>/dev/null)
+    CLEAN_SEC_PATCH=$(echo "$POST_DATA" | jq 'del(.https_listening, .ssh_listening, .ssh_configured, .ssh_mismatch, .ssh_port, .ssh_bind_ips, .status)' 2>/dev/null)
+    [ -n "$CLEAN_SEC_PATCH" ] || CLEAN_SEC_PATCH="{}"
+    MERGED_SEC=$(echo "$CLEAN_SEC_PATCH" | jq -s '.[0] * .[1] + {"status": "ok"}' "$SEC_FILE" - 2>/dev/null)
     [ -n "$MERGED_SEC" ] && echo "$MERGED_SEC" > "$SEC_FILE"
 
     if [ -n "$HTTPS_ROLLBACK" ]; then
@@ -396,6 +585,237 @@ if [ "$ACTION" = "security_set" ]; then
     exit 0
 fi
 
+# ==================== ACTION: FIREWALL (GET / SET) ====================
+fw_find_wan_zone() {
+    local z=""
+    z=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n 1)
+    [ -n "$z" ] || z="@zone[1]"
+    printf '%s' "$z"
+}
+
+fw_find_rule_by_name() {
+    local target_name="$1" r=""
+    r=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='${target_name}'$/\1/p" | head -n 1)
+    printf '%s' "$r"
+}
+
+emit_firewall_state_json() {
+    local msg="${1:-}" wz spi_in spi_fw syn_val ping_r wan_ping bf_r brute_en masq6_v p2p_nat fwd6_r fwd6_en fwd6_tgt v6_inb icmp6_r icmp6_en v6_ping st6_r st6_en st6_on dufs_pt flow_val flow_hw_val op_mode def_dev uplink_type pub6 lan_v6_cnt ts_on=false
+    wz=$(fw_find_wan_zone)
+    spi_in=$(uci -q get "firewall.${wz}.input" 2>/dev/null || echo "REJECT")
+    [ "$spi_in" = "ACCEPT" ] && spi_fw=false || spi_fw=true
+
+    [ "$(uci -q get firewall.@defaults[0].syn_flood 2>/dev/null || echo 1)" = "1" ] && syn_val=true || syn_val=false
+    ping_r=$(fw_find_rule_by_name "Allow-Ping")
+    [ -n "$ping_r" ] && [ "$(uci -q get "firewall.${ping_r}.target" 2>/dev/null)" = "DROP" ] && wan_ping=true || wan_ping=false
+
+    bf_r=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
+    if [ -n "$bf_r" ] && [ "$(uci -q get "firewall.${bf_r}.enabled" 2>/dev/null || echo 1)" != "0" ]; then
+        brute_en=true
+    else
+        brute_en=false
+    fi
+
+    masq6_v=$(uci -q get "firewall.${wz}.masq6" 2>/dev/null || echo 0)
+    [ "$masq6_v" = "1" ] && p2p_nat=false || p2p_nat=true
+
+    fwd6_r="maxnet_global_v6_fwd"
+    uci -q get "firewall.${fwd6_r}" >/dev/null 2>&1 || fwd6_r=$(fw_find_rule_by_name "Allow-Global-IPv6-Forward")
+    if [ -n "$fwd6_r" ] && uci -q get "firewall.${fwd6_r}" >/dev/null 2>&1; then
+        fwd6_en=$(uci -q get "firewall.${fwd6_r}.enabled" 2>/dev/null || echo 1)
+        fwd6_tgt=$(uci -q get "firewall.${fwd6_r}.target" 2>/dev/null || echo ACCEPT)
+        [ "$fwd6_en" != "0" ] && [ "$fwd6_tgt" = "ACCEPT" ] && v6_inb=true || v6_inb=false
+    else
+        v6_inb=false
+    fi
+
+    icmp6_r=$(fw_find_rule_by_name "Allow-ICMPv6-Input")
+    if [ -n "$icmp6_r" ] && [ "$(uci -q get "firewall.${icmp6_r}.enabled" 2>/dev/null || echo 1)" != "0" ] && [ "$(uci -q get "firewall.${icmp6_r}.target" 2>/dev/null || echo ACCEPT)" = "ACCEPT" ]; then
+        v6_ping=true
+    else
+        v6_ping=false
+    fi
+
+    st6_r="maxnet_storage_v6"
+    uci -q get "firewall.${st6_r}" >/dev/null 2>&1 || st6_r=$(fw_find_rule_by_name "Allow-Storage-IPv6")
+    if [ -n "$st6_r" ] && uci -q get "firewall.${st6_r}" >/dev/null 2>&1 && [ "$(uci -q get "firewall.${st6_r}.enabled" 2>/dev/null || echo 1)" = "1" ] && [ "$(uci -q get "firewall.${st6_r}.target" 2>/dev/null)" = "ACCEPT" ]; then
+        st6_on=true
+    else
+        st6_on=false
+    fi
+    dufs_pt=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
+    case "$dufs_pt" in ''|*[!0-9]*) dufs_pt=5000 ;; esac
+
+    [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 1)" = "1" ] && flow_val=true || flow_val=false
+    [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)" = "1" ] && flow_hw_val=true || flow_hw_val=false
+
+    op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    [ -n "$op_mode" ] || op_mode="router"
+    def_dev=$(ip route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    [ -z "$def_dev" ] && def_dev=$(ip -6 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    case "$op_mode:$def_dev" in
+        repeater:*|wisp:phy*-sta*) uplink_type="repeater" ;;
+        ap:*|mesh_node:*|bridge:*) uplink_type="bridge" ;;
+        *:usb*) uplink_type="usb_tether" ;;
+        *:ppp*) uplink_type="pppoe" ;;
+        *:"") uplink_type="offline" ;;
+        *) uplink_type="ethernet" ;;
+    esac
+    pub6=$(type get_runtime_public_ipv6 >/dev/null 2>&1 && get_runtime_public_ipv6 || true)
+    lan_v6_cnt=$(ip -6 neigh show dev br-lan 2>/dev/null | awk '!/FAILED|INCOMPLETE/ && $1 ~ /^[23][0-9a-f:]+/ {for(i=1;i<NF;i++) if($i=="lladdr"){m=tolower($(i+1)); if(!(m in seen)){seen[m]=1; c++}; break}} END{print c+0}')
+    pidof tailscaled >/dev/null 2>&1 && ts_on=true || ts_on=false
+    local f_act=false f_url="" f_json=""
+    if [ "$ts_on" = "true" ] && [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
+        . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
+        f_json=$(emit_tailscale_funnel_active_only 2>/dev/null || echo '{}')
+        f_act=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
+        [ "$f_act" = "true" ] && f_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
+    fi
+
+    jq -cn \
+        --argjson spi_firewall "$spi_fw" \
+        --argjson syn_flood "$syn_val" \
+        --argjson wan_ping_drop "$wan_ping" \
+        --argjson brute_force "$brute_en" \
+        --argjson ipv6_native_p2p "$p2p_nat" \
+        --argjson ipv6_inbound_lan "$v6_inb" \
+        --argjson ipv6_ping_allow "$v6_ping" \
+        --argjson storage_wan_v6 "$st6_on" \
+        --argjson storage_port "$dufs_pt" \
+        --argjson flow_offloading "$flow_val" \
+        --argjson flow_offloading_hw "$flow_hw_val" \
+        --arg op_mode "$op_mode" \
+        --arg uplink_type "$uplink_type" \
+        --arg public_ipv6 "${pub6:-}" \
+        --argjson lan_v6_clients_count "${lan_v6_cnt:-0}" \
+        --argjson tailscale_online "$ts_on" \
+        --argjson funnel_active "$f_act" \
+        --arg funnel_url "$f_url" \
+        --arg message "$msg" \
+        '{status:"ok",spi_firewall:$spi_firewall,syn_flood:$syn_flood,wan_ping_drop:$wan_ping_drop,brute_force:$brute_force,ipv6_native_p2p:$ipv6_native_p2p,ipv6_inbound_lan:$ipv6_inbound_lan,ipv6_ping_allow:$ipv6_ping_allow,storage_wan_v6:$storage_wan_v6,storage_port:$storage_port,flow_offloading:$flow_offloading,flow_offloading_hw:$flow_offloading_hw,op_mode:$op_mode,uplink_type:$uplink_type,public_ipv6:$public_ipv6,lan_v6_clients_count:$lan_v6_clients_count,tailscale_online:$tailscale_online,funnel_active:$funnel_active,funnel_url:$funnel_url} + (if $message != "" then {message:$message} else {} end)'
+}
+
+if [ "$ACTION" = "firewall_get" ]; then
+    emit_firewall_state_json
+    exit 0
+fi
+
+if [ "$ACTION" = "firewall_set" ]; then
+    WZ=$(fw_find_wan_zone)
+    SEC_FILE="/etc/maxnet_security.json"
+    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
+
+    SPI_VAL=$(echo "$POST_DATA" | jq -r 'if has("spi_firewall") then (.spi_firewall | tostring) else empty end' 2>/dev/null)
+    SYN_VAL=$(echo "$POST_DATA" | jq -r 'if has("syn_flood") then (.syn_flood | tostring) else empty end' 2>/dev/null)
+    PING_VAL=$(echo "$POST_DATA" | jq -r 'if has("wan_ping_drop") then (.wan_ping_drop | tostring) else empty end' 2>/dev/null)
+    BF_VAL=$(echo "$POST_DATA" | jq -r 'if has("brute_force") then (.brute_force | tostring) else empty end' 2>/dev/null)
+    P2P_VAL=$(echo "$POST_DATA" | jq -r 'if has("ipv6_native_p2p") then (.ipv6_native_p2p | tostring) else empty end' 2>/dev/null)
+    INB6_VAL=$(echo "$POST_DATA" | jq -r 'if has("ipv6_inbound_lan") then (.ipv6_inbound_lan | tostring) else empty end' 2>/dev/null)
+    PING6_VAL=$(echo "$POST_DATA" | jq -r 'if has("ipv6_ping_allow") then (.ipv6_ping_allow | tostring) else empty end' 2>/dev/null)
+    ST6_VAL=$(echo "$POST_DATA" | jq -r 'if has("storage_wan_v6") then (.storage_wan_v6 | tostring) else empty end' 2>/dev/null)
+    FLOW_VAL=$(echo "$POST_DATA" | jq -r 'if has("flow_offloading") then (.flow_offloading | tostring) else empty end' 2>/dev/null)
+
+    if [ "$SPI_VAL" = "true" ]; then
+        uci -q set "firewall.${WZ}.input=REJECT"
+        uci -q set "firewall.${WZ}.forward=DROP"
+    elif [ "$SPI_VAL" = "false" ]; then
+        uci -q set "firewall.${WZ}.input=ACCEPT"
+        uci -q set "firewall.${WZ}.forward=ACCEPT"
+    fi
+
+    if [ -n "$SYN_VAL" ]; then
+        [ "$SYN_VAL" = "true" ] && uci -q set firewall.@defaults[0].syn_flood='1' || uci -q set firewall.@defaults[0].syn_flood='0'
+        jq --argjson v "$([ "$SYN_VAL" = "true" ] && echo true || echo false)" '. + {syn_flood:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+    fi
+
+    if [ -n "$PING_VAL" ]; then
+        PING_R=$(fw_find_rule_by_name "Allow-Ping")
+        if [ -n "$PING_R" ]; then
+            [ "$PING_VAL" = "true" ] && uci -q set "firewall.${PING_R}.target=DROP" || uci -q set "firewall.${PING_R}.target=ACCEPT"
+        fi
+        jq --argjson v "$([ "$PING_VAL" = "true" ] && echo true || echo false)" '. + {wan_ping_drop:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+    fi
+
+    if [ -n "$BF_VAL" ]; then
+        if [ "$BF_VAL" = "true" ]; then
+            if [ -z "$(fw_find_rule_by_name "Anti-Bruteforce-SSH")" ]; then
+                CUR_SSH_PORT=$(get_active_ssh_port)
+                uci add firewall rule >/dev/null
+                uci set firewall.@rule[-1].name='Anti-Bruteforce-SSH'
+                uci set firewall.@rule[-1].src='lan'
+                uci set firewall.@rule[-1].proto='tcp'
+                uci set firewall.@rule[-1].dest_port="$CUR_SSH_PORT"
+                uci set firewall.@rule[-1].limit='5/minute'
+                uci set firewall.@rule[-1].limit_burst='10'
+                uci set firewall.@rule[-1].target='ACCEPT'
+            fi
+        else
+            BF_R=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
+            [ -n "$BF_R" ] && uci -q delete "firewall.${BF_R}"
+        fi
+        jq --argjson v "$([ "$BF_VAL" = "true" ] && echo true || echo false)" '. + {brute_force:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+    fi
+
+    if [ -n "$P2P_VAL" ]; then
+        touch /etc/maxnet_fw_p2p_init 2>/dev/null || true
+        if [ "$P2P_VAL" = "true" ]; then
+            uci -q set "firewall.${WZ}.masq6=0"
+            uci -q set firewall.ipv6_p2p_nat=include
+            uci -q set firewall.ipv6_p2p_nat.type='script'
+            uci -q set firewall.ipv6_p2p_nat.path='/usr/lib/maxnet/fw4_ipv6_p2p.sh'
+            uci -q set firewall.ipv6_p2p_nat.fw4_compatible='1'
+            uci -q set firewall.ipv6_p2p_nat.enabled='1'
+        else
+            uci -q set "firewall.${WZ}.masq6=1"
+        fi
+    fi
+
+    if [ -n "$INB6_VAL" ]; then
+        FWD6_R="maxnet_global_v6_fwd"
+        uci -q set "firewall.${FWD6_R}=rule"
+        uci -q set "firewall.${FWD6_R}.name=Allow-Global-IPv6-Forward"
+        uci -q set "firewall.${FWD6_R}.src=wan"
+        uci -q set "firewall.${FWD6_R}.dest=lan"
+        uci -q delete "firewall.${FWD6_R}.proto" 2>/dev/null || true
+        uci -q add_list "firewall.${FWD6_R}.proto=tcp"
+        uci -q add_list "firewall.${FWD6_R}.proto=udp"
+        uci -q add_list "firewall.${FWD6_R}.proto=icmp"
+        uci -q set "firewall.${FWD6_R}.dest_ip=2000::/3"
+        uci -q set "firewall.${FWD6_R}.family=ipv6"
+        uci -q set "firewall.${FWD6_R}.target=ACCEPT"
+        [ "$INB6_VAL" = "true" ] && uci -q set "firewall.${FWD6_R}.enabled=1" || uci -q set "firewall.${FWD6_R}.enabled=0"
+    fi
+
+    if [ -n "$PING6_VAL" ]; then
+        I6_IN=$(fw_find_rule_by_name "Allow-ICMPv6-Input")
+        I6_FW=$(fw_find_rule_by_name "Allow-ICMPv6-Forward")
+        [ -n "$I6_IN" ] && { [ "$PING6_VAL" = "true" ] && uci -q set "firewall.${I6_IN}.enabled=1" || uci -q set "firewall.${I6_IN}.enabled=0"; }
+        [ -n "$I6_FW" ] && { [ "$PING6_VAL" = "true" ] && uci -q set "firewall.${I6_FW}.enabled=1" || uci -q set "firewall.${I6_FW}.enabled=0"; }
+    fi
+
+    if [ -n "$ST6_VAL" ]; then
+        D_PT=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
+        case "$D_PT" in ''|*[!0-9]*) D_PT=5000 ;; esac
+        uci -q set firewall.maxnet_storage_v6=rule
+        uci -q set firewall.maxnet_storage_v6.name='Allow-Storage-IPv6'
+        uci -q set firewall.maxnet_storage_v6.src='wan'
+        uci -q set firewall.maxnet_storage_v6.proto='tcp'
+        uci -q set firewall.maxnet_storage_v6.dest_port="$D_PT"
+        uci -q set firewall.maxnet_storage_v6.family='ipv6'
+        uci -q set firewall.maxnet_storage_v6.target='ACCEPT'
+        [ "$ST6_VAL" = "true" ] && uci -q set firewall.maxnet_storage_v6.enabled='1' || uci -q set firewall.maxnet_storage_v6.enabled='0'
+    fi
+
+    if [ -n "$FLOW_VAL" ]; then
+        [ "$FLOW_VAL" = "true" ] && uci -q set firewall.@defaults[0].flow_offloading='1' || uci -q set firewall.@defaults[0].flow_offloading='0'
+    fi
+
+    uci commit firewall 2>/dev/null || true
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    emit_firewall_state_json "Firewall setting applied."
+    exit 0
+fi
+
 # ==================== ACTION: DUFS (GET / SET) ====================
 if [ "$ACTION" = "dufs_get" ]; then
     emit_dufs_state_json
@@ -408,6 +828,17 @@ if [ "$ACTION" = "dufs_set" ]; then
     type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
 
     AUTH_ACT=$(echo "$POST_DATA" | jq -r '.auth_action // empty' 2>/dev/null)
+    if echo "$POST_DATA" | jq -e 'has("port")' >/dev/null 2>&1; then
+        REQ_PORT=$(echo "$POST_DATA" | jq -r '.port // 5000' 2>/dev/null)
+        case "$REQ_PORT" in
+            ''|*[!0-9]*)
+                echo '{"status":"error","message":"Port must be a valid number (1024-65535)"}'; exit 0 ;;
+        esac
+        CUR_SSH_PORT=$(get_active_ssh_port)
+        if [ "$REQ_PORT" -lt 1024 ] || [ "$REQ_PORT" -gt 65535 ] || [ "$REQ_PORT" -eq "$CUR_SSH_PORT" ] || [ "$REQ_PORT" -eq 7681 ] || [ "$REQ_PORT" -eq 7682 ] || [ "$REQ_PORT" -eq 8080 ] || [ "$REQ_PORT" -eq 15600 ]; then
+            echo '{"status":"error","message":"Choose a Storage Port between 1024-65535 (excluding reserved router ports 7681, 7682, 8080, 15600, and SSH port)"}'; exit 0
+        fi
+    fi
     PATCH_DATA=$(echo "$POST_DATA" | jq 'del(.auth_action, .action) | if (.user == null or .user == "") then del(.user) else . end | if (.pass == null or .pass == "") then del(.pass) else . end' 2>/dev/null)
     [ -n "$PATCH_DATA" ] || PATCH_DATA="{}"
 
@@ -419,18 +850,17 @@ if [ "$ACTION" = "dufs_set" ]; then
         REQ_PATH=$(printf '%s' "$REQ_PATH" | sed 's:/*$::')
         [ -z "$REQ_PATH" ] && REQ_PATH="/"
         case "$REQ_PATH" in
-            /*) ;;
-            *) echo '{"status":"error","message":"Folder path must start with /"}'; exit 0 ;;
+            /mnt/pendrive) REQ_PATH="/mnt/storage" ;;
+            /mnt/storage|/mnt/storage/*) ;;
+            *) echo '{"status":"error","message":"Only USB storage paths (/mnt/storage or /mnt/storage/<dev>) are allowed"}'; exit 0 ;;
         esac
         if [ ! -d "$REQ_PATH" ]; then
-            case "$REQ_PATH" in
-                /mnt/*|/tmp/*) mkdir -p "$REQ_PATH" 2>/dev/null || true ;;
-            esac
+            mkdir -p "$REQ_PATH" 2>/dev/null || true
         fi
         if [ ! -d "$REQ_PATH" ]; then
-            echo '{"status":"error","message":"Selected folder does not exist on the router"}'; exit 0
+            echo '{"status":"error","message":"Selected USB folder does not exist"}'; exit 0
         fi
-        if [ "$REQ_PATH" = "/mnt/storage" ] || [ "$REQ_PATH" = "/mnt/pendrive" ]; then
+        if [ "$REQ_PATH" = "/mnt/storage" ]; then
             jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
         else
             jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":true,"force_local":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
@@ -438,19 +868,35 @@ if [ "$ACTION" = "dufs_set" ]; then
     fi
 
     if [ "$AUTH_ACT" = "clear" ] || [ "$AUTH_ACT" = "open" ]; then
-        jq '. + {"user":"","pass":"","has_auth":false,"allow_open":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        type sync_storage_guest >/dev/null 2>&1 && sync_storage_guest true || {
+            jq '. + {"allow_open":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        }
     elif [ "$AUTH_ACT" = "reset_default" ]; then
         DEF_KEY=$(type get_or_init_storage_key >/dev/null 2>&1 && get_or_init_storage_key || echo "")
-        [ -n "$DEF_KEY" ] && jq --arg p "$DEF_KEY" '. + {"user":"maxnet","pass":$p,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        [ -n "$DEF_KEY" ] && {
+            type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "maxnet" "$DEF_KEY" 0 1 || {
+                NEW_QT=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
+                jq --arg p "$DEF_KEY" --arg qt "$NEW_QT" '. + {"user":"maxnet","pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            }
+        }
     elif [ "$AUTH_ACT" = "set" ] || echo "$POST_DATA" | jq -e '((.pass // "") | length) > 0' >/dev/null 2>&1; then
         NEW_U=$(echo "$POST_DATA" | jq -r '.user // "maxnet"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
         NEW_P=$(echo "$POST_DATA" | jq -r '.pass // empty' 2>/dev/null)
         [ -n "$NEW_U" ] || NEW_U="maxnet"
         if [ -z "$NEW_P" ]; then
-            echo '{"status":"error","message":"Password is required to protect Dufs WebDAV"}'
+            echo '{"status":"error","message":"Password is required to protect Personal Cloud & Samba"}'
             exit 0
         fi
-        jq --arg u "$NEW_U" --arg p "$NEW_P" '. + {"user":$u,"pass":$p,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "$NEW_U" "$NEW_P" 1 1 || {
+            NEW_QT=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
+            jq --arg u "$NEW_U" --arg p "$NEW_P" --arg qt "$NEW_QT" '. + {"user":$u,"pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        }
+    elif echo "$POST_DATA" | jq -e 'has("allow_open")' >/dev/null 2>&1; then
+        REQ_OPEN=$(echo "$POST_DATA" | jq -r 'if .allow_open == true then "true" else "false" end' 2>/dev/null)
+        type sync_storage_guest >/dev/null 2>&1 && sync_storage_guest "$REQ_OPEN" || true
+    fi
+    if echo "$POST_DATA" | jq -e 'has("allow_upload") or has("allow_delete")' >/dev/null 2>&1; then
+        [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
     fi
 
     # Track explicit manual disable separately so plugging in new USB still works smartly

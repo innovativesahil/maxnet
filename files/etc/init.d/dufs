@@ -20,26 +20,38 @@ start_service() {
         CUSTOM_PATH=$(jq -r 'if .custom_path == true then true else false end' "$CONF_FILE" 2>/dev/null)
     fi
     [ -n "$PATH_CFG" ] || PATH_CFG="/mnt/storage"
-    if [ "$CUSTOM_PATH" != "true" ] && [ "$PATH_CFG" != "/mnt/storage" ] && [ "$PATH_CFG" != "/mnt/pendrive" ]; then
-        CUSTOM_PATH=true
-    fi
+    # Restrict shared folder strictly to external USB storage under /mnt/storage or /mnt/storage/<dev>
+    case "$PATH_CFG" in
+        /mnt/storage|/mnt/storage/*) ;;
+        /mnt/pendrive|*)
+            PATH_CFG="/mnt/storage"
+            CUSTOM_PATH=false
+            [ -f "$CONF_FILE" ] && jq '. + {path:"/mnt/storage",custom_path:false}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            ;;
+    esac
 
-    if [ "$CUSTOM_PATH" = "true" ]; then
+    EXT_MOUNT=$(awk '($2 == "/mnt/storage" || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
+    MOUNT_COUNT=$(awk '(index($2, "/mnt/storage/") == 1) { c++ } END { print c+0 }' /proc/mounts)
+    EJECTED_PRESENT=""
+    for ef in /tmp/maxnet_ejected_*; do
+        [ -e "$ef" ] && { EJECTED_PRESENT=1; break; }
+    done
+
+    if [ "$CUSTOM_PATH" = "true" ] && [ -n "$PATH_CFG" ]; then
         PATH_DIR="$PATH_CFG"
         [ -d "$PATH_DIR" ] || mkdir -p "$PATH_DIR" 2>/dev/null || return 0
     else
-        # Auto USB mode: use mounted external drive if present; otherwise fallback if enabled for local folder
-        EXT_MOUNT=$(awk '($2 == "/mnt/pendrive" || $2 == "/mnt/storage" || $2 ~ /^\/mnt\/sd[a-z][0-9]*$/ || index($2, "/mnt/storage/") == 1) { print $2; exit }' /proc/mounts)
-        if [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; then
-            PATH_DIR="$EXT_MOUNT"
-            if [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
-                ENABLED=true
-                jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-            fi
+        # Always expose unified /mnt/storage root (TP-Link/Asus style: /sda, /sdb1, ...)
+        if { [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; } || [ -n "$EJECTED_PRESENT" ]; then
+            PATH_DIR="/mnt/storage"
         else
             FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
             [ "$FORCE_LOCAL" = "true" ] || return 0
-            PATH_DIR="$PATH_CFG"
+            PATH_DIR="/mnt/storage"
+        fi
+        if [ -n "$EXT_MOUNT" ] && [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
+            ENABLED=true
+            jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
         fi
     fi
 
@@ -47,6 +59,11 @@ start_service() {
 
     PORT=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null)
     case "$PORT" in ''|*[!0-9]*) PORT=5000 ;; esac
+    BACKEND_PORT=$((PORT + 1))
+    while [ "$BACKEND_PORT" -eq 80 ] || [ "$BACKEND_PORT" -eq 443 ] || [ "$BACKEND_PORT" -eq 7681 ] || [ "$BACKEND_PORT" -eq 7682 ] || [ "$BACKEND_PORT" -eq 8080 ]; do
+        BACKEND_PORT=$((BACKEND_PORT + 10))
+    done
+    [ "$BACKEND_PORT" -gt 65535 ] && BACKEND_PORT=18501
     ALLOW_UPLOAD=$(jq -r 'if .allow_upload == false then false else true end' "$CONF_FILE" 2>/dev/null)
     ALLOW_DELETE=$(jq -r 'if .allow_delete == false then false else true end' "$CONF_FILE" 2>/dev/null)
     USER=$(jq -r '.user // empty' "$CONF_FILE" 2>/dev/null)
@@ -60,21 +77,15 @@ start_service() {
         type get_or_init_storage_key >/dev/null 2>&1 && PASS=$(get_or_init_storage_key) && USER="${USER:-maxnet}"
     fi
 
-    if [ "$ALLOW_UPLOAD" = "true" ] && [ "$ALLOW_DELETE" = "true" ]; then
-        FLAGS="--enable-cors --allow-upload --allow-delete --allow-search"
-        PERM_MODE="rw"
-    elif [ "$ALLOW_UPLOAD" = "true" ]; then
-        FLAGS="--enable-cors --allow-upload --allow-search"
-        PERM_MODE="rw"
-    else
-        FLAGS="--enable-cors --allow-search"
-        PERM_MODE="ro"
-    fi
+    FLAGS="--enable-cors --allow-search"
+    PERM_MODE="ro"
+    [ "$ALLOW_UPLOAD" = "true" ] && { FLAGS="$FLAGS --allow-upload"; PERM_MODE="rw"; }
+    [ "$ALLOW_DELETE" = "true" ] && { FLAGS="$FLAGS --allow-delete"; PERM_MODE="rw"; }
 
     mkdir -p "$PATH_DIR"
     procd_open_instance
-    procd_set_param command /usr/bin/dufs "$PATH_DIR"
-    procd_append_param command -p "$PORT"
+    # Bind dufs exclusively on loopback; maxnet_wsd terminates TLS + HttpOnly cookie auth + CSP sandbox on public :$PORT
+    procd_set_param command /usr/bin/dufs "$PATH_DIR" -b 127.0.0.1 -p "$BACKEND_PORT"
     for f in $FLAGS; do
         procd_append_param command "$f"
     done
@@ -88,4 +99,21 @@ start_service() {
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
+
+    if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        type sync_dufs_firewall_rule >/dev/null 2>&1 && sync_dufs_firewall_rule true "$PORT" || true
+    fi
+}
+
+stop_service() {
+    if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        local d_en="false" d_pt="5000"
+        if [ -f "$CONF_FILE" ] && command -v jq >/dev/null 2>&1; then
+            d_en=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null || echo false)
+            d_pt=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null || echo 5000)
+        fi
+        [ "$d_en" != "true" ] && type sync_dufs_firewall_rule >/dev/null 2>&1 && sync_dufs_firewall_rule false "$d_pt" || true
+    fi
 }

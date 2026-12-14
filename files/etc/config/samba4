@@ -8,8 +8,8 @@ config samba
 	option disable_netbios '1'
 
 config sambashare 'pendrive'
-	option name 'Pendrive'
-	option path '/mnt/pendrive'
+	option name 'USB-Storage'
+	option path '/mnt/storage'
 	option read_only 'no'
 	option guest_ok 'no'
 	option users 'root'

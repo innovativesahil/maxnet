@@ -186,7 +186,119 @@ for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
 done
 PORTS_JSON="${PORTS_JSON}]"
 
-# 6. System Uptime & Kernel
+# 6. Network & IP Information (Runtime LAN, WAN, Subnets, IPv4 & Public IPv6)
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+
+OP_MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+[ -n "$OP_MODE" ] || OP_MODE="router"
+LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || ip -4 addr show dev br-lan 2>/dev/null | awk '/inet / {sub(/\/.*/,"",$2); print $2; exit}')
+[ -n "$LAN_IP" ] || LAN_IP=""
+LAN_PFX=$(type get_runtime_lan_prefix >/dev/null 2>&1 && get_runtime_lan_prefix "$LAN_IP" || echo 24)
+LAN_MASK=$(type prefix_to_mask >/dev/null 2>&1 && prefix_to_mask "$LAN_PFX" || echo "255.255.255.0")
+LAN_CIDR=$(type get_runtime_lan_cidr >/dev/null 2>&1 && get_runtime_lan_cidr "$LAN_MASK" "$LAN_IP" || echo "")
+
+DEF_V4_ROUTE=$(ip -4 route show default 2>/dev/null | head -n 1)
+WAN_DEV=$(printf '%s\n' "$DEF_V4_ROUTE" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+GW_V4=$(printf '%s\n' "$DEF_V4_ROUTE" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+WAN_IPV4=""
+[ -n "$WAN_DEV" ] && WAN_IPV4=$(ip -4 addr show dev "$WAN_DEV" 2>/dev/null | awk '/inet / {sub(/\/.*/,"",$2); print $2; exit}')
+
+PUBLIC_IPV4=""
+if [ -n "$WAN_IPV4" ]; then
+    case "$WAN_IPV4" in
+        10.*|192.168.*|127.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+        *) PUBLIC_IPV4="$WAN_IPV4" ;;
+    esac
+fi
+if [ -z "$PUBLIC_IPV4" ]; then
+    PUB_CACHE="/tmp/.maxnet_pub_ipv4_cache"
+    NOW_EPOCH=$(date +%s 2>/dev/null || echo 0)
+    CACHED_TS=0
+    CACHED_VAL=""
+    if [ -s "$PUB_CACHE" ]; then
+        CACHED_TS=$(awk 'NR==1 {print int($1)}' "$PUB_CACHE" 2>/dev/null || echo 0)
+        CACHED_VAL=$(awk 'NR==2 {print $1}' "$PUB_CACHE" 2>/dev/null || echo "")
+    fi
+    if [ -n "$CACHED_VAL" ] && [ "$NOW_EPOCH" -gt 0 ] && [ "$((NOW_EPOCH - CACHED_TS))" -lt 120 ] 2>/dev/null; then
+        PUBLIC_IPV4="$CACHED_VAL"
+    elif command -v curl >/dev/null 2>&1; then
+        PUBLIC_IPV4=$(curl -4 -fsS --max-time 2 https://api4.ipify.org 2>/dev/null | tr -cd '0-9.')
+        case "$PUBLIC_IPV4" in
+            *.*.*.*) ;;
+            *) PUBLIC_IPV4=$(curl -4 -fsS --max-time 2 https://ifconfig.me/ip 2>/dev/null | tr -cd '0-9.') ;;
+        esac
+        case "$PUBLIC_IPV4" in
+            *.*.*.*)
+                printf '%s\n%s\n' "$NOW_EPOCH" "$PUBLIC_IPV4" > "$PUB_CACHE" 2>/dev/null || true
+                ;;
+            *)
+                PUBLIC_IPV4="$CACHED_VAL"
+                ;;
+        esac
+    fi
+fi
+
+PUBLIC_IPV6=$(type get_runtime_public_ipv6 >/dev/null 2>&1 && get_runtime_public_ipv6 || true)
+GW_V6=$(ip -6 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+[ -z "$GW_V6" ] && [ -n "$PUBLIC_IPV6" ] && GW_V6=$(ip -6 route show 2>/dev/null | awk '/via fe80:/ {for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}' | head -n 1)
+
+LAN_IPV6_ULA=$(ip -6 addr show dev br-lan scope global 2>/dev/null | awk '/inet6 f[cd][0-9a-f:]+/ {sub(/\/.*/,"",$2); print $2; exit}')
+LAN_SUBNETS_JSON=$(jq -cn \
+    --arg ip "${LAN_IP:-}" \
+    --arg mask "${LAN_MASK:-255.255.255.0}" \
+    --arg cidr "${LAN_CIDR:-}" \
+    --arg pfx "${LAN_PFX:-24}" \
+    --arg iface "br-lan" \
+    --arg mode "$OP_MODE" \
+    '
+    (if ($cidr != "") then [{interface:$iface, role:$mode, ip:$ip, netmask:$mask, prefix:($pfx|tonumber), cidr:$cidr}] else [] end)
+    ' 2>/dev/null || echo '[]')
+
+# Append any extra non-loopback local LAN subnets (e.g. secondary IPv4 aliases / PPPoE server pool)
+EXTRA_SUBNETS=$(ip -4 -o addr show 2>/dev/null | awk -v prim="$LAN_IP" '
+    $2 ~ /^(br-lan|ppp|tun|eth)/ && $2 != "lo" {
+        split($4, a, "/")
+        if (a[1] == prim || a[1] == "" || a[1] ~ /^127\./) next
+        if ($2 == "usb0" || $2 ~ /^wan/ || $2 ~ /-sta/) next
+        printf "%s\t%s\t%s\n", $2, a[1], a[2]
+    }' | while IFS='	' read -r e_if e_ip e_pfx; do
+        [ -n "$e_ip" ] || continue
+        e_cidr=$(ipv4_calc_cidr "$e_ip" "${e_pfx:-24}" 2>/dev/null)
+        e_mask=$(prefix_to_mask "${e_pfx:-24}" 2>/dev/null)
+        printf '{"interface":"%s","role":"subnet","ip":"%s","netmask":"%s","prefix":%s,"cidr":"%s"}\n' "$e_if" "$e_ip" "$e_mask" "${e_pfx:-24}" "$e_cidr"
+    done | jq -cs '.' 2>/dev/null || echo '[]')
+if [ -n "$EXTRA_SUBNETS" ] && [ "$EXTRA_SUBNETS" != "[]" ]; then
+    LAN_SUBNETS_JSON=$(printf '%s\n%s\n' "$LAN_SUBNETS_JSON" "$EXTRA_SUBNETS" | jq -cs '.[0] + .[1] | unique_by(.cidr)' 2>/dev/null || echo "$LAN_SUBNETS_JSON")
+fi
+
+# Collect all Global IPv6 addresses & routed /64 prefixes cleanly
+V6_GLOBAL_LIST=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ {print $2}' | awk '!seen[$0]++' | jq -R . 2>/dev/null | jq -cs '.' 2>/dev/null || echo '[]')
+V6_PREFIX_LIST=$(ip -6 route show 2>/dev/null | awk '/^[23][0-9a-f:]+\/[0-9]+/ {print $1}' | awk '!seen[$0]++' | jq -R . 2>/dev/null | jq -cs '.' 2>/dev/null || echo '[]')
+
+DNS_V4_LIST=$(awk '/^nameserver/ {print $2}' /tmp/resolv.conf.auto /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | grep -E '^[0-9.]+$' | awk '!seen[$0]++' | jq -R . 2>/dev/null | jq -cs '.' 2>/dev/null || echo '[]')
+DNS_V6_LIST=$(awk '/^nameserver/ {print $2}' /tmp/resolv.conf.auto /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | grep ':' | awk '!seen[$0]++' | jq -R . 2>/dev/null | jq -cs '.' 2>/dev/null || echo '[]')
+
+NETWORK_INFO_JSON=$(jq -cn \
+    --arg mode "$OP_MODE" \
+    --arg pub_v4 "${PUBLIC_IPV4:-}" \
+    --arg pub_v6 "${PUBLIC_IPV6:-}" \
+    --arg wan_v4 "${WAN_IPV4:-}" \
+    --arg wan_dev "${WAN_DEV:-}" \
+    --arg lan_ip "${LAN_IP:-}" \
+    --arg lan_mask "${LAN_MASK:-}" \
+    --arg lan_cidr "${LAN_CIDR:-}" \
+    --arg lan_ula "${LAN_IPV6_ULA:-}" \
+    --arg gw_v4 "${GW_V4:-}" \
+    --arg gw_v6 "${GW_V6:-}" \
+    --arg lan_mac "$(cat /sys/class/net/br-lan/address 2>/dev/null || echo '')" \
+    --argjson subnets "${LAN_SUBNETS_JSON:-[]}" \
+    --argjson v6_addrs "${V6_GLOBAL_LIST:-[]}" \
+    --argjson v6_prefixes "${V6_PREFIX_LIST:-[]}" \
+    --argjson dns_v4 "${DNS_V4_LIST:-[]}" \
+    --argjson dns_v6 "${DNS_V6_LIST:-[]}" \
+    '{mode:$mode, public_ipv4:$pub_v4, public_ipv6:$pub_v6, wan_ipv4:$wan_v4, wan_dev:$wan_dev, lan_ipv4:$lan_ip, lan_netmask:$lan_mask, lan_cidr:$lan_cidr, lan_ipv6_ula:$lan_ula, gateway_v4:$gw_v4, gateway_v6:$gw_v6, lan_mac:$lan_mac, subnets:$subnets, ipv6_global_addrs:$v6_addrs, ipv6_prefixes:$v6_prefixes, dns_v4:$dns_v4, dns_v6:$dns_v6}' 2>/dev/null || echo '{}')
+
+# 7. System Uptime & Kernel
 UPTIME_SEC=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
 UP_D=$((UPTIME_SEC / 86400))
 UP_H=$(((UPTIME_SEC % 86400) / 3600))
@@ -251,6 +363,7 @@ cat << JSON_END
   },
   "thermals": ${THERMAL_JSON},
   "storage": ${STORAGE_JSON},
-  "ports": ${PORTS_JSON}
+  "ports": ${PORTS_JSON},
+  "network": ${NETWORK_INFO_JSON}
 }
 JSON_END

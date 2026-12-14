@@ -89,3 +89,70 @@ ensure_storage_default_credentials() {
         }
     fi
 }
+
+sync_storage_credentials() {
+    local uname="${1:-$DEFAULT_STORAGE_USER}" upass="$2" is_custom="${3:-1}" skip_dufs_restart="${4:-0}"
+    local qt smb_en dufs_en
+    [ -n "$uname" ] || uname="$DEFAULT_STORAGE_USER"
+    [ -n "$upass" ] || return 1
+
+    ensure_storage_system_user "$uname"
+    mkdir -p /etc/samba 2>/dev/null || true
+    if command -v smbpasswd >/dev/null 2>&1; then
+        printf '%s\n%s\n' "$upass" "$upass" | smbpasswd -s -a "$uname" >/dev/null 2>&1 || true
+    fi
+    uci -q set samba4.pendrive.users="$uname"
+    uci -q set samba4.pendrive.guest_ok="no"
+    uci -q set samba4.pendrive.force_root="1"
+    uci commit samba4 2>/dev/null || true
+
+    printf '%s\n' "$is_custom" > /etc/maxnet_smb_custom 2>/dev/null || true
+    jq -cn --arg u "$uname" --arg p "$upass" --argjson custom "$([ "$is_custom" = "1" ] && echo true || echo false)" \
+        '{username:$u,password:$p,custom:$custom}' > /etc/maxnet_smb.json.tmp 2>/dev/null && \
+        chmod 600 /etc/maxnet_smb.json.tmp 2>/dev/null && mv -f /etc/maxnet_smb.json.tmp /etc/maxnet_smb.json 2>/dev/null || true
+
+    qt=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
+    if [ ! -f "$DUFS_CONF_FILE" ] || ! jq -e 'type=="object"' "$DUFS_CONF_FILE" >/dev/null 2>&1; then
+        jq -cn --arg u "$uname" --arg p "$upass" --arg qt "$qt" \
+            '{status:"ok",enabled:true,port:5000,path:"/mnt/storage",allow_upload:true,allow_delete:true,user:$u,pass:$p,quick_token:$qt,has_auth:true,allow_open:false,manual_disabled:false}' \
+            > "${DUFS_CONF_FILE}.tmp" && chmod 600 "${DUFS_CONF_FILE}.tmp" 2>/dev/null && mv -f "${DUFS_CONF_FILE}.tmp" "$DUFS_CONF_FILE"
+    else
+        jq --arg u "$uname" --arg p "$upass" --arg qt "$qt" \
+            '. + {user:$u,pass:$p,quick_token:$qt,has_auth:true,allow_open:false}' "$DUFS_CONF_FILE" \
+            > "${DUFS_CONF_FILE}.tmp" 2>/dev/null && chmod 600 "${DUFS_CONF_FILE}.tmp" 2>/dev/null && mv -f "${DUFS_CONF_FILE}.tmp" "$DUFS_CONF_FILE"
+    fi
+
+    [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+    smb_en=$(uci -q get samba4.@samba[0].enabled 2>/dev/null || echo "0")
+    if [ "$smb_en" = "1" ] && [ -x /etc/init.d/samba4 ]; then
+        /etc/init.d/samba4 restart >/dev/null 2>&1 || /etc/init.d/samba4 start >/dev/null 2>&1 || true
+    fi
+    if [ "$skip_dufs_restart" != "1" ] && [ -x /etc/init.d/dufs ]; then
+        dufs_en=$(jq -r 'if .enabled == true then "true" else "false" end' "$DUFS_CONF_FILE" 2>/dev/null || echo "false")
+        [ "$dufs_en" = "true" ] && /etc/init.d/dufs restart >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+sync_storage_guest() {
+    local req="${1:-false}" guest_ok="no" allow_open="false" u_cur p_cur has_auth="false"
+    case "$req" in
+        true|1|yes) guest_ok="yes"; allow_open="true" ;;
+        *) guest_ok="no"; allow_open="false" ;;
+    esac
+
+    uci -q set samba4.pendrive.guest_ok="$guest_ok"
+    uci commit samba4 2>/dev/null || true
+
+    if [ -f "$DUFS_CONF_FILE" ] && jq -e 'type=="object"' "$DUFS_CONF_FILE" >/dev/null 2>&1; then
+        u_cur=$(jq -r '.user // ""' "$DUFS_CONF_FILE" 2>/dev/null || echo "")
+        p_cur=$(jq -r '.pass // ""' "$DUFS_CONF_FILE" 2>/dev/null || echo "")
+        [ -n "$u_cur" ] && [ -n "$p_cur" ] && has_auth="true"
+        jq --argjson ao "$allow_open" --argjson ha "$has_auth" \
+            '. + {allow_open:$ao,has_auth:$ha}' "$DUFS_CONF_FILE" \
+            > "${DUFS_CONF_FILE}.tmp" 2>/dev/null && chmod 600 "${DUFS_CONF_FILE}.tmp" 2>/dev/null && mv -f "${DUFS_CONF_FILE}.tmp" "$DUFS_CONF_FILE"
+    fi
+
+    [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+    return 0
+}

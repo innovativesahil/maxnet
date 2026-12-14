@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	wsPort     = ":7682"
-	wsGUID     = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	wsPort      = ":7682"
+	wsGUID      = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	firmwareVer = "v2.2.63"
 )
 
@@ -632,24 +632,14 @@ func main() {
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
 	http.HandleFunc("/ws/terminal", handleTerminalWebSocket)
-	http.HandleFunc("/files/stream", handleFileStream)
-	http.HandleFunc("/files/zip", handleFileZip)
-	http.HandleFunc("/files/info", handleFileInfo)
-	http.HandleFunc("/files/transfer", handleFileTransfer)
-	http.HandleFunc("/files/session", handleFileSession)
-	http.HandleFunc("/files/hash", handleFileHash)
-	http.HandleFunc("/files/trash/list", handleFileTrashList)
-	http.HandleFunc("/files/trash/move", handleFileTrashMove)
-	http.HandleFunc("/files/trash/restore", handleFileTrashRestore)
-	http.HandleFunc("/files/trash/purge", handleFileTrashPurge)
-	http.HandleFunc("/files/share", handleFileShare)
-	http.HandleFunc("/s/", handlePublicShareDownload)
+	registerStorageRoutes(http.DefaultServeMux)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()
 	go startMeshAutoDiscoveryLoop()
 	go startUSBADBProxy()
 	go startIPv6NDPManager()
+	go startIPv4RepeaterManager()
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -706,6 +696,7 @@ func main() {
 	tlsCfg := newDynamicTLSConfig()
 	go startTerminalServer(tlsCfg)
 	go startUnifiedWebFrontends(tlsCfg)
+	go startStorageProxy(tlsCfg)
 	if _, certErr := getDynamicCertificate(nil); certErr == nil {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
 	} else {

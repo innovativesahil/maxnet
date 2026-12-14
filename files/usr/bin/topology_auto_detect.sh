@@ -70,28 +70,37 @@ case "$OP_MODE" in
   *) OP_MODE="router" ;;
 esac
 
-# Read Mesh Peers from RAM cache first (zero TCP overhead on background rebuilds)
-if [ "$OP_MODE" = "router" ] || [ "$OP_MODE" = "wisp" ]; then
-  if [ "$RAM_ONLY" -eq 1 ] && [ -s /tmp/maxnet_mesh_peers_cache.json ] && jq -e '.devices | type == "array"' /tmp/maxnet_mesh_peers_cache.json >/dev/null 2>&1; then
-    cp -f /tmp/maxnet_mesh_peers_cache.json "$MESH_TMP"
-  else
-    curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" > "$MESH_TMP" 2>/dev/null || echo '{"devices":[]}' > "$MESH_TMP"
-    jq -e '.devices | type == "array"' "$MESH_TMP" >/dev/null 2>&1 || echo '{"devices":[]}' > "$MESH_TMP"
-  fi
+# Read MAXNET Peers from RAM cache first (zero TCP overhead on background rebuilds)
+if [ "$RAM_ONLY" -eq 1 ] && [ -s /tmp/maxnet_mesh_peers_cache.json ] && jq -e '.devices | type == "array"' /tmp/maxnet_mesh_peers_cache.json >/dev/null 2>&1; then
+  cp -f /tmp/maxnet_mesh_peers_cache.json "$MESH_TMP"
 else
-  echo '{"devices":[]}' > "$MESH_TMP"
+  curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" > "$MESH_TMP" 2>/dev/null || echo '{"devices":[]}' > "$MESH_TMP"
+  jq -e '.devices | type == "array"' "$MESH_TMP" >/dev/null 2>&1 || echo '{"devices":[]}' > "$MESH_TMP"
 fi
 
-# Extract all MACs owned downstream by remote Mesh Nodes/APs (wireless stations + non-uplink wired clients)
-jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap") and .online == true) | .telemetry.wifi_stations[]? | (.mac // "" | ascii_downcase)' "$MESH_TMP" 2>/dev/null | sort -u > "$AP_WIFI_MACS_FILE"
-jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap") and .online == true) | .telemetry.local_topology.wired_clients[]? | (.mac // "" | ascii_downcase)' "$MESH_TMP" 2>/dev/null | sort -u > "$AP_WIRED_MACS_FILE"
+# Extract all MACs & IPs owned downstream by remote MAXNET Peers (wireless stations + non-uplink wired clients)
+AP_OWNED_IPS_FILE="$TMP_DIR/ap_owned_ips.txt"
+> "$AP_OWNED_IPS_FILE"
+jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and .online == true) | .telemetry.wifi_stations[]? | (.mac // "" | ascii_downcase)' "$MESH_TMP" 2>/dev/null | sort -u > "$AP_WIFI_MACS_FILE"
+jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and .online == true) | .telemetry.local_topology.wired_clients[]? | (.mac // "" | ascii_downcase)' "$MESH_TMP" 2>/dev/null | sort -u > "$AP_WIRED_MACS_FILE"
 cat "$AP_WIFI_MACS_FILE" "$AP_WIRED_MACS_FILE" 2>/dev/null | sort -u > "$AP_OWNED_MACS_FILE"
+jq -r '.devices[]? | select(.online == true) | ((.telemetry.wifi_stations[]?.ip // empty), (.telemetry.local_topology.wired_clients[]?.ip // empty))' "$MESH_TMP" 2>/dev/null | grep -E '^[0-9]+\.' | sort -u > "$AP_OWNED_IPS_FILE"
 
 MESH_TSV_TMP="$TMP_DIR/mesh_nodes.tsv"
 HIST_TSV_TMP="$TMP_DIR/hist.tsv"
 > "$MESH_TSV_TMP"
 > "$HIST_TSV_TMP"
-jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap") and (.device_id // "") != "") | [(.device_id | ascii_downcase), (.telemetry.lan_ip // .ip // ""), (.telemetry.hostname // .hostname // "MAXNET-NODE"), (if .online == true then "1" else "0" end)] | @tsv' "$MESH_TMP" 2>/dev/null > "$MESH_TSV_TMP"
+jq -r --arg self_mac "$LAN_MAC" '
+  .devices[]? |
+  select((.device_id // "") != "" and ((.device_id | ascii_downcase) != $self_mac)) |
+  [
+    (.device_id | ascii_downcase),
+    (.telemetry.lan_ip // .ip // ""),
+    (.telemetry.hostname // .hostname // "MAXNET-NODE"),
+    (if .online == true then "1" else "0" end),
+    (.mode // "mesh_node"),
+    ((.sta_macs // .telemetry.sta_macs // []) | map(ascii_downcase) | join(","))
+  ] | @tsv' "$MESH_TMP" 2>/dev/null > "$MESH_TSV_TMP"
 jq -r '.nodes // {} | to_entries[] | [(.key | ascii_downcase), (.value.role // ""), ((.value.role_cnt // 1)|tostring), ((.value.last_seen // 0)|tostring)] | @tsv' "$HIST_FILE" 2>/dev/null > "$HIST_TSV_TMP"
 
 awk -F'\t' '$2 != "" { printf "%s %s %s\n", $1, $2, ($3 == "" ? "MAXNET-NODE" : $3) }' "$MESH_TSV_TMP" >> "$CAND_FILE"
@@ -131,7 +140,7 @@ if which iwinfo >/dev/null 2>&1; then
   for wdev in $(iwinfo 2>/dev/null | grep -o '^[a-zA-Z0-9_-]*'); do
     iwinfo "$wdev" assoclist 2>/dev/null | awk '/[0-9a-fA-F:]{17}/ {print tolower($1)}' >> "$WIFI_MACS_FILE"
   done
-  sort -u "$WIFI_MACS_FILE" -o "$WIFI_MACS_FILE" 2>/dev/null || true
+  sort -u "$WIFI_MACS_FILE" > "${WIFI_MACS_FILE}.tmp" 2>/dev/null && mv -f "${WIFI_MACS_FILE}.tmp" "$WIFI_MACS_FILE" || true
 fi
 
 # 4. Single-pass candidate & name aggregation (O(N), zero per-host subshell loops)
@@ -152,13 +161,24 @@ NAMES_MAP_TMP="$TMP_DIR/names_map.tsv"
 
 awk -v lan_ip="$LAN_IP" '
   FILENAME == ARGV[1] {
-    # mesh_nodes.tsv: mac ip name online
+    # mesh_nodes.tsv: mac ip name online mode sta_macs
     split($0, f, "\t");
-    m = tolower(f[1]); ip = f[2]; nm = f[3];
+    m = tolower(f[1]); ip = f[2]; nm = f[3]; stas = tolower(f[6]);
     if (m != "" && ip != "") {
       mac_ip[m] = ip; ip_mac[ip] = m;
       if (nm != "" && nm != "Device") { mac_name[m] = nm; ip_name[ip] = nm; }
       seen_mac[m] = 1;
+    }
+    if (stas != "" && ip != "") {
+      n_s = split(stas, sa, ",");
+      for (si = 1; si <= n_s; si++) {
+        sm = sa[si];
+        if (sm != "") {
+          mac_ip[sm] = ip;
+          if (nm != "" && nm != "Device") mac_name[sm] = nm;
+          seen_mac[sm] = 1;
+        }
+      }
     }
     next;
   }
@@ -272,12 +292,15 @@ while read -r mac ip name; do
   [ -z "$ip" ] || [ -z "$mac" ] && continue
   [ "$ip" = "$LAN_IP" ] && continue
 
-  # Exclude every remote Mesh Node wireless station and downstream wired host so they render ONLY under their owning Mesh Node
+  # Exclude every remote MAXNET Peer wireless station and downstream wired host so they render ONLY under their owning peer router
   if grep -qxF "$mac" "$AP_OWNED_MACS_FILE" 2>/dev/null; then
     continue
   fi
 
-  mesh_line=$(awk -F'\t' -v ip="$ip" -v mac="$mac" '($1==mac || $2==ip) {print $0; exit}' "$MESH_TSV_TMP")
+  mesh_line=$(awk -F'\t' -v ip="$ip" -v mac="$mac" '($1==mac || $2==ip || index(","tolower($6)",", ","mac",")>0) {print $0; exit}' "$MESH_TSV_TMP")
+  if [ -z "$mesh_line" ] && grep -qxF "$ip" "$AP_OWNED_IPS_FILE" 2>/dev/null; then
+    continue
+  fi
   is_maxnet_ap=false
   mesh_online_cached=false
   if [ -n "$mesh_line" ]; then
@@ -356,9 +379,9 @@ while read -r mac ip name; do
   oui_prefix=$(echo "$mac" | cut -c1-8)
   vendor="Unknown"
   case "$oui_prefix" in
-    "00:11:32") vendor="Synology Inc." ;;
-    "b0:b2:1c") vendor="Espressif Inc." ;;
-    "f8:59:71") vendor="Intel Corporate" ;;
+    00:11:32) vendor="Synology Inc." ;;
+    b0:b2:1c|24:0a:c4|30:ae:a4|84:f3:eb|bc:dd:c2|a0:20:a6|5c:cf:7f|dc:4f:22|ec:fa:bc|c8:2b:96|48:3f:da|e8:db:84|cc:50:e3) vendor="Espressif Inc." ;;
+    f8:59:71) vendor="Intel Corporate" ;;
   esac
 
   has_web=false
@@ -404,8 +427,11 @@ while read -r mac ip name; do
   device_type="client"
   is_end_host=false
   case "$name_lower" in
-    *homedrive*|*nas*|*synology*|*espled*|*esp32*|*maxos*|*workstation*|*desktop*|*laptop*|*macbook*|*poco*|*iphone*|*android*|*redmi*|*xiaomi*)
-      is_end_host=true
+    *homedrive*|*nas*|*synology*|*qnap*|*truenas*|*esp*|*tasmota*|*wled*|*shelly*|*sonoff*|*tuya*|*plug*|*bulb*|*sensor*|*workstation*|*desktop*|*tower*|*minipc*|*ubuntu*|*fedora*|*debian*|*arch*|*linux*|*windows*|*imac*|*laptop*|*macbook*|*thinkpad*|*phone*|*mobile*|*android*|*iphone*|*ipad*|*galaxy*|*sm-*|*poco*|*redmi*|*xiaomi*|*mi-*|*vivo*|*oppo*|*cph*|*realme*|*rmx*|*oneplus*|*pixel*|*moto*|*iqoo*|*infinix*|*tecno*|*nothing*|*honor*|*huawei*|*nokia*|*xperia*|*os)
+      case "$name_lower" in
+        *router*|*gateway*|*switch*|*ap) ;;
+        *) is_end_host=true ;;
+      esac
       ;;
   esac
   if [ "$vendor" = "Synology Inc." ] || [ "$vendor" = "Espressif Inc." ]; then
@@ -543,6 +569,7 @@ FINAL_JSON=$(jq -n \
   ($root_hw[0] // {}) as $hw_ports |
 
   ([$mesh_aps[]? | select(.online == true) | .telemetry.wifi_stations[]? | (.mac // "" | ascii_downcase)] | unique) as $all_remote_wifi_macs |
+  ([$mesh_aps[]? | select(.online == true) | ((.telemetry.wifi_stations[]?.ip // empty), (.telemetry.local_topology.wired_clients[]?.ip // empty))] | map(select(. != "")) | unique) as $all_remote_ips |
 
   def resolve_client_ip($mac; $ip):
     ($mac | ascii_downcase) as $m |
@@ -564,8 +591,8 @@ FINAL_JSON=$(jq -n \
     (($d.mac // "") | ascii_downcase) as $dm |
     ($d.ip // "") as $dip |
     ($mesh_aps | map(select(
-      (.mode == "mesh_node" or .mode == "ap") and (
-        ($dm != "" and ((.device_id // "" | ascii_downcase) == $dm)) or
+      (.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and (
+        ($dm != "" and (((.device_id // "" | ascii_downcase) == $dm) or (((.sta_macs // .telemetry.sta_macs // []) | map(ascii_downcase) | index($dm)) != null))) or
         ($dip != "" and ((.telemetry.lan_ip // .ip // "") == $dip or (.ip // "") == $dip))
       )
     )) | first);
@@ -601,19 +628,32 @@ FINAL_JSON=$(jq -n \
     p_id as $pid |
     ($locked_ports | map(select(.id == $pid and (.is_locked == true or .child.is_locked == true))) | first);
 
+  def is_iot_dev(d):
+    d as $d |
+    (($d.name // "") | ascii_downcase) as $l |
+    (($d.vendor // "") | ascii_downcase) as $v |
+    (($v | contains("espressif") or contains("tuya") or contains("shelly")) or
+     ($l | startswith("esp") or contains("esp32") or contains("esp8266") or contains("espressif") or contains("tasmota") or contains("wled") or contains("shelly") or contains("sonoff") or contains("tuya") or contains("zigbee") or contains("smartplug") or contains("sensor") or contains("iot")));
+
+  def is_desktop_or_pc(d):
+    d as $d |
+    (($d.name // "") | ascii_downcase) as $l |
+    ($l | contains("desktop") or contains("workstation") or contains("tower") or contains("server") or contains("proxmox") or contains("homelab") or contains("minipc") or contains("nuc") or contains("imac") or contains("mac-mini") or contains("mac-studio") or contains("laptop") or contains("macbook") or contains("thinkpad") or contains("windows") or contains("ubuntu") or contains("fedora") or contains("debian") or contains("arch") or contains("linux") or contains("manjaro") or contains("cachy") or contains("nixos") or (($l | endswith("os")) and ($l | contains("ios") or contains("harmonyos") or contains("coloros") or contains("hyperos") | not)));
+
   def is_phone_name(d):
     d as $d |
     (($d.mac // "") | ascii_downcase) as $m |
     (($d.name // "") | ascii_downcase) as $l |
-    ((($m | length >= 2) and (($m[1:2]) as $c2 | ($c2 == "2" or $c2 == "6" or $c2 == "a" or $c2 == "e")) and ($d.is_maxnet_ap != true) and (($d.has_web // false) != true) and ($l | contains("maxos") or contains("router") or contains("switch") or contains("gateway") or contains("maxnet") | not)) or
-     ($l | contains("poco") or contains("motorola") or contains("vivo") or contains("oppo") or contains("phone") or contains("mobile") or contains("iphone") or contains("ipad") or contains("galaxy") or contains("pixel") or contains("xiaomi") or contains("redmi") or contains("oneplus") or contains("realme") or contains("iqoo") or contains("nothing") or startswith("sm-") or startswith("cph") or (startswith("v2") and length == 5)));
+    (($d.role // "") == "phone" or ($d.device_type // "") == "phone" or
+     ((($m | length >= 2) and (($m[1:2]) as $c2 | ($c2 == "2" or $c2 == "6" or $c2 == "a" or $c2 == "e")) and ($d.is_maxnet_ap != true) and (($d.has_web // false) != true) and (is_desktop_or_pc($d) | not) and (is_iot_dev($d) | not) and ($l | contains("router") or contains("switch") or contains("gateway") or contains("maxnet") or contains("nas") or contains("synology") or contains("printer") | not)) or
+      ($l | contains("poco") or contains("motorola") or contains("moto") or contains("vivo") or contains("oppo") or contains("phone") or contains("mobile") or contains("android") or contains("iphone") or contains("ipad") or contains("galaxy") or contains("samsung") or contains("pixel") or contains("xiaomi") or contains("redmi") or startswith("mi-") or startswith("mi_") or startswith("sm-") or startswith("cph") or startswith("rmx") or contains("oneplus") or contains("realme") or contains("iqoo") or contains("infinix") or contains("tecno") or contains("itel") or contains("nothing") or contains("huawei") or contains("honor") or contains("nokia") or contains("xperia") or contains("zenfone") or contains("rog-phone") or contains("tablet") or (startswith("v2") and (length >= 4 and length <= 8)))));
 
   def is_end_device_profile(d):
     d as $d |
     (($d.name // "") | ascii_downcase) as $l |
     (($d.vendor // "") == "Synology Inc." or ($d.vendor // "") == "Espressif Inc." or ($d.vendor // "") == "Intel Corporate" or
-     ($d.device_type // "") == "nas" or
-     ($l | contains("homedrive") or contains("synology") or contains("espled") or contains("esp32") or contains("maxos")));
+     ($d.device_type // "") == "nas" or is_iot_dev($d) or is_desktop_or_pc($d) or
+     ($l | contains("homedrive") or contains("synology")));
 
   def is_router_dev(d):
     d as $d |
@@ -633,6 +673,7 @@ FINAL_JSON=$(jq -n \
       name: (if $cname == "Wi-Fi client" then "Wired Client" else $cname end),
       ip: $cip,
       mac: $cm,
+      vendor: ($c.vendor // ""),
       status: (if ($c.is_online == false) then "offline" else "online" end),
       speed_mbps: ($c.speed_mbps // $speed_mbps // 0),
       uplinkPort: $uplink_id
@@ -660,12 +701,14 @@ FINAL_JSON=$(jq -n \
      end) as $raw_ports |
     {
       id: $node_id,
-      type: (if $node_mode == "mesh_node" then "mesh_node" else "ap" end),
+      type: (if $node_mode == "mesh_node" then "mesh_node" elif $node_mode == "repeater" then "repeater" elif $node_mode == "router" then "router" elif $node_mode == "wisp" then "wisp" elif $node_mode == "bridge" then "bridge" else "ap" end),
       mode: $node_mode,
-      name: ($ap.telemetry.hostname // $ap.hostname // $fallback_name // (if $node_mode == "mesh_node" then "Mesh Node" else "Access Point" end)),
-      model: ($ap.model // ""),
+      name: ($ap.telemetry.hostname // $ap.hostname // $fallback_name // (if $node_mode == "mesh_node" then "Mesh Node" elif $node_mode == "repeater" then "Repeater" else "Access Point" end)),
+      model: ($ap.model // $ap.telemetry.model // ""),
       ip: ($ap.telemetry.lan_ip // $ap.ip // $fallback_ip // ""),
       mac: $ap_mac,
+      sta_macs: ($ap.sta_macs // $ap.telemetry.sta_macs // []),
+      paired_to_self: ($ap.paired_to_self // false),
       status: (if ($ap.online // $fallback_online) then "online" else "offline" end),
       confidence: "High",
       uplinkPort: $uplink_id,
@@ -673,9 +716,9 @@ FINAL_JSON=$(jq -n \
       cpu_pct: ($ap.telemetry.cpu_pct // 0),
       ram_pct: ($ap.telemetry.ram_pct // 0),
       temp_c: ($ap.telemetry.temp_c // 0),
-      firmware: ($ap.telemetry.firmware // ""),
-      ap_ip_mode: ($ap.telemetry.ap_ip_mode // "dhcp"),
-      backhaul: ($ap.telemetry.backhaul // null),
+      firmware: ($ap.telemetry.firmware // $ap.firmware // ""),
+      ap_ip_mode: ($ap.telemetry.ap_ip_mode // $ap.ap_ip_mode // "dhcp"),
+      backhaul: ($ap.telemetry.backhaul // $ap.backhaul // null),
       roaming: ($ap.telemetry.roaming // null),
       wifi: ($ap.telemetry.wifi // {}),
       ports: ($raw_ports | map(
@@ -757,6 +800,7 @@ FINAL_JSON=$(jq -n \
         name: $d.name,
         ip: $d.ip,
         mac: $d.mac,
+        vendor: ($d.vendor // ""),
         status: (if $d.is_online then "online" else "offline" end),
         uplinkPort: $port_id
       }
@@ -819,8 +863,8 @@ FINAL_JSON=$(jq -n \
            end
          else
            (if ($devs | map(select(is_router_dev(.))) | length) > 0 then ($devs | map(select(.mac != $rtr_dev.mac))) else $devs end) as $sub_devs |
-           ($sub_devs | map(select((is_phone_name(.) or (((.mac // "") | ascii_downcase) | startswith("b0:b2:1c"))) and (.is_maxnet_ap != true) and (find_mesh_ap(.) == null)))) as $sub_wifi_raw |
-           ($sub_devs | map(select(((is_phone_name(.) or (((.mac // "") | ascii_downcase) | startswith("b0:b2:1c"))) | not) or (.is_maxnet_ap == true) or (find_mesh_ap(.) != null)))) as $sub_wired_all |
+           ($sub_devs | map(select(is_phone_name(.) and (.is_maxnet_ap != true) and (find_mesh_ap(.) == null)))) as $sub_wifi_raw |
+           ($sub_devs | map(select((is_phone_name(.) | not) or (.is_maxnet_ap == true) or (find_mesh_ap(.) != null)))) as $sub_wired_all |
            ($sub_wired_all[:4]) as $sub_wired |
            ($sub_wifi_raw + ($sub_wired_all[4:] // [])) as $sub_wifi |
            {
@@ -859,6 +903,7 @@ FINAL_JSON=$(jq -n \
                    name: .name,
                    ip: .ip,
                    mac: .mac,
+                   vendor: (.vendor // ""),
                    status: "online",
                    band: "5GHz",
                    linkSpeed: "866 Mbps"
@@ -895,28 +940,31 @@ FINAL_JSON=$(jq -n \
 
   ([ $wired_root_ports[] | collect_tree_macs(.child) ] | flatten | map(select(. != "")) | unique) as $placed_macs |
 
-  # Include any wireless-backhaul online Mesh Nodes not yet attached on Ethernet ports as virtual Wi-Fi Mesh child branches
-  ([ $mesh_aps[]? | select(.online == true and (.telemetry.backhaul.type // "") == "wifi") |
+  # Include any wireless-backhaul online MAXNET Peers (Repeater, Mesh Node, AP, WISP) not yet attached on Ethernet ports
+  ([ $mesh_aps[]? | select(.online == true and ((.telemetry.backhaul.type // .backhaul.type // "") == "wifi")) |
      ((.device_id // "" | ascii_downcase) as $wid | select($wid != "" and ($placed_macs | index($wid)) == null))
    ] | to_entries | map(
      .value as $wap |
+     ($wap.mode // "mesh_node") as $wmode |
      ("root-wmesh-" + ((.key + 1)|tostring)) as $wpid |
      {
        id: $wpid,
-       label: ("WiFi Mesh " + ((.key + 1)|tostring)),
+       label: ((if $wmode == "repeater" then "WiFi Repeater " elif $wmode == "wisp" then "WiFi WISP " else "WiFi Mesh " end) + ((.key + 1)|tostring)),
+       short_label: (if $wmode == "repeater" then "Rep" elif $wmode == "wisp" then "WISP" elif $wmode == "ap" then "AP" else "Mesh" end),
        role: "node",
        link_type: "wifi_backhaul",
        link_up: true,
-       speed_mbps: ($wap.telemetry.backhaul.link_mbps // 866),
-       child: build_mesh_node($wap; $wpid; 1; [$lan_mac]; ($wap.hostname // "Mesh Node"); ($wap.telemetry.lan_ip // $wap.ip // ""); $wap.device_id; true)
+       speed_mbps: ($wap.telemetry.backhaul.link_mbps // $wap.backhaul.link_mbps // 866),
+       child: build_mesh_node($wap; $wpid; 1; [$lan_mac]; ($wap.hostname // "MAXNET Node"); ($wap.telemetry.lan_ip // $wap.ip // ""); $wap.device_id; true)
      }
    )) as $wifi_mesh_ports |
 
-  ([ $placed_macs[], ($mesh_aps[]? | (.device_id // "" | ascii_downcase)), $all_remote_wifi_macs[] ] | map(select(. != "")) | unique) as $exclude_from_root_wifi |
+  ([ $placed_macs[], ($mesh_aps[]? | ((.device_id // "" | ascii_downcase), ((.sta_macs // .telemetry.sta_macs // [])[]? | ascii_downcase))), $all_remote_wifi_macs[] ] | map(select(. != "")) | unique) as $exclude_from_root_wifi |
 
   ($all_devs | map(select(
     (.port == "WiFi" or .is_direct_wifi == true) and
-    ((.mac // "" | ascii_downcase) as $wm | ($exclude_from_root_wifi | index($wm)) == null)
+    ((.mac // "" | ascii_downcase) as $wm | ($exclude_from_root_wifi | index($wm)) == null) and
+    ((.ip // "") as $wip | ($all_remote_ips | index($wip)) == null)
   ))) as $wifi_nodes |
 
   {
@@ -951,6 +999,7 @@ FINAL_JSON=$(jq -n \
           name: .name,
           ip: .ip,
           mac: .mac,
+          vendor: (.vendor // ""),
           status: "online",
           confidence: .confidence,
           band: "WiFi",

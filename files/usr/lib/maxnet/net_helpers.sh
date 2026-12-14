@@ -49,6 +49,96 @@ get_runtime_lan_cidr() {
     ipv4_calc_cidr "$ip" "$pfx"
 }
 
+# Detect router's active non-deprecated global unicast (2000::/3) IPv6 address at runtime.
+get_runtime_public_ipv6() {
+    local wan_dev="" cand="" ifc=""
+    wan_dev=$(ip route show default 2>/dev/null | awk 'NR==1 {for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+    [ -z "$wan_dev" ] && wan_dev=$(ip -6 route show default 2>/dev/null | awk 'NR==1 {for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+    for ifc in $wan_dev br-lan $(ls /sys/class/net 2>/dev/null); do
+        [ -n "$ifc" ] && [ -d "/sys/class/net/$ifc" ] || continue
+        case "$ifc" in lo|tailscale*|tun*|tap*|sit*) continue ;; esac
+        cand=$(ip -6 addr show dev "$ifc" scope global -deprecated 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ {sub(/\/.*/,"",$2); print $2; exit}')
+        [ -z "$cand" ] && cand=$(ip -6 addr show dev "$ifc" scope global 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ {sub(/\/.*/,"",$2); print $2; exit}')
+        if [ -n "$cand" ]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Ensure global unicast IPv6 forwarding from WAN to LAN clients and native non-NAT66 P2P routing are configured.
+ensure_global_ipv6_forward_rule() {
+    local changed=0 wan_z=""
+    command -v uci >/dev/null 2>&1 || return 1
+    uci -q get firewall.@zone[1] >/dev/null 2>&1 || return 1
+    wan_z="@zone[1]"
+    if [ ! -f /etc/maxnet_fw_p2p_init ]; then
+        if [ "$(uci -q get firewall.${wan_z}.masq6 2>/dev/null)" = "1" ]; then
+            uci -q set "firewall.${wan_z}.masq6=0"
+            changed=1
+        fi
+        touch /etc/maxnet_fw_p2p_init 2>/dev/null || true
+    fi
+    if [ "$(uci -q get firewall.ipv6_p2p_nat.path 2>/dev/null)" != "/usr/lib/maxnet/fw4_ipv6_p2p.sh" ]; then
+        uci -q set firewall.ipv6_p2p_nat=include
+        uci -q set firewall.ipv6_p2p_nat.type='script'
+        uci -q set firewall.ipv6_p2p_nat.path='/usr/lib/maxnet/fw4_ipv6_p2p.sh'
+        uci -q set firewall.ipv6_p2p_nat.fw4_compatible='1'
+        uci -q set firewall.ipv6_p2p_nat.enabled='1'
+        changed=1
+    fi
+    if ! uci -q get firewall.maxnet_global_v6_fwd >/dev/null 2>&1; then
+        uci -q set firewall.maxnet_global_v6_fwd=rule
+        uci -q set firewall.maxnet_global_v6_fwd.name='Allow-Global-IPv6-Forward'
+        uci -q set firewall.maxnet_global_v6_fwd.src='wan'
+        uci -q set firewall.maxnet_global_v6_fwd.dest='lan'
+        uci -q delete firewall.maxnet_global_v6_fwd.proto 2>/dev/null || true
+        uci -q add_list firewall.maxnet_global_v6_fwd.proto='tcp'
+        uci -q add_list firewall.maxnet_global_v6_fwd.proto='udp'
+        uci -q add_list firewall.maxnet_global_v6_fwd.proto='icmp'
+        uci -q set firewall.maxnet_global_v6_fwd.dest_ip='2000::/3'
+        uci -q set firewall.maxnet_global_v6_fwd.family='ipv6'
+        uci -q set firewall.maxnet_global_v6_fwd.target='ACCEPT'
+        uci -q set firewall.maxnet_global_v6_fwd.enabled='1'
+        changed=1
+    fi
+    if [ "$changed" -eq 1 ]; then
+        uci commit firewall 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+# Keep Personal Cloud storage port reachable over WAN IPv6 only when storage sharing is enabled.
+sync_dufs_firewall_rule() {
+    local enabled="${1:-false}" port="${2:-5000}" changed=0 want_en="0"
+    command -v uci >/dev/null 2>&1 || return 0
+    uci -q get firewall.@zone[1] >/dev/null 2>&1 || return 0
+    case "$port" in ''|*[!0-9]*) port=5000 ;; esac
+    [ "$enabled" = "true" ] && want_en="1"
+    if [ "$(uci -q get firewall.maxnet_storage_v6.enabled 2>/dev/null)" != "$want_en" ] || \
+       [ "$(uci -q get firewall.maxnet_storage_v6.dest_port 2>/dev/null)" != "$port" ] || \
+       [ "$(uci -q get firewall.maxnet_storage_v6.target 2>/dev/null)" != "ACCEPT" ]; then
+        uci -q set firewall.maxnet_storage_v6=rule
+        uci -q set firewall.maxnet_storage_v6.name='Allow-Storage-IPv6'
+        uci -q set firewall.maxnet_storage_v6.src='wan'
+        uci -q set firewall.maxnet_storage_v6.proto='tcp'
+        uci -q set firewall.maxnet_storage_v6.dest_port="$port"
+        uci -q set firewall.maxnet_storage_v6.family='ipv6'
+        uci -q set firewall.maxnet_storage_v6.target='ACCEPT'
+        uci -q set firewall.maxnet_storage_v6.enabled="$want_en"
+        uci commit firewall 2>/dev/null || true
+        changed=1
+    fi
+    if ensure_global_ipv6_forward_rule; then
+        changed=1
+    fi
+    if [ "$changed" -eq 1 ] && [ -x /etc/init.d/firewall ]; then
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    fi
+}
+
 # Emit space-separated "<port_no>=<label>:<is_wifi>" pairs read dynamically from sysfs brport.
 get_bridge_port_map() {
     local br="${1:-br-lan}" out="" p phex pdec ifname label is_wifi
@@ -608,9 +698,81 @@ flush_relayd_routing_tables() {
     done
 }
 
+# Acquire a short-lived filesystem lock around Stage-2 / Stage-1 repeater state transitions.
+lock_repeater_sync() {
+    local lock="/tmp/.maxnet_repeater_sync.lock" i=0 now mt
+    while ! mkdir "$lock" 2>/dev/null; do
+        if [ -f "$lock/ts" ]; then
+            now=$(date +%s 2>/dev/null || echo 0)
+            mt=$(cat "$lock/ts" 2>/dev/null || echo 0)
+            if [ "$now" -gt 0 ] && [ "$((now - mt))" -ge 45 ]; then
+                rm -rf "$lock" 2>/dev/null || true
+                continue
+            fi
+        fi
+        i=$((i + 1))
+        [ "$i" -ge 30 ] && return 1
+        sleep 1
+    done
+    date +%s > "$lock/ts" 2>/dev/null || true
+    return 0
+}
+
+unlock_repeater_sync() {
+    rm -rf /tmp/.maxnet_repeater_sync.lock 2>/dev/null || true
+}
+
+# Verify relayd is running with live PF_PACKET 0x0800+0x0806 sockets bound to BOTH sta_if and br-lan ifindexes.
+relayd_sockets_healthy() {
+    local w_if="${1:-}" w_ip="${2:-}" pid sta_idx br_idx
+    if [ -z "$w_if" ] || [ -z "$w_ip" ]; then
+        local wj
+        wj=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
+        [ -z "$w_if" ] && w_if=$(printf '%s' "$wj" | jq -r '.l3_device // .device // empty' 2>/dev/null)
+        [ -z "$w_ip" ] && w_ip=$(printf '%s' "$wj" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+    fi
+    [ -n "$w_if" ] && [ -n "$w_ip" ] || return 1
+    sta_idx=$(cat "/sys/class/net/${w_if}/ifindex" 2>/dev/null || true)
+    br_idx=$(cat "/sys/class/net/br-lan/ifindex" 2>/dev/null || true)
+    [ -n "$sta_idx" ] && [ -n "$br_idx" ] || return 1
+    pid=$(pgrep -x relayd 2>/dev/null | head -n 1)
+    [ -n "$pid" ] && [ -r "/proc/${pid}/net/packet" ] && [ -r "/proc/${pid}/cmdline" ] || return 1
+
+    local cmdline pkt_tbl
+    cmdline=$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)
+    case " $cmdline " in
+        *" -I br-lan "*|*" -Ibr-lan "*) ;;
+        *) return 1 ;;
+    esac
+    case " $cmdline " in
+        *" -I ${w_if} "*|*" -I${w_if} "*) ;;
+        *) return 1 ;;
+    esac
+    case " $cmdline " in
+        *" -L ${w_ip} "*|*" -L${w_ip} "*) ;;
+        *) return 1 ;;
+    esac
+
+    pkt_tbl=$(cat "/proc/${pid}/net/packet" 2>/dev/null || true)
+    printf '%s\n' "$pkt_tbl" | awk -v si="$sta_idx" -v bi="$br_idx" '
+        NR == 1 { next }
+        {
+            proto = $4; ifx = $5;
+            if (proto == "0800" && ifx == si) sip=1;
+            if (proto == "0806" && ifx == si) sarp=1;
+            if (proto == "0800" && ifx == bi) bip=1;
+            if (proto == "0806" && ifx == bi) barp=1;
+        }
+        END { exit !(sip && sarp && bip && barp) }
+    ' || return 1
+
+    ip rule show 2>/dev/null | grep -qE "lookup 16800\$" || return 1
+    return 0
+}
+
 # Stage-2 Repeater Activation: only invoke when wwan is UP with a valid IPv4 address.
 apply_repeater_bridge_live() {
-    local delay_sec="${1:-0}" mode wwan_json w_up w_ip w_if w_mask_len w_mask w_gw cur_lan mgmt_ip need_reload=0 drop_changed=0 boot_first_sync=0 dsec
+    local delay_sec="${1:-0}" iface_action="${2:-}" mode wwan_json w_up w_ip w_if w_mask_len w_mask w_gw cur_lan mgmt_ip need_reload=0 had_stage1=0 drop_changed=0 boot_first_sync=0 sta_idx="" br_idx="" cur_ifindexes="" prev_ifindexes=""
     mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
     [ "$mode" = "repeater" ] || return 1
     [ -f /tmp/maxnet_repeater_boot_synced ] || boot_first_sync=1
@@ -626,14 +788,17 @@ apply_repeater_bridge_live() {
     [ -n "$w_gw" ] || w_gw=$(ip -4 route show dev phy1-sta0 2>/dev/null | awk '/default via/ {print $3; exit}')
     [ "$w_up" = "true" ] && [ -n "$w_ip" ] && [ "$w_ip" != "null" ] || return 1
 
+    lock_repeater_sync || true
+
     w_mask=$(prefix_to_mask "$w_mask_len")
     cur_lan=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
     save_real_backup_lan_ip "$cur_lan"
     remove_lan_failsafe_iface
 
     mgmt_ip=$(pick_repeater_mgmt_ip "$w_ip" "$w_mask")
+    [ "$(uci -q get dhcp.lan.ignore)" != "1" ] && { need_reload=1; had_stage1=1; }
     [ "$(uci -q get network.lan.ipaddr)" != "$mgmt_ip" ] && need_reload=1
-    [ "$(uci -q get dhcp.lan.ignore)" != "1" ] && need_reload=1
+    [ "$(uci -q get network.lan.proto)" != "static" ] && need_reload=1
 
     uci -q set network.lan.proto='static'
     uci -q set network.lan.ipaddr="$mgmt_ip"
@@ -649,19 +814,24 @@ apply_repeater_bridge_live() {
     uci -q set network.wwan6.reqaddress='try'
     uci -q set network.wwan6.reqprefix='no'
 
-    # Note: omit gateway (-G) on repeater_bridge so relayd does not poison table 16800 with default via br-lan
+    # Lock real upstream gateway (-G) on repeater_bridge so relayd never hijacks table 16800/16802 to a random LAN host
     uci -q set network.repeater_bridge=interface
     uci -q set network.repeater_bridge.proto='relay'
     uci -q delete network.repeater_bridge.network
     uci -q add_list network.repeater_bridge.network='lan'
     uci -q add_list network.repeater_bridge.network='wwan'
     uci -q set network.repeater_bridge.ipaddr="$w_ip"
-    uci -q delete network.repeater_bridge.gateway
+    if [ -n "$w_gw" ]; then
+        uci -q set network.repeater_bridge.gateway="$w_gw"
+    else
+        uci -q delete network.repeater_bridge.gateway
+    fi
     uci -q set network.repeater_bridge.forward_bcast='1'
     uci -q set network.repeater_bridge.forward_dhcp='1'
     uci -q set network.repeater_bridge.expiry='120'
     uci -q set network.repeater_bridge.retry='5'
     uci -q set network.repeater_bridge.table='16800'
+    uci -q set network.repeater_bridge.auto='0'
     if uci -q get network.@device[0].name 2>/dev/null | grep -qx 'br-lan'; then
         uci -q set network.@device[0].igmp_snooping='0'
         uci -q set network.@device[0].multicast_querier='0'
@@ -683,6 +853,10 @@ apply_repeater_bridge_live() {
     uci -q set dhcp.lan.ra='relay'
     uci -q set dhcp.lan.dhcpv6='relay'
     uci -q set dhcp.lan.ndp='relay'
+    uci -q set dhcp.lan.ra_mininterval='3'
+    uci -q set dhcp.lan.ra_maxinterval='10'
+    uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
+    uci -q add_list dhcp.lan.ra_flags='other-config'
     uci -q set dhcp.wwan6=dhcp
     uci -q set dhcp.wwan6.interface='wwan6'
     uci -q set dhcp.wwan6.master='1'
@@ -697,12 +871,20 @@ apply_repeater_bridge_live() {
     [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
     [ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
-    # Tune repeater AP radios once so single-radio AP+STA bursts don't drop phones via low_ack or MU-EDCA
+    # Tune repeater AP radios once so single-radio AP+STA bursts don't drop phones via low_ack, MU-EDCA, or m2u isolate
     local wifi_changed=0
     for ap_if in default_radio0 default_radio1; do
         uci -q get "wireless.${ap_if}" >/dev/null 2>&1 || continue
         if [ "$(uci -q get "wireless.${ap_if}.disassoc_low_ack")" != "0" ]; then
             uci -q set "wireless.${ap_if}.disassoc_low_ack=0"
+            wifi_changed=1
+        fi
+        if [ "$(uci -q get "wireless.${ap_if}.multicast_to_unicast")" != "0" ]; then
+            uci -q set "wireless.${ap_if}.multicast_to_unicast=0"
+            wifi_changed=1
+        fi
+        if [ "$(uci -q get "wireless.${ap_if}.isolate")" != "0" ]; then
+            uci -q set "wireless.${ap_if}.isolate=0"
             wifi_changed=1
         fi
     done
@@ -720,26 +902,42 @@ apply_repeater_bridge_live() {
 
     local prev_active_ip=""
     prev_active_ip=$(cat /tmp/maxnet_repeater_active_ip 2>/dev/null || true)
+    prev_ifindexes=$(cat /tmp/maxnet_repeater_ifindexes 2>/dev/null || true)
+    sta_idx=$(cat "/sys/class/net/${w_if}/ifindex" 2>/dev/null || true)
+    br_idx=$(cat "/sys/class/net/br-lan/ifindex" 2>/dev/null || true)
+    cur_ifindexes="${sta_idx}:${br_idx}:${w_if}"
     printf '%s' "$w_ip" > /tmp/maxnet_repeater_active_ip
+    printf '%s' "$cur_ifindexes" > /tmp/maxnet_repeater_ifindexes
     [ "$w_ip" != "$cur_lan" ] && printf '%s' "$w_ip" > /tmp/maxnet_repeater_subnet_shifted
 
-    [ -n "$(uci -q get dropbear.main.Interface)" ] && {
-        uci -q delete dropbear.main.Interface
-        uci commit dropbear 2>/dev/null || true
-        drop_changed=1
-    }
+    if [ "$(uci -q get maxnet_mesh.local.mode)" = "repeater" ]; then
+        for dsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+            [ -n "$(uci -q get "dropbear.${dsec}.Interface")" ] && { uci -q delete "dropbear.${dsec}.Interface"; drop_changed=1; }
+            [ -n "$(uci -q get "dropbear.${dsec}.DirectInterface")" ] && { uci -q delete "dropbear.${dsec}.DirectInterface"; drop_changed=1; }
+        done
+        if [ "$drop_changed" -eq 1 ]; then
+            uci commit dropbear 2>/dev/null || true
+        fi
+        local ssh_pref
+        ssh_pref=$(jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else "true" end' /etc/maxnet_security.json 2>/dev/null || echo "true")
+        if [ "$ssh_pref" != "false" ] && ! grep -q '00000000:0016 .* 0A ' /proc/net/tcp 2>/dev/null; then
+            drop_changed=1
+        fi
+    fi
 
     if [ "$delay_sec" -gt 0 ] 2>/dev/null; then
         sleep "$delay_sec"
     fi
 
-    # Avoid tearing down relayd / neighbor tables on benign DHCP renewals when state is already live
-    if [ "$boot_first_sync" -eq 0 ] && [ "$need_reload" -eq 0 ] && [ "$prev_active_ip" = "$w_ip" ] && pgrep -x relayd >/dev/null 2>&1; then
+    # Avoid tearing down relayd on benign DHCP renewals only when interface indexes, IP, and sockets already match.
+    if [ "$boot_first_sync" -eq 0 ] && [ "$need_reload" -eq 0 ] && [ "$wifi_changed" -eq 0 ] && [ "$iface_action" != "ifup" ] && \
+       [ "$prev_active_ip" = "$w_ip" ] && [ "$prev_ifindexes" = "$cur_ifindexes" ] && relayd_sockets_healthy "$w_if" "$w_ip"; then
         [ -n "$w_gw" ] && [ -n "$w_if" ] && {
             ip route replace "${w_gw}/32" dev "$w_if" scope link 2>/dev/null || true
             ip route replace default via "$w_gw" dev "$w_if" metric 20 2>/dev/null || true
         }
         [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
+        unlock_repeater_sync
         return 0
     fi
 
@@ -749,13 +947,20 @@ apply_repeater_bridge_live() {
         ip route replace default via "$w_gw" dev "$w_if" metric 20 2>/dev/null || true
     }
     /etc/init.d/firewall reload >/dev/null 2>&1 || true
-    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+    [ "$need_reload" -eq 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
     /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
     [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
     sleep 1
     killall -q relayd 2>/dev/null || true
-    ip neigh flush dev br-lan 2>/dev/null || true
+    if [ "$prev_active_ip" != "$w_ip" ]; then
+        ip neigh flush dev br-lan 2>/dev/null || true
+    else
+        ip neigh flush dev br-lan nud failed 2>/dev/null || true
+    fi
     flush_relayd_routing_tables
+    if [ -n "$w_gw" ] && [ -n "$w_if" ]; then
+        ping -c 1 -W 1 -I "$w_if" "$w_gw" >/dev/null 2>&1 || true
+    fi
     if command -v relayd >/dev/null 2>&1 && [ -x /etc/init.d/relayd ]; then
         /etc/init.d/relayd start >/dev/null 2>&1 || true
         pgrep -x relayd >/dev/null 2>&1 || /etc/init.d/relayd restart >/dev/null 2>&1 || true
@@ -763,7 +968,7 @@ apply_repeater_bridge_live() {
             sleep 4
             [ "$(uci -q get maxnet_mesh.local.mode 2>/dev/null)" = "repeater" ] || exit 0
             [ -s /tmp/maxnet_repeater_active_ip ] || exit 0
-            pgrep -x relayd >/dev/null 2>&1 || /etc/init.d/relayd restart >/dev/null 2>&1 || true
+            relayd_sockets_healthy "" "" || /etc/init.d/relayd restart >/dev/null 2>&1 || true
         ) </dev/null >/dev/null 2>&1 &
     fi
     sync_router_identity_hosts "$w_ip" >/dev/null 2>&1 || true
@@ -772,10 +977,13 @@ apply_repeater_bridge_live() {
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     [ "$wifi_changed" -eq 1 ] && /sbin/wifi reload >/dev/null 2>&1 || true
     touch /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
-    [ "$drop_changed" -eq 1 ] && ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-    if [ "$need_reload" -eq 1 ] || [ "$boot_first_sync" -eq 1 ] || [ "$prev_active_ip" != "$w_ip" ]; then
+    if [ "$drop_changed" -eq 1 ]; then
+        /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+    fi
+    if [ "$had_stage1" -eq 1 ] || { [ -n "$prev_active_ip" ] && [ "$prev_active_ip" != "$w_ip" ]; }; then
         kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
     fi
+    unlock_repeater_sync
     return 0
 }
 
@@ -795,6 +1003,7 @@ teardown_repeater_to_stage1() {
     [ -n "$restore_ip" ] || restore_ip="10.0.0.1"
     restore_mask=$(uci -q get maxnet_mesh.backup.netmask || echo "255.255.255.0")
 
+    lock_repeater_sync || true
     uci -q delete network.repeater_bridge
     uci -q delete network.wwan6
     uci -q delete network.lan6
@@ -810,6 +1019,7 @@ teardown_repeater_to_stage1() {
     uci -q delete dhcp.wwan
     uci -q set dhcp.lan.ignore='0'
     uci -q set dhcp.lan.dhcpv4='server'
+    uci -q set dhcp.lan.force='1'
     uci -q set dhcp.lan.ra='hybrid'
     uci -q set dhcp.lan.dhcpv6='hybrid'
     uci -q set dhcp.lan.ndp='hybrid'
@@ -818,21 +1028,30 @@ teardown_repeater_to_stage1() {
 
     set_wwan_firewall_zone 'wan' '1'
     sync_router_identity_hosts "$restore_ip" >/dev/null 2>&1 || true
-    rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
+    rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
     [ -x /etc/init.d/bridger ] && /etc/init.d/bridger start >/dev/null 2>&1 || true
 
     [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
     flush_relayd_routing_tables
-    uci -q get dropbear.main >/dev/null 2>&1 && [ "$(uci -q get dropbear.main.Interface)" != "lan" ] && {
-        uci -q set dropbear.main.Interface='lan'
-        uci commit dropbear 2>/dev/null || true
-        ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-    }
+    if [ "$(uci -q get maxnet_mesh.local.mode)" != "repeater" ]; then
+        local d_rst=0
+        for dsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+            [ "$(uci -q get "dropbear.${dsec}.Interface")" != "lan" ] && {
+                uci -q set "dropbear.${dsec}.Interface=lan"
+                d_rst=1
+            }
+        done
+        [ "$d_rst" -eq 1 ] && {
+            uci commit dropbear 2>/dev/null || true
+            /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+        }
+    fi
     /etc/init.d/network reload >/dev/null 2>&1 || true
     /etc/init.d/firewall reload >/dev/null 2>&1 || true
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
     /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
     /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
+    unlock_repeater_sync
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$restore_ip" "$restore_mask" >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     kick_lan_wifi_clients_renew >/dev/null 2>&1 || true

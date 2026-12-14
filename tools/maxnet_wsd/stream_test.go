@@ -38,6 +38,8 @@ func TestHandleFileStreamRangeAndTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	resetTestStorageState()
+
 	origDufs := streamDufsConfPath
 	origMounts := streamProcMountsPath
 	origAuth := streamTokenValidator
@@ -118,6 +120,8 @@ func TestHandleFileZipSelectionAndSafety(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(extraDir, "unselected.bin"), bytes.Repeat([]byte("Z"), 4096), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
+	resetTestStorageState()
 
 	origDufs := streamDufsConfPath
 	origMounts := streamProcMountsPath

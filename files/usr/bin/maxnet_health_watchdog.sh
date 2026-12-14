@@ -111,8 +111,13 @@ while [ "$CYCLE" -lt "$MAX_CYCLES" ]; do
     fi
     if [ "$(uci -q get maxnet_mesh.local.mode 2>/dev/null)" = "repeater" ] && [ -x /etc/init.d/relayd ]; then
         WWAN_LIVE=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.up // false' 2>/dev/null)
-        if [ "$WWAN_LIVE" = "true" ] && ! pgrep -x relayd >/dev/null 2>&1; then
-            /etc/init.d/relayd start >/dev/null 2>&1 || true
+        if [ "$WWAN_LIVE" = "true" ]; then
+            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+            if type relayd_sockets_healthy >/dev/null 2>&1; then
+                relayd_sockets_healthy "" "" || ACTION=ifup INTERFACE=wwan /bin/sh /etc/hotplug.d/iface/40-maxnet-wwan >/dev/null 2>&1 || true
+            elif ! pgrep -x relayd >/dev/null 2>&1; then
+                /etc/init.d/relayd start >/dev/null 2>&1 || true
+            fi
         fi
     fi
 

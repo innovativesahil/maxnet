@@ -431,3 +431,51 @@ func TestScale550MeshNodesChannelBalanceMemoryStoreAndIPv6(t *testing.T) {
 		t.Fatalf("findMeshPeer failed for 550th peer: %+v ok=%v", found, ok)
 	}
 }
+
+func TestMeshPeerTopologyEndpointAndDiscoveryCache(t *testing.T) {
+	// Reset discoveredPeers around test cleanly
+	peerCacheMu.Lock()
+	origDisc := discoveredPeers
+	origSeen := discoveredPeerSeen
+	origCache := peerCache
+	discoveredPeers = make(map[string]MeshDiscoveryMsg)
+	discoveredPeerSeen = make(map[string]int64)
+	peerCache = make(map[string]CachedPeerState)
+	peerCacheMu.Unlock()
+	defer func() {
+		peerCacheMu.Lock()
+		discoveredPeers = origDisc
+		discoveredPeerSeen = origSeen
+		peerCache = origCache
+		peerCacheMu.Unlock()
+	}()
+
+	// Non-LAN remote must receive 403 Forbidden
+	if isLANRemoteAddr("8.8.8.8:443") {
+		t.Fatal("8.8.8.8 must not be treated as LAN remote")
+	}
+	if !isLANRemoteAddr("10.0.0.228:54321") && !isLANRemoteAddr("192.168.1.50:54321") {
+		t.Fatal("private LAN IPv4 addresses must satisfy isLANRemoteAddr")
+	}
+
+	// Verify discoveredPeers + peerCache tracks repeater & secondary router peers cleanly
+	pollDiscoveredPeersConcurrent([]MeshDiscoveryMsg{
+		{
+			Type:     "MAXNET_ANNOUNCE_V1",
+			DeviceID: "fc:b0:de:49:aa:c1",
+			Hostname: "MAXNET",
+			Model:    "MAXNET AX6000",
+			Mode:     "repeater",
+			IP:       "",
+			StaMACs:  []string{"fe:b0:de:49:aa:83"},
+			Backhaul: &BackhaulInfo{Type: "wifi", Interface: "phy1-sta0", LinkMbps: 865},
+		},
+	})
+
+	peerCacheMu.RLock()
+	d, ok := discoveredPeers["fc:b0:de:49:aa:c1"]
+	peerCacheMu.RUnlock()
+	if !ok || d.Mode != "repeater" || len(d.StaMACs) != 1 || d.StaMACs[0] != "fe:b0:de:49:aa:83" {
+		t.Fatalf("unexpected discovered peer entry: ok=%v d=%+v", ok, d)
+	}
+}

@@ -11,6 +11,16 @@ ALL_DEVS_TMP="/tmp/usb_devices.tmp"
 export HOME=/root
 export ADB_MDNS_OPENSCREEN=0
 
+PIDFILE="/var/run/phone_telemetry_poller.pid"
+if [ -f "$PIDFILE" ]; then
+    OLD_PID=$(cat "$PIDFILE" 2>/dev/null)
+    if [ -n "$OLD_PID" ] && [ -d "/proc/$OLD_PID" ] && [ "$OLD_PID" != "$$" ]; then
+        exit 0
+    fi
+fi
+echo "$$" > "$PIDFILE"
+trap 'rm -f "$PIDFILE"; exit' INT TERM EXIT
+
 TICK=0
 
 while true; do
@@ -61,6 +71,7 @@ getprop ro.product.model
 getprop ro.product.brand
 soc=$(getprop ro.soc.model 2>/dev/null); [ -z "$soc" ] && soc=$(getprop ro.board.platform 2>/dev/null); echo "$soc"
 getprop ro.build.version.release
+getprop ro.build.version.sdk
 df -h /data 2>/dev/null | tail -n 1
 head -n 5 /proc/meminfo 2>/dev/null
 getprop gsm.sim.state
@@ -70,6 +81,7 @@ getprop gsm.sim.state
         P_BRAND=$(echo "$STATIC_OUT" | sed -n '2p' | tr -d '\r\n')
         P_SOC=$(echo "$STATIC_OUT" | sed -n '3p' | tr -d '\r\n')
         P_ANDROID=$(echo "$STATIC_OUT" | sed -n '4p' | tr -d '\r\n')
+        P_SDK=$(echo "$STATIC_OUT" | sed -n '5p' | tr -d '\r\n' | tr -cd '0-9')
         
         
         [ -n "$P_BRAND" ] && P_FULL_MODEL="$(echo "$P_BRAND" | tr 'a-z' 'A-Z') $P_MODEL" || P_FULL_MODEL="$P_MODEL"
@@ -77,7 +89,7 @@ getprop gsm.sim.state
         [ -z "$P_ANDROID" ] && P_ANDROID="14"
 
         # Storage
-        STOR_LINE=$(echo "$STATIC_OUT" | sed -n '5p')
+        STOR_LINE=$(echo "$STATIC_OUT" | sed -n '6p')
         P_STOR_TOT=$(echo "$STOR_LINE" | awk '{print $2}')
         P_STOR_USED=$(echo "$STOR_LINE" | awk '{print $3}')
         P_STOR_AVAIL=$(echo "$STOR_LINE" | awk '{print $4}')
@@ -97,6 +109,7 @@ getprop gsm.sim.state
   "model": "${P_MODEL}",
   "soc": "${P_SOC}",
   "android": "${P_ANDROID}",
+  "sdk": "${P_SDK}",
   "stor_tot": "${P_STOR_TOT}",
   "stor_used": "${P_STOR_USED}",
   "stor_avail": "${P_STOR_AVAIL}",
@@ -221,6 +234,7 @@ awk "/^MemTotal:|^MemAvailable:/ {print \$1, int(\$2/1024)}" /proc/meminfo 2>/de
     # Read cached static info
     P_FULL_MODEL=$(jq -r '.full_model // "Android Phone"' "$STATIC_FILE" 2>/dev/null)
     P_ANDROID=$(jq -r '.android // "14"' "$STATIC_FILE" 2>/dev/null)
+    P_SDK=$(jq -r '.sdk // ""' "$STATIC_FILE" 2>/dev/null)
     P_STOR_TOT=$(jq -r '.stor_tot // "--"' "$STATIC_FILE" 2>/dev/null)
     P_STOR_USED=$(jq -r '.stor_used // "--"' "$STATIC_FILE" 2>/dev/null)
     P_STOR_AVAIL=$(jq -r '.stor_avail // "--"' "$STATIC_FILE" 2>/dev/null)
@@ -256,6 +270,7 @@ awk "/^MemTotal:|^MemAvailable:/ {print \$1, int(\$2/1024)}" /proc/meminfo 2>/de
   "usb_ip": "${USB_IP}",
   "model": "${P_FULL_MODEL}",
   "os": "Android ${P_ANDROID}",
+  "sdk": "${P_SDK}",
   "uptime": "${P_UPTIME_FMT}",
   "uptime_seconds": ${P_UPTIME_RAW:-0},
   "battery": {

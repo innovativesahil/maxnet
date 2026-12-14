@@ -143,16 +143,10 @@
             </div>
           </div>
 
-          <!-- TOPOLOGY CANVAS CONTROLS (ZOOM - / RESET / + + THEME + NOTIFICATIONS + MENU) -->
+          <!-- TOPOLOGY CANVAS CONTROLS (RESET + THEME + NOTIFICATIONS + MENU) -->
           <div class="topo-toolbar" role="toolbar" aria-label="Topology Controls">
-            <button type="button" class="topo-tool-btn" onclick="zoomTopology(-0.2)" id="btnZoomOutTopo" title="Zoom Out" aria-label="Zoom Out">
-              <svg viewBox="0 0 24 24" class="topo-tool-icon"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            </button>
             <button type="button" class="topo-tool-btn" onclick="resetTopologyZoom()" id="btnResetTopoView" title="Reset View (100%)" aria-label="Reset Topology View">
               <svg viewBox="0 0 24 24" class="topo-tool-icon"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-            </button>
-            <button type="button" class="topo-tool-btn" onclick="zoomTopology(0.2)" id="btnZoomInTopo" title="Zoom In" aria-label="Zoom In">
-              <svg viewBox="0 0 24 24" class="topo-tool-icon"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
             <button class="topo-tool-btn" onclick="toggleTheme()" id="btnTopoThemeToggle" title="Toggle Theme (Dark / Light)" aria-label="Toggle Theme">
               <svg viewBox="0 0 24 24" class="topo-tool-icon" id="topoThemeSun" style="display:none;"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -168,7 +162,41 @@
           </div>
         </div>
 
-        <div class="bw-box">
+        <div class="bw-box is-topo-loading" id="topoBwBox">
+          <div id="topoLoadingOverlay" class="topo-loading-overlay" aria-live="polite" aria-label="Loading Topology">
+            <div class="topo-loading-logo">
+              <svg class="maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Loading MAXNET Topology">
+                <g class="router-m-group">
+                  <g fill="none" stroke-linecap="round">
+                    <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+                    <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                    <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                    <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+                  </g>
+                  <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                  <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                  <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                  <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+                  <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+                  <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+                  <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+                  <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+                  <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+                  <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+                </g>
+              </svg>
+            </div>
+            <div class="topo-loading-meta">
+              <span class="topo-loading-title">MAXNET</span>
+              <span class="topo-loading-sub" id="topoLoadingText">Loading network topology...</span>
+              <div class="topo-loading-bar-wrap">
+                <div class="topo-loading-bar-fill"></div>
+              </div>
+            </div>
+          </div>
           <svg id="usbBwSvg" role="img" aria-label="End-to-End Multi-Link Bandwidth Pipeline"></svg>
         </div>
 
@@ -395,14 +423,28 @@
           <div class="mn-hub-section" data-group="Security & Services">
             <div class="setting-section-header">Security & Services</div>
             <div class="mn-surface-group">
-              <div class="settings-nav-card" id="card-security" onclick="openSettingPage('acc-security')" data-search="security firewall syn flood wan ping icmp protection drop isolation">
+              <div class="settings-nav-card" id="card-security" onclick="openSettingPage('acc-security')" data-search="security ssh https password login timeout brute force protection">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#f59e0b;">
                 <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               </div>
               <div class="snc-info">
                 <span class="snc-title">Security</span>
-                <span class="snc-desc">Firewall rules, SYN flood protection, and WAN isolation</span>
+                <span class="snc-desc">Admin password, HTTPS, SSH access, and login guard</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-firewall" onclick="openSettingPage('acc-firewall')" data-search="firewall ipv6 p2p public nat66 spi ping syn flood flow offload ports">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#10b981;">
+                <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Firewall</span>
+                <span class="snc-desc">Simple protection switches, Public IPv6 P2P &amp; inbound access</span>
               </div>
             </div>
             <div class="snc-right">
@@ -1273,7 +1315,9 @@
                   <input type="text" id="netIpv6Ula" value="fd00::/48">
                 </div>
 
-                <!-- 0A. DEVICE HOSTNAME (ANDROID POPUP ROW WITH CHEVRON >) -->
+                <div class="setting-section-header">LAN Identity &amp; Addressing</div>
+
+                <!-- DEVICE HOSTNAME -->
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('device_hostname')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Device Hostname</span>
@@ -1284,7 +1328,7 @@
                   </div>
                 </div>
 
-                <!-- 0B. CUSTOM MAC ADDRESS OVERRIDE (ANDROID POPUP ROW WITH CHEVRON >) -->
+                <!-- CUSTOM MAC ADDRESS OVERRIDE -->
                 <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('custom_mac')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Bridge LAN MAC Address (br-lan)</span>
@@ -1295,7 +1339,7 @@
                   </div>
                 </div>
 
-                <!-- 1. GATEWAY IP ADDRESS (ANDROID POPUP ROW WITH CHEVRON >) -->
+                <!-- GATEWAY IP ADDRESS -->
                 <div class="setting-row-item setting-clickable-row" id="rowNetLanIp" onclick="openSettingModal('lan_ip')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Gateway IP Address</span>
@@ -1306,7 +1350,7 @@
                   </div>
                 </div>
 
-                <!-- 2. SUBNET MASK / CIDR (ANDROID POPUP ROW WITH CHEVRON >) -->
+                <!-- SUBNET MASK / CIDR -->
                 <div class="setting-row-item setting-clickable-row" id="rowNetMask" onclick="openSettingModal('net_mask')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Subnet Mask / CIDR</span>
@@ -1317,7 +1361,7 @@
                   </div>
                 </div>
 
-                <!-- 3. DEFAULT UPSTREAM GATEWAY (ANDROID POPUP ROW WITH CHEVRON >) -->
+                <!-- DEFAULT UPSTREAM GATEWAY -->
                 <div class="setting-row-item setting-clickable-row" id="rowNetGateway" onclick="openSettingModal('net_gateway')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Default Upstream Gateway</span>
@@ -1328,36 +1372,22 @@
                   </div>
                 </div>
 
-                <!-- 4. INTERFACE MTU SIZE (ANDROID POPUP ROW WITH CHEVRON >) -->
-                <div class="setting-row-item setting-clickable-row" id="rowNetMtu" onclick="openSettingModal('net_mtu')">
+                <!-- CUSTOM DNS NAMESERVERS -->
+                <div class="setting-row-item setting-clickable-row" id="rowNetDns" onclick="openSettingModal('custom_dns')">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Interface MTU Size</span>
-                    <span class="setting-label-sub" id="disp_net_mtu">1500 bytes</span>
+                    <span class="setting-label-bold">Custom DNS Nameservers</span>
+                    <span class="setting-label-sub" id="disp_custom_dns">1.1.1.1 8.8.8.8</span>
                   </div>
                   <div class="setting-arrow-col">
                     <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                   </div>
                 </div>
 
-                <!-- 5. AUTOMATIC IP ASSIGNMENT (DHCP) -->
-                <div class="setting-row-item" id="rowNetDhcpToggle">
+                <!-- INTERFACE MTU SIZE -->
+                <div class="setting-row-item setting-clickable-row" id="rowNetMtu" onclick="openSettingModal('net_mtu')">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Automatic IP Assignment (DHCP)</span>
-                    <span class="setting-label-sub" id="disp_net_dhcp_sub">Automatically assign local IP addresses to connected devices</span>
-                  </div>
-                  <div class="toggle-wrap-cell">
-                    <label class="toggle-switch">
-                      <input type="checkbox" id="netDhcpMasterToggle" checked onchange="toggleDhcpControls(this.checked); scheduleNetworkAutoSave();">
-                      <span class="toggle-slider"></span>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- 6. DHCP ADDRESS POOL (ANDROID POPUP ROW WITH CHEVRON >) -->
-                <div class="setting-row-item setting-clickable-row" id="rowDhcpPool" onclick="openSettingModal('dhcp_pool')">
-                  <div class="setting-label-col">
-                    <span class="setting-label-bold">DHCP Address Pool</span>
-                    <span class="setting-label-sub" id="disp_dhcp_pool">Start 100 &bull; Limit 150 &bull; Lease 12h</span>
+                    <span class="setting-label-bold">Interface MTU Size</span>
+                    <span class="setting-label-sub" id="disp_net_mtu">1500 bytes</span>
                   </div>
                   <div class="setting-arrow-col">
                     <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -1381,47 +1411,36 @@
                   </div>
                 </div>
 
-                <!-- LINK TO DEDICATED USB WAN PANEL -->
+                <!-- DHCP SERVER & LEASES SECTION -->
                 <div class="setting-section-divider"></div>
-                <div class="setting-section-header">USB WAN Gateway</div>
+                <div class="setting-section-header">DHCP Server &amp; Leases</div>
 
-                <div class="setting-row-item setting-clickable-row" id="rowNetUsbWanLink" onclick="openSettingPage('acc-usb-wan')">
+                <!-- AUTOMATIC IP ASSIGNMENT (DHCP) -->
+                <div class="setting-row-item" id="rowNetDhcpToggle">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">USB WAN Settings</span>
-                    <span class="setting-label-sub">Configured in dedicated USB WAN panel &bull; Tap to configure</span>
+                    <span class="setting-label-bold">Automatic IP Assignment (DHCP)</span>
+                    <span class="setting-label-sub" id="disp_net_dhcp_sub">Automatically assign local IP addresses to connected devices</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="netDhcpMasterToggle" checked onchange="toggleDhcpControls(this.checked); scheduleNetworkAutoSave();">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- DHCP ADDRESS POOL -->
+                <div class="setting-row-item setting-clickable-row" id="rowDhcpPool" onclick="openSettingModal('dhcp_pool')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DHCP Address Pool</span>
+                    <span class="setting-label-sub" id="disp_dhcp_pool">Start 100 &bull; Limit 150 &bull; Lease 12h</span>
                   </div>
                   <div class="setting-arrow-col">
                     <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                   </div>
                 </div>
 
-                <!-- DHCP & LEASE RETENTION SECTION -->
-                <div class="setting-section-divider"></div>
-                <div class="setting-section-header">DHCP &amp; Lease Retention</div>
-
-                <!-- CLIENT LEASE HISTORY RETENTION (CONFIGURABLE POPUP ROW) -->
-                <div class="setting-row-item setting-clickable-row" id="rowNetClientHistory" style="display:none;" onclick="openSettingModal('client_history_days')">
-                  <div class="setting-label-col">
-                    <span class="setting-label-bold">Client History Retention</span>
-                    <span class="setting-label-sub" id="disp_client_history_days">15 Days Retention &bull; Click to change duration</span>
-                  </div>
-                  <div class="setting-arrow-col">
-                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                  </div>
-                </div>
-
-                <!-- 8. CUSTOM DNS NAMESERVERS (ANDROID POPUP ROW WITH CHEVRON >) -->
-                <div class="setting-row-item setting-clickable-row" id="rowNetDns" onclick="openSettingModal('custom_dns')">
-                  <div class="setting-label-col">
-                    <span class="setting-label-bold">Custom DNS Nameservers</span>
-                    <span class="setting-label-sub" id="disp_custom_dns">1.1.1.1 8.8.8.8</span>
-                  </div>
-                  <div class="setting-arrow-col">
-                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                  </div>
-                </div>
-
-                <!-- STATIC IP RESERVATIONS (ANDROID POPUP / DEDICATED SUBPAGE ROW) -->
+                <!-- STATIC IP RESERVATIONS -->
                 <div class="setting-row-item setting-clickable-row" id="rowNetStaticLeases" onclick="openSettingPage('acc-static-leases')">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Static IP Reservations</span>
@@ -1449,6 +1468,16 @@
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Client History Retention Period</span>
                     <span class="setting-label-sub" id="disp_dhcp_retention_days">30 Days (1 Month) &bull; Low flash wear auto-prune</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
+                <div class="setting-row-item setting-clickable-row" id="rowNetClientHistory" style="display:none;" onclick="openSettingModal('client_history_days')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Client History Retention</span>
+                    <span class="setting-label-sub" id="disp_client_history_days">15 Days Retention &bull; Click to change duration</span>
                   </div>
                   <div class="setting-arrow-col">
                     <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -1605,6 +1634,20 @@
                       <input type="checkbox" id="netDnsRebindToggle" checked onchange="scheduleNetworkAutoSave();">
                       <span class="toggle-slider"></span>
                     </label>
+                  </div>
+                </div>
+
+                <!-- LINK TO DEDICATED USB WAN PANEL -->
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">USB WAN Gateway</div>
+
+                <div class="setting-row-item setting-clickable-row" id="rowNetUsbWanLink" onclick="openSettingPage('acc-usb-wan')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">USB WAN Settings</span>
+                    <span class="setting-label-sub">Configured in dedicated USB WAN panel &bull; Tap to configure</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                   </div>
                 </div>
               </div>
@@ -2817,6 +2860,7 @@
           </div>
           <div class="accordion-content">
             <div class="settings-card-body">
+              <div class="setting-section-header">Discovery &amp; Mode</div>
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('topology_type')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSettingModal('topology_type');}">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Topology Type</span>
@@ -2830,13 +2874,18 @@
               <!-- Inline validation notification bar (Shown ONLY on warning/invalid, NEVER valid green box) -->
               <div id="topoValidationNotice" class="topo-validation-box invalid" style="display:none; margin:6px 14px;"></div>
 
+              <div class="setting-section-divider"></div>
+
               <!-- TOPOLOGY DISPLAY & ANIMATION PREFERENCES (CLEAN, NATIVE SECTION) -->
-              <div id="topoPreferencesSection" style="display:flex; flex-direction:column; gap:6px; margin:4px 0 0 0;">
+              <div id="topoPreferencesSection" style="display:flex; flex-direction:column;">
                 <!-- Dynamically populated via renderTopologyPreferencesUI -->
               </div>
 
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">Hierarchy &amp; Interface Mapping</div>
+
               <!-- RECURSIVE TOPOLOGY TREE CONTAINER -->
-              <div id="topoLayerPortsContainer" style="display:flex; flex-direction:column; gap:10px;">
+              <div id="topoLayerPortsContainer" style="display:flex; flex-direction:column;">
                 <!-- Dynamically populated via renderTopologyLayersUI -->
               </div>
             </div>
@@ -3081,7 +3130,17 @@
                 <!-- Populated dynamically via renderDeviceInfoPorts -->
               </div>
 
-              <!-- SECTION 6: SYSTEM & FIRMWARE -->
+              <!-- SECTION 6: NETWORK & IP ADDRESSING (CLICK TO COPY) -->
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">
+                <span>Network &amp; IP Addressing</span>
+                <span style="font-size:10.5px; color:var(--text-dim); font-weight:500;">Tap row to copy</span>
+              </div>
+              <div id="sysNetworkContainer" class="mn-surface-group">
+                <!-- Populated dynamically via renderDeviceInfoNetwork -->
+              </div>
+
+              <!-- SECTION 7: SYSTEM & FIRMWARE -->
               <div class="setting-section-divider"></div>
               <div class="setting-section-header">System &amp; Firmware</div>
 
@@ -3389,6 +3448,147 @@
                     </div>
                   </div>
                 </details>
+
+                <!-- TAILSCALE FUNNEL -->
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">
+                  <span>Tailscale Funnel</span>
+                  <span class="mn-pill mn-pill-mono mn-pill-neutral" id="tsFunnelBadge">OFF</span>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Public Access</span>
+                    <span class="setting-label-sub" id="tsFunnelSub">Disabled</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsFunnelToggle" onchange="toggleTailscaleFunnel(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelUrlRow" style="display:none;">
+                  <div class="setting-label-col" style="min-width:0; flex:1;">
+                    <span class="setting-label-bold">Public Link</span>
+                    <span class="setting-label-sub" id="tsFunnelUrlText" style="font-family:var(--font-mono); color:#10b981; word-break:break-all;">--</span>
+                  </div>
+                  <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                    <a id="tsFunnelOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Link" style="text-decoration:none;">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                    <button type="button" class="round-action-btn" onclick="copyTailscaleFunnelUrl()" title="Copy Link">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelSubdomainRow" style="display:none; flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Custom Subdomain</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">Change left prefix; tailnet domain suffix stays fixed</span>
+                  </div>
+                  <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                    <input type="text" id="tsFunnelSubdomainInput" class="mh-input" value="" placeholder="router-name" maxlength="63" autocomplete="off" spellcheck="false" style="flex:1 1 130px; min-width:110px; font-size:12px; font-family:var(--font-mono);" oninput="onTsFunnelSubdomainInput(this)">
+                    <span id="tsFunnelDomainSuffix" style="flex:0 1 auto; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:8px 10px; border-radius:9px; border:1px solid var(--border-main); background:var(--card-inner); color:var(--text-dim); font-size:11.5px; font-family:var(--font-mono); user-select:all;" title="Fixed tailnet domain (cannot be changed)">--</span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Exposure Mode</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">Choose device to open online</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <label style="display:flex; align-items:center; gap:8px; padding:9px 10px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelTargetRouter" name="tsFunnelTargetRadio" value="router" checked onchange="onTsFunnelTargetRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="min-width:0;">
+                        <span style="display:block; font-size:12px; font-weight:700;">Main Router</span>
+                        <span id="tsFunnelRouterIpHint" style="display:block; font-size:10.5px; color:var(--text-dim); font-family:var(--font-mono);">Auto IP</span>
+                      </span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:8px; padding:9px 10px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelTargetCustom" name="tsFunnelTargetRadio" value="custom" onchange="onTsFunnelTargetRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="min-width:0;">
+                        <span style="display:block; font-size:12px; font-weight:700;">Other Device</span>
+                        <span style="display:block; font-size:10.5px; color:var(--text-dim);">Custom LAN IP</span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelHostRow" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Device IP</span>
+                    <span class="setting-label-sub">Local network IP address</span>
+                  </div>
+                  <div class="setting-control-col" style="min-width:150px;">
+                    <input type="text" id="tsFunnelTargetHost" class="mh-input" value="" placeholder="LAN IP" style="width:100%; font-size:12px; font-family:var(--font-mono);">
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Connection Type</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">How to reach the device port</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;">
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoHttps" name="tsFunnelProtoRadio" value="https" checked onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">HTTPS</span>
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoHttp" name="tsFunnelProtoRadio" value="http" onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">HTTP</span>
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoTcp" name="tsFunnelProtoRadio" value="tcp" onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">TCP</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Local Port</span>
+                    <span class="setting-label-sub">Port to expose (e.g. 443, 80, 5000)</span>
+                  </div>
+                  <div class="setting-control-col" style="width:105px;">
+                    <input type="number" id="tsFunnelTargetPort" class="mh-input" value="443" min="1" max="65535" placeholder="443" style="width:100%; font-size:12px; font-family:var(--font-mono); text-align:center;">
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Custom Public Port</span>
+                    <span class="setting-label-sub" id="tsFunnelPortSub">Default: 443</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsFunnelCustomPortToggle" onchange="onTsFunnelCustomPortToggle(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelPortWrap" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Public Port</span>
+                    <span class="setting-label-sub">Select outside HTTPS/TCP port</span>
+                  </div>
+                  <div class="setting-control-col" style="min-width:110px;">
+                    <select id="tsFunnelPort" class="mh-input" style="width:100%; font-size:12px;">
+                      <option value="443">443</option>
+                      <option value="8443">8443</option>
+                      <option value="10000">10000</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="justify-content:flex-end;">
+                  <button type="button" class="mn-btn mn-btn-primary" onclick="saveTailscaleFunnelConfig()" style="height:34px; padding:0 18px; border-radius:999px; font-size:12px;">Apply</button>
+                </div>
               </div>
 
               <!-- ==================== NETWORK SHARING & CUSTOM ROUTES ==================== -->
@@ -4023,49 +4223,37 @@
                 <input type="password" id="dufsPassInput" value="">
               </div>
 
-              <!-- 1. AVAILABLE STORAGE VOLUME (FIRST) -->
-              <div class="setting-section-header">Available Storage</div>
+              <!-- 1. CONNECTED USB STORAGE -->
+              <div class="setting-section-header">USB Storage</div>
 
               <div class="setting-row-item">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Connected USB Disk</span>
-                  <span class="setting-label-sub" id="smbDevState">Checking USB disk mount...</span>
+                <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                  <div style="width:32px; height:32px; border-radius:9px; background:rgba(16,185,129,0.12); color:#10b981; display:flex; align-items:center; justify-content:center; flex-shrink:0;" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" style="width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;"><rect x="7" y="8" width="10" height="12" rx="2"/><path d="M9 8V4h6v4"/><line x1="12" y1="12" x2="12" y2="16"/></svg>
+                  </div>
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" id="smbDevTitle">Connected USB</span>
+                    <span class="setting-label-sub" id="smbDevState">Checking USB storage...</span>
+                  </div>
                 </div>
                 <div class="setting-control-col">
-                  <span class="mn-pill mn-pill-neutral mn-pill-mono" id="smbCapacityBadge">--</span>
+                  <span class="setting-label-sub" id="smbCapacityBadge" style="font-family:var(--font-mono); font-weight:700; color:var(--text-main);">--</span>
                 </div>
               </div>
 
-              <div class="setting-row-item">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Storage Auto-Mount</span>
-                  <span class="setting-label-sub">Auto-detect ext4, NTFS, exFAT, and FAT32 drives on /mnt/pendrive</span>
-                </div>
-                <div class="toggle-wrap-cell">
-                  <label class="toggle-switch">
-                    <input type="checkbox" id="smbAutoMountToggle" checked onchange="saveSmbAutoMount(this.checked)">
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div id="smbExtraDrivesList" class="mn-surface-group" style="display:none; margin-top:8px;"></div>
+              <div id="smbExtraDrivesList" style="display:none; flex-direction:column; margin-top:2px;"></div>
 
               <div class="setting-section-divider"></div>
 
-              <!-- 2. DUFS WEBDAV & FILE MANAGER GROUP (SECOND) -->
-              <div class="setting-section-header">Web File Explorer &amp; WebDAV</div>
+              <!-- 2. PERSONAL CLOUD (WEB STORAGE) -->
+              <div class="setting-section-header">Personal Cloud</div>
 
               <div class="setting-row-item">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">File Explorer (Port 5000)</span>
-                  <span class="setting-label-sub" id="dufsServiceSub">Disabled &bull; Standalone browser file manager and WebDAV share</span>
+                  <span class="setting-label-bold">Personal Cloud</span>
+                  <span class="setting-label-sub">WebUI to access and manage USB storage files &bull; <span id="dufsServiceSub">Port 5000</span></span>
                 </div>
-                <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
-                  <button type="button" id="dufsOpenBtn" class="mn-btn mn-btn-primary" onclick="openDufsPortal()" title="Open Standalone File Manager" style="height:30px; padding:0 11px; font-size:11.5px; border-radius:999px; display:inline-flex; align-items:center; gap:5px;">
-                    <svg viewBox="0 0 24 24" style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2.1;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                    <span id="dufsBrowsePill">Open :5000</span>
-                  </button>
+                <div class="setting-control-col">
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
                       <input type="checkbox" id="dufsMasterToggle" onchange="toggleDufsService(this.checked)">
@@ -4075,69 +4263,33 @@
                 </div>
               </div>
 
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_url')">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Quick Login URL &amp; QR Code</span>
-                  <span class="setting-label-sub" id="dufsWebdavUrlText">Loading direct login link and QR...</span>
+              <div class="setting-row-item" style="align-items:center; gap:10px;">
+                <div class="setting-label-col" style="min-width:0; flex:1;">
+                  <span class="setting-label-bold">Quick Access</span>
+                  <span class="setting-label-sub" id="dufsWebdavUrlText" style="word-break:break-all; line-height:1.35;">Loading direct login link...</span>
                 </div>
-                <div class="setting-arrow-col" style="display:flex; align-items:center; gap:6px;">
-                  <span class="mn-pill mn-pill-info" style="font-size:10.5px;">QR</span>
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
-              </div>
-
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_port')">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Explorer Port</span>
-                  <span class="setting-label-sub" id="disp_dufs_port">Port 5000 (Default)</span>
-                </div>
-                <div class="setting-arrow-col">
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
-              </div>
-
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_path')">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Shared Folder</span>
-                  <span class="setting-label-sub" id="disp_dufs_path">/mnt/storage (USB Storage)</span>
-                </div>
-                <div class="setting-arrow-col">
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
-              </div>
-
-              <div id="dufsPathRiskWarning" class="mn-warn-banner" style="display:none;">
-                <div style="flex:1; min-width:0;">
-                  <div class="setting-label-bold" style="color:#f59e0b; font-size:12px;">System Folder Warning</div>
-                  <div class="setting-label-sub" id="dufsPathRiskSub">Sharing router system folders (like / or /tmp) with write access can affect router stability. Read-Only mode is recommended.</div>
-                </div>
-                <button type="button" id="dufsSetReadOnlyBtn" class="mn-btn" onclick="setDufsReadOnly()" style="height:28px; padding:0 10px; font-size:11px; border-color:rgba(245,158,11,0.45); color:#f59e0b; white-space:nowrap;">Use Read-Only</button>
-              </div>
-
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_permissions')">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Access Permissions</span>
-                  <span class="setting-label-sub" id="disp_dufs_permissions">Full Access: Browse, Upload, and Delete</span>
-                </div>
-                <div class="setting-arrow-col">
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-                </div>
-              </div>
-
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('dufs_auth')">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Explorer Login Credentials</span>
-                  <span class="setting-label-sub" id="disp_dufs_auth">Protected by device key (Default)</span>
-                </div>
-                <div class="setting-arrow-col">
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                  <button type="button" id="btnShowDufsQr" class="round-action-btn" onclick="openSettingModal('dufs_url')" title="QR Code" aria-label="Show QR Code" style="width:30px; height:30px; min-width:30px;">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="3" height="3"/><line x1="21" y1="14" x2="21" y2="17"/><line x1="14" y1="21" x2="21" y2="21"/><line x1="21" y1="19" x2="21" y2="21"/></svg>
+                  </button>
+                  <button type="button" id="btnOpenDufsDirect" class="round-action-btn" onclick="openDufsPortal()" title="Open in Browser" aria-label="Open in Browser" style="width:30px; height:30px; min-width:30px;">
+                    <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  </button>
+                  <button type="button" id="btnCopyDufsIpv4" class="dns-preset-pill" onclick="copyDufsIpv4Url()" title="Copy IPv4 Link" style="height:28px; padding:0 8px; font-size:10.5px; display:inline-flex; align-items:center; gap:3px; white-space:nowrap;">
+                    <svg viewBox="0 0 24 24" style="width:11px; height:11px; stroke:currentColor; fill:none; stroke-width:2.2;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>IPv4</span>
+                  </button>
+                  <button type="button" id="btnCopyDufsIpv6" class="dns-preset-pill" onclick="copyDufsIpv6Url()" title="Copy IPv6 Link" style="height:28px; padding:0 8px; font-size:10.5px; display:inline-flex; align-items:center; gap:3px; white-space:nowrap;">
+                    <svg viewBox="0 0 24 24" style="width:11px; height:11px; stroke:currentColor; fill:none; stroke-width:2.2;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>IPv6</span>
+                  </button>
                 </div>
               </div>
 
               <div class="setting-section-divider"></div>
 
-              <!-- 3. SAMBA FILE SHARE GROUP (THIRD) -->
-              <div class="setting-section-header">Windows &amp; Phone File Share (SMB)</div>
+              <!-- 3. SAMBA FILE SHARING (SEPARATE GROUP) -->
+              <div class="setting-section-header">Samba File Sharing</div>
 
               <div class="setting-row-item">
                 <div class="setting-label-col">
@@ -4155,19 +4307,47 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Network Share Access</span>
-                  <span class="setting-label-sub" id="smbShareAddressText">smb://router/Pendrive</span>
+                  <span class="setting-label-sub" id="smbShareAddressText">smb://router/sda</span>
                 </div>
                 <div class="setting-control-col">
-                  <button type="button" class="round-action-btn" onclick="copySmbPath()" title="Copy Share Path">
+                  <button type="button" class="round-action-btn" onclick="copySmbPath()" title="Copy Share Path" aria-label="Copy Share Path">
                     <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- 4. UNIFIED SECURITY & PERMISSIONS -->
+              <div class="setting-section-header">Security &amp; Permissions</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Access Permissions</span>
+                  <span class="setting-label-sub" id="disp_dufs_permissions">Read &bull; Write &bull; Delete</span>
+                </div>
+                <div class="setting-control-col">
+                  <div class="mn-perm-checks">
+                    <label class="mn-perm-chk mn-perm-locked" title="Read &amp; Download enabled">
+                      <input type="checkbox" id="dufsPermReadChk" checked disabled>
+                      <span>Read</span>
+                    </label>
+                    <label class="mn-perm-chk" title="Allow file upload &amp; create">
+                      <input type="checkbox" id="dufsPermWriteChk" checked onchange="onDufsPermCheckboxChange()">
+                      <span>Write</span>
+                    </label>
+                    <label class="mn-perm-chk" title="Allow file delete">
+                      <input type="checkbox" id="dufsPermDeleteChk" checked onchange="onDufsPermCheckboxChange()">
+                      <span>Delete</span>
+                    </label>
+                  </div>
                 </div>
               </div>
 
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Guest Anonymous Access</span>
-                  <span class="setting-label-sub">Allow read and write access without credential prompt</span>
+                  <span class="setting-label-sub">Allow LAN access to Personal Cloud and Samba without login prompt</span>
                 </div>
                 <div class="toggle-wrap-cell">
                   <label class="toggle-switch">
@@ -4177,13 +4357,43 @@
                 </div>
               </div>
 
-              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('smb_credentials')">
+              <div class="setting-row-item setting-clickable-row" id="dufsCredsRow" onclick="toggleStorageExpandPanel('dufsCredsExpandPanel', 'dufsCredsChevron', onDufsCredsExpandOpen)">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Samba Credentials</span>
-                  <span class="setting-label-sub" id="disp_smb_user_desc">Open Guest Access or user credentials &bull; Click to configure</span>
+                  <span class="setting-label-bold">Storage Credentials</span>
+                  <span class="setting-label-sub" id="disp_dufs_auth">maxnet &bull; Protected (Personal Cloud &amp; Samba)</span>
                 </div>
-                <div class="setting-arrow-col">
-                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                  <button type="button" id="btnQuickCopyDufsPass" class="round-action-btn" onclick="event.stopPropagation(); copyDufsPassword()" title="Copy Password" aria-label="Copy Password">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <svg class="acc-chevron" id="dufsCredsChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                </div>
+              </div>
+
+              <div id="dufsCredsExpandPanel" class="mn-expand-panel" style="display:none;">
+                <div>
+                  <label class="mn-expand-field-label" for="dufsInlineUserInput">Username</label>
+                  <input type="text" id="dufsInlineUserInput" class="mh-input" value="maxnet" placeholder="maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+                </div>
+                <div>
+                  <label class="mn-expand-field-label" for="dufsInlinePassInput">Password</label>
+                  <div class="mn-secret-input-row">
+                    <input type="password" id="dufsInlinePassInput" class="mh-input" value="" placeholder="Enter password">
+                    <button type="button" id="btnToggleDufsPassEye" class="round-action-btn" onclick="toggleSecretInputEye('dufsInlinePassInput', this)" title="Show / Hide Password" aria-label="Show or Hide Password">
+                      <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                    <button type="button" id="btnCopyDufsInlinePass" class="round-action-btn" onclick="copyModalSecretValue('dufsInlinePassInput', 'Storage password copied')" title="Copy Password" aria-label="Copy Password">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    <button type="button" id="btnCopyDufsInlineUrlCreds" class="round-action-btn" onclick="copyDufsUrlWithCreds()" title="Copy WebDAV URL with Credentials" aria-label="Copy WebDAV URL with Credentials">
+                      <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="smbActionStatus" style="font-size:11.5px; color:var(--text-dim); min-height:14px;"></div>
+                <div class="mn-expand-actions">
+                  <button type="button" id="btnSaveDufsCreds" class="mn-btn mn-btn-primary" onclick="saveInlineDufsAuth()">Save Credentials</button>
+                  <button type="button" id="btnResetDufsCreds" class="mn-btn" onclick="resetDufsDefaultAuth()">Reset Default</button>
                 </div>
               </div>
             </div>
@@ -4259,7 +4469,7 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">SSH Access</span>
-                  <span class="setting-label-sub">Allow secure command-line SSH access on port 22</span>
+                  <span class="setting-label-sub" id="secSshSub">Allow secure command-line SSH access on port 22</span>
                 </div>
                 <div class="toggle-wrap-cell">
                   <label class="toggle-switch">
@@ -4285,48 +4495,179 @@
 
               <div class="setting-section-divider"></div>
 
-              <!-- SECTION: FIREWALL & HARDENING -->
-              <div class="setting-section-header">Firewall &amp; Hardening</div>
-
-              <!-- 4. SYN FLOOD DEFENSE -->
-              <div class="setting-row-item" id="rowSecSynFlood">
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('acc-firewall')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSettingPage('acc-firewall');}">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">SYN Flood Protection</span>
-                  <span class="setting-label-sub">Mitigate TCP SYN denial-of-service bursts via kernel firewall rules</span>
+                  <span class="setting-label-bold">Firewall &amp; Public IPv6 P2P</span>
+                  <span class="setting-label-sub">Manage SPI firewall, SYN flood, WAN ping, brute-force guard, and IPv6 P2P</span>
                 </div>
-                <div class="toggle-wrap-cell">
-                  <label class="toggle-switch">
-                    <input type="checkbox" id="secSynFloodToggle" checked onchange="saveSecurityPolicy('syn_flood', this.checked)">
-                    <span class="toggle-slider"></span>
-                  </label>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4B. FIREWALL & PUBLIC IPv6 P2P -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-firewall">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-firewall')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#10b981;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              </div>
+              <span class="acc-main-title">Firewall</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="fwStatusBadge">PROTECTED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="setting-row-item" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.18); border-radius:14px; margin:2px 0 6px;">
+                <div class="setting-label-col" style="gap:4px;">
+                  <span class="setting-label-bold" id="fwLiveSummary">Checking firewall &amp; IPv6 status...</span>
+                  <span class="setting-label-sub" id="fwLiveHint" style="line-height:1.4;">Verifying WAN firewall and LAN public IPv6 routing</span>
                 </div>
               </div>
 
-              <!-- 5. WAN PING / ICMP DROP -->
-              <div class="setting-row-item" id="rowSecWanPing">
-                <div class="setting-label-col">
-                  <span class="setting-label-bold">Stealth WAN Mode (Drop ICMP)</span>
-                  <span class="setting-label-sub">Ignore and drop ping requests from external internet interfaces</span>
+              <div id="fwUpstreamNotice" style="display:none; align-items:center; gap:8px; padding:10px 12px; margin-bottom:6px; border-radius:12px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.28); font-size:11.5px; color:#38bdf8;">
+                <span id="fwUpstreamNoticeText">Router firewall is managed on the Main Router while running in Bridge/Repeater mode.</span>
+              </div>
+
+              <div id="fwControlsWrap" style="display:flex; flex-direction:column;">
+                <div class="setting-section-header">Public IPv6 &amp; Peer-to-Peer</div>
+
+                <div class="setting-row-item" id="rowFwIpv6NativeP2p">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Direct IPv6 P2P (No NAT66)</span>
+                    <span class="setting-label-sub">Keep each device's real global IPv6 address &amp; port 1:1 (fixes P2P, STUN &amp; WebRTC)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6NativeP2pToggle" checked onchange="saveFirewallPolicy('ipv6_native_p2p', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
                 </div>
-                <div class="toggle-wrap-cell">
-                  <label class="toggle-switch">
-                    <input type="checkbox" id="secWanPingToggle" onchange="saveSecurityPolicy('wan_ping_drop', this.checked)">
-                    <span class="toggle-slider"></span>
-                  </label>
+
+                <div class="setting-row-item" id="rowFwIpv6Inbound">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Allow Public IPv6 to LAN Devices</span>
+                    <span class="setting-label-sub">Allow incoming TCP, UDP &amp; ping traffic from Internet to LAN public IPv6 addresses</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6InboundLanToggle" checked onchange="saveFirewallPolicy('ipv6_inbound_lan', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwIpv6Ping">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Allow Public IPv6 Ping</span>
+                    <span class="setting-label-sub">Respond to ICMPv6 echo requests from external networks</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6PingToggle" checked onchange="saveFirewallPolicy('ipv6_ping_allow', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwStorageWanV6">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Personal Cloud Storage on Public IPv6</span>
+                    <span class="setting-label-sub">Allow remote login &amp; share links over Public IPv6 (<span id="fwStoragePortLabel">Port 5000</span>)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwStorageWanV6Toggle" checked onchange="saveFirewallPolicy('storage_wan_v6', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Router &amp; Traffic Protection</div>
+
+                <div class="setting-row-item" id="rowFwSpi">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Router SPI Firewall</span>
+                    <span class="setting-label-sub">Block unsolicited incoming WAN connections to router services (SSH, Admin WebUI)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwSpiToggle" checked onchange="saveFirewallPolicy('spi_firewall', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwSynFlood">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">SYN Flood Protection</span>
+                    <span class="setting-label-sub">Rate-limit abnormal TCP SYN connection bursts</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwSynFloodToggle" checked onchange="saveFirewallPolicy('syn_flood', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwWanPingDrop">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Block WAN IPv4 Ping</span>
+                    <span class="setting-label-sub">Hide router from external IPv4 ping scans (Stealth Mode)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwWanPingDropToggle" onchange="saveFirewallPolicy('wan_ping_drop', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwBruteForce">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Brute-Force SSH Guard</span>
+                    <span class="setting-label-sub">Throttle repeated failed SSH attempts cleanly</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwBruteForceToggle" checked onchange="saveFirewallPolicy('brute_force', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwFlowOffload">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Fast Firewall Flow Offloading</span>
+                    <span class="setting-label-sub">Accelerate established firewall connections for lower latency &amp; higher speed</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwFlowOffloadToggle" checked onchange="saveFirewallPolicy('flow_offloading', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
                 </div>
               </div>
 
-              <!-- 6. BRUTE-FORCE LOGIN GUARD -->
-              <div class="setting-row-item">
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">Remote Access Fallback</div>
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('acc-tailscale')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSettingPage('acc-tailscale');}">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">Brute-Force Login Guard</span>
-                  <span class="setting-label-sub">Block client IP addresses after 5 consecutive failed login attempts</span>
+                  <span class="setting-label-bold">Tailscale Mesh VPN</span>
+                  <span class="setting-label-sub" id="fwTailscaleSub">Bypass carrier CGNAT / mobile firewalls and access devices from anywhere</span>
                 </div>
-                <div class="toggle-wrap-cell">
-                  <label class="toggle-switch">
-                    <input type="checkbox" id="secBruteForceToggle" checked onchange="saveSecurityPolicy('brute_force', this.checked)">
-                    <span class="toggle-slider"></span>
-                  </label>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </div>
               </div>
             </div>
@@ -5838,7 +6179,7 @@
         <!-- Dynamically injected edit controls -->
       </div>
       <div class="android-modal-footer mn-setting-modal-footer">
-        <button type="button" class="mn-btn mn-btn-ghost" onclick="closeSettingModal()">Cancel</button>
+        <button type="button" class="mn-btn mn-btn-ghost" id="btnModalCancel" onclick="closeSettingModal()">Cancel</button>
         <button type="button" class="mn-btn mn-btn-primary" id="btnModalSave" onclick="saveSettingModal()" aria-label="Save setting" title="Save">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><span>Save</span>
         </button>

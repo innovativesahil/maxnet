@@ -12,6 +12,57 @@ function get_vendor(m,   p, c2) {
   return "Standard Network Device";
 }
 
+function ip6_rank(addr,   lo) {
+  lo = tolower(addr);
+  if (lo == "" || lo ~ /^ff/ || lo == "::") return 0;
+  if (lo ~ /^[23][0-9a-f]*:/) return 3;
+  if (lo ~ /^(fc|fd)[0-9a-f]*:/) return 2;
+  if (lo ~ /^fe80:/) return 1;
+  return 1;
+}
+
+function add_client_ipv6(m, raw_ip, is_live_state,   rk, existing_rk, key, out, n, i, parts, best, best_rk, cur_rk) {
+  rk = ip6_rank(raw_ip);
+  if (rk == 0) return;
+  key = m SUBSEP raw_ip;
+  if (!(key in seen_ip6)) {
+    seen_ip6[key] = rk;
+    ip6_count[m]++;
+    ip6_items[m, ip6_count[m]] = raw_ip;
+    ip6_ranks[m, ip6_count[m]] = rk + (is_live_state ? 10 : 0);
+  } else if (is_live_state) {
+    # Upgrade state priority if REACHABLE/DELAY observed later
+    n = ip6_count[m];
+    for (i = 1; i <= n; i++) {
+      if (ip6_items[m, i] == raw_ip && ip6_ranks[m, i] < 10) ip6_ranks[m, i] += 10;
+    }
+  }
+  existing_rk = (m in ipv6_rk) ? ipv6_rk[m] : 0;
+  # Rank prefers: Public Global (30/23) > ULA (20/12) > Link-local (10/1), plus live REACHABLE bonus +1 when same scope
+  rk_eff = rk * 10 + (is_live_state ? 1 : 0);
+  if (!(m in ipv6) || rk_eff > existing_rk) {
+    ipv6[m] = raw_ip;
+    ipv6_rk[m] = rk_eff;
+  }
+}
+
+function format_ip6_list_json(m,   cnt, i, rk_pass, out, sep) {
+  cnt = (m in ip6_count) ? ip6_count[m] : 0;
+  if (cnt <= 0) return "[]";
+  out = "[";
+  sep = "";
+  for (rk_pass = 3; rk_pass >= 1; rk_pass--) {
+    for (i = 1; i <= cnt; i++) {
+      if ((ip6_ranks[m, i] % 10) == rk_pass) {
+        out = out sep "\"" esc_json(ip6_items[m, i]) "\"";
+        sep = ",";
+      }
+    }
+  }
+  out = out "]";
+  return out;
+}
+
 BEGIN {
   if (lan_ip == "") lan_ip = "10.0.0.1";
   if (router_mac == "") router_mac = "00:00:00:00:00:00";
@@ -231,16 +282,19 @@ BEGIN {
       n6 = split(line, p6, " ");
       ip6_raw = p6[1];
       ip6_norm = norm_ip(ip6_raw);
+      is_v6_live = (line ~ /REACHABLE|DELAY|PERMANENT/) ? 1 : 0;
       for (k = 1; k < n6; k++) {
         if (p6[k] == "lladdr") {
           m = tolower(p6[k+1]);
           if (is_unicast_mac(m)) {
-            if (!(m in ipv6) || ip6_raw ~ /^(fd|2)/) ipv6[m] = ip6_raw;
+            if (!(ip6_norm in self_ips)) {
+              add_client_ipv6(m, ip6_raw, is_v6_live);
+            }
             if (!is_ignored_ip(ip6_norm) && !(ip6_norm in self_ips)) {
               ip_to_mac[ip6_norm] = m;
               all_macs[m] = 1;
             }
-            if (line ~ /REACHABLE|DELAY|PERMANENT/) is_reach[m] = 1;
+            if (is_v6_live) is_reach[m] = 1;
           }
           break;
         }
@@ -367,6 +421,7 @@ BEGIN {
     conn_str = is_live ? "true" : "false";
 
     c_ip6 = (mac in ipv6) ? ipv6[mac] : "";
+    c_ip6_list = format_ip6_list_json(mac);
     c_rx = (mac in rx) ? rx[mac] : 0;
     c_tx = (mac in tx) ? tx[mac] : 0;
     if (c_rx == 0 && c_tx == 0 && ((mac in con_rx) || (mac in con_tx))) {
@@ -385,8 +440,8 @@ BEGIN {
     ll_nm = (h != "" && h != "Device") ? toupper(h) : "";
     nb_nm = (ip in netbios_name && netbios_name[ip] != "") ? netbios_name[ip] : ll_nm;
 
-    printf ",{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":%s,\"blocked\":%s,\"conn_type\":\"%s\",\"is_wifi\":%s,\"ap_id\":\"%s\",\"ap_name\":\"%s\",\"ap_ip\":\"%s\",\"ap_mode\":\"%s\",\"mesh_wifi\":%s,\"mesh_wired\":%s}",
-      esc_json(ip), esc_json(c_ip6), esc_json(mac), esc_json(h), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, c_rx, c_tx, c_tot, conn_str, blk, c_conn_type, (c_is_wifi ? "true" : "false"), esc_json(c_ap_id), esc_json(c_ap_name), esc_json(c_ap_ip), esc_json(c_ap_mode), (c_mesh_wifi ? "true" : "false"), (c_mesh_wired ? "true" : "false");
+    printf ",{\"ip\":\"%s\",\"ipv6\":\"%s\",\"ipv6_list\":%s,\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":%s,\"blocked\":%s,\"conn_type\":\"%s\",\"is_wifi\":%s,\"ap_id\":\"%s\",\"ap_name\":\"%s\",\"ap_ip\":\"%s\",\"ap_mode\":\"%s\",\"mesh_wifi\":%s,\"mesh_wired\":%s}",
+      esc_json(ip), esc_json(c_ip6), c_ip6_list, esc_json(mac), esc_json(h), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, c_rx, c_tx, c_tot, conn_str, blk, c_conn_type, (c_is_wifi ? "true" : "false"), esc_json(c_ap_id), esc_json(c_ap_name), esc_json(c_ap_ip), esc_json(c_ap_mode), (c_mesh_wifi ? "true" : "false"), (c_mesh_wired ? "true" : "false");
   }
 
   if (op_mode == "router" || op_mode == "wisp") {
@@ -408,7 +463,7 @@ BEGIN {
         m_nm = (hip in ip_mdns && ip_mdns[hip] != "") ? ip_mdns[hip] : ((hname != "" && hname != "Device") ? tolower(hname) ".local" : "");
         ll_nm = (hname != "" && hname != "Device") ? toupper(hname) : "";
         nb_nm = (hip in netbios_name && netbios_name[hip] != "") ? netbios_name[hip] : ll_nm;
-        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":false,\"blocked\":%s,\"status\":\"disconnected\"}",
+        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":false,\"blocked\":%s,\"status\":\"disconnected\"}",
           esc_json(hip), esc_json(hmac), esc_json(hname), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, h_rx, h_tx, h_tot, blk;
       }
     }
@@ -430,7 +485,7 @@ BEGIN {
         m_nm = (bip in ip_mdns && ip_mdns[bip] != "") ? ip_mdns[bip] : ((bname != "" && bname != "Device" && bname != "Blocked Device") ? tolower(bname) ".local" : "");
         ll_nm = (bname != "" && bname != "Device" && bname != "Blocked Device") ? toupper(bname) : "";
         nb_nm = (bip in netbios_name && netbios_name[bip] != "") ? netbios_name[bip] : ll_nm;
-        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LAN\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"connected\":false,\"blocked\":true,\"status\":\"blocked\"}",
+        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LAN\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"connected\":false,\"blocked\":true,\"status\":\"blocked\"}",
           esc_json(bip), esc_json(bmac), esc_json(bname), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm);
       }
     }

@@ -39,29 +39,32 @@ const (
 )
 
 var (
-	meshMu          sync.Mutex
-	localIDMu       sync.Mutex
-	cachedLocalID   string
-	autoBondMu      sync.Mutex
-	autoBondCool    = make(map[string]time.Time)
-	peerCacheMu     sync.RWMutex
-	peerCache       = make(map[string]CachedPeerState)
-	peerStoreMu     sync.RWMutex
-	peerStoreLoaded bool
-	peerStoreMap    = make(map[string]MeshPeer)
-	peerDirtyMap    = make(map[string]MeshPeer)
-	peerFlushMu     sync.Mutex
-	peerFlushActive bool
-	bgRefreshMu     sync.Mutex
-	lastBgRefreshAt time.Time
-	bgRefreshBusy   bool
-	challengeStore  = newMeshChallengeCache()
-	ssidRe          = regexp.MustCompile(`^.{1,32}$`)
-	hostRe          = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$`)
-	chanRe          = regexp.MustCompile(`^(auto|[0-9]{1,3})$`)
-	macRe           = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
-	probeHelloFn    = probeHelloHTTP
-	meshTransport   = &http.Transport{
+	meshMu              sync.Mutex
+	localIDMu           sync.Mutex
+	cachedLocalID       string
+	autoBondMu          sync.Mutex
+	autoBondCool        = make(map[string]time.Time)
+	peerCacheMu         sync.RWMutex
+	peerCache           = make(map[string]CachedPeerState)
+	discoveredPeers     = make(map[string]MeshDiscoveryMsg)
+	discoveredPeerSeen  = make(map[string]int64)
+	verifiedPeerCallers = make(map[string]time.Time)
+	peerStoreMu         sync.RWMutex
+	peerStoreLoaded     bool
+	peerStoreMap        = make(map[string]MeshPeer)
+	peerDirtyMap        = make(map[string]MeshPeer)
+	peerFlushMu         sync.Mutex
+	peerFlushActive     bool
+	bgRefreshMu         sync.Mutex
+	lastBgRefreshAt     time.Time
+	bgRefreshBusy       bool
+	challengeStore      = newMeshChallengeCache()
+	ssidRe              = regexp.MustCompile(`^.{1,32}$`)
+	hostRe              = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$`)
+	chanRe              = regexp.MustCompile(`^(auto|[0-9]{1,3})$`)
+	macRe               = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
+	probeHelloFn        = probeHelloHTTP
+	meshTransport       = &http.Transport{
 		MaxIdleConns:        160,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     25 * time.Second,
@@ -111,6 +114,7 @@ type MeshDiscoveryMsg struct {
 	Paired       bool          `json:"paired"`
 	ControllerID string        `json:"controller_id,omitempty"`
 	KeyFP        string        `json:"key_fp,omitempty"`
+	StaMACs      []string      `json:"sta_macs,omitempty"`
 	Backhaul     *BackhaulInfo `json:"backhaul,omitempty"`
 }
 
@@ -707,6 +711,35 @@ func readDefaultGatewayIP() string {
 	return ""
 }
 
+func readLocalWifiStaMACs() []string {
+	out, err := exec.Command("iw", "dev").Output()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var macs []string
+	var curIf string
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "Interface ") {
+			curIf = strings.TrimSpace(strings.TrimPrefix(line, "Interface "))
+		} else if strings.HasPrefix(line, "type ") && curIf != "" {
+			ifType := strings.TrimSpace(strings.TrimPrefix(line, "type "))
+			if strings.EqualFold(ifType, "managed") {
+				if b, rerr := os.ReadFile("/sys/class/net/" + curIf + "/address"); rerr == nil {
+					mac := strings.ToLower(strings.TrimSpace(string(b)))
+					if macRe.MatchString(mac) && !seen[mac] {
+						seen[mac] = true
+						macs = append(macs, mac)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(macs)
+	return macs
+}
+
 func getLocalMeshHello() MeshDiscoveryMsg {
 	devID := getLocalDeviceID()
 	meshMu.Lock()
@@ -742,6 +775,7 @@ func getLocalMeshHello() MeshDiscoveryMsg {
 		Paired:       ctrlID != "" && secret != "" && isMeshSatelliteNode(mode, ctrlID),
 		ControllerID: ctrlID,
 		KeyFP:        fp,
+		StaMACs:      readLocalWifiStaMACs(),
 		Backhaul:     &bh,
 	}
 }
@@ -1176,6 +1210,7 @@ func readNeighborCandidateIPs(selfIP string, skipIPs map[string]bool) []string {
 	for _, p := range loadMeshPeers() {
 		addIP(p.IP)
 	}
+	addIP(readDefaultGatewayIP())
 	if d, err := os.ReadFile("/proc/net/arp"); err == nil {
 		for idx, line := range strings.Split(string(d), "\n") {
 			if idx == 0 {
@@ -2598,33 +2633,121 @@ func pollStaleMeshPeersConcurrent(nodeByID map[string]MeshDiscoveryMsg, peers []
 	wg.Wait()
 }
 
+func fetchDiscoveredPeerTopology(ip string) (map[string]interface{}, error) {
+	resp, err := meshChClient.Get(meshBaseURL(ip) + "/mesh/peer_topology")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer_topology HTTP %d", resp.StatusCode)
+	}
+	var st map[string]interface{}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 262144)).Decode(&st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func pollDiscoveredPeersConcurrent(nodes []MeshDiscoveryMsg) {
+	nowSec := time.Now().Unix()
+	peerCacheMu.Lock()
+	for _, n := range nodes {
+		id := strings.ToLower(n.DeviceID)
+		if id == "" {
+			continue
+		}
+		discoveredPeers[id] = n
+		discoveredPeerSeen[id] = nowSec
+	}
+	for id, ts := range discoveredPeerSeen {
+		if nowSec-ts > 90 {
+			delete(discoveredPeers, id)
+			delete(discoveredPeerSeen, id)
+		}
+	}
+	peerCacheMu.Unlock()
+
+	peers := loadMeshPeers()
+	pairedSet := make(map[string]bool, len(peers))
+	for _, p := range peers {
+		pairedSet[strings.ToLower(p.ApID)] = true
+	}
+
+	var toPoll []MeshDiscoveryMsg
+	peerCacheMu.RLock()
+	for _, n := range nodes {
+		id := strings.ToLower(n.DeviceID)
+		if id == "" || n.IP == "" || pairedSet[id] {
+			continue
+		}
+		cached, ok := peerCache[id]
+		if !ok || !cached.Online || (nowSec-cached.LastSeen > meshStalePeerAfterSec) {
+			toPoll = append(toPoll, n)
+			if len(toPoll) >= meshMaxPollBatchPerRun {
+				break
+			}
+		}
+	}
+	peerCacheMu.RUnlock()
+
+	if len(toPoll) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, meshWorkerPoolSize)
+	for _, n := range toPoll {
+		wg.Add(1)
+		go func(node MeshDiscoveryMsg) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			id := strings.ToLower(node.DeviceID)
+			if st, err := fetchDiscoveredPeerTopology(node.IP); err == nil {
+				updatePeerCache(id, true, st)
+			} else {
+				updatePeerCache(id, true, nil)
+			}
+		}(n)
+	}
+	wg.Wait()
+}
+
 func startMeshAutoDiscoveryLoop() {
 	time.Sleep(2*time.Second + randJitterMs(2500))
 	scheduleTopologyTreeRebuild()
 	for {
 		mode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 		ctrlID := strings.ToLower(uciGet("maxnet_mesh.local.paired_controller_id"))
-		if mode == "router" {
+		if mode == "router" || mode == "wisp" || mode == "ap" || mode == "repeater" || mode == "bridge" {
 			nodes := discoverLANMaxnetNodes()
 			nodeByID := make(map[string]MeshDiscoveryMsg, len(nodes))
-			var wgBond sync.WaitGroup
-			bondSem := make(chan struct{}, 16)
 			for _, n := range nodes {
 				id := strings.ToLower(n.DeviceID)
-				nodeByID[id] = n
-				if isMeshSatelliteNode(n.Mode, n.ControllerID) {
-					nodeCopy := n
-					wgBond.Add(1)
-					go func() {
-						defer wgBond.Done()
-						bondSem <- struct{}{}
-						defer func() { <-bondSem }()
-						_, _ = autoBondAPNode(nodeCopy, false)
-					}()
+				if id != "" {
+					nodeByID[id] = n
 				}
 			}
-			wgBond.Wait()
+			if mode == "router" {
+				var wgBond sync.WaitGroup
+				bondSem := make(chan struct{}, 16)
+				for _, n := range nodes {
+					if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+						nodeCopy := n
+						wgBond.Add(1)
+						go func() {
+							defer wgBond.Done()
+							bondSem <- struct{}{}
+							defer func() { <-bondSem }()
+							_, _ = autoBondAPNode(nodeCopy, false)
+						}()
+					}
+				}
+				wgBond.Wait()
+			}
 			pollStaleMeshPeersConcurrent(nodeByID, loadMeshPeers())
+			pollDiscoveredPeersConcurrent(nodes)
+			writeMeshPeersCacheSnapshot()
 			maybeScheduleTopologyRebuildFromLocalChange()
 			time.Sleep(12*time.Second + randJitterMs(3000))
 		} else if isMeshSatelliteNode(mode, ctrlID) {
@@ -2730,6 +2853,7 @@ func readAPFullStatus() map[string]interface{} {
 		"mode":           hello.Mode,
 		"ap_ip_mode":     lanProto,
 		"lan_ip":         hello.IP,
+		"sta_macs":       hello.StaMACs,
 		"netmask":        uciGet("network.lan.netmask"),
 		"gateway":        uciGet("network.lan.gateway"),
 		"dns":            uciGet("network.lan.dns"),
@@ -3218,6 +3342,69 @@ func registerMeshHandlers() {
 		writeJSON(w, http.StatusOK, getLocalMeshHello())
 	})
 
+	// Read-only LAN peer topology snapshot (strips Wi-Fi PSKs/secrets) for multi-router topology mapping across all MAXNET modes
+	http.HandleFunc("/mesh/peer_topology", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "GET required"})
+			return
+		}
+		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN MAXNET peer required"})
+			return
+		}
+		callerIP := extractRemoteIP(r.RemoteAddr)
+		if !allowLoopbackAutoBondForTest {
+			peerCacheMu.RLock()
+			exp, cachedOK := verifiedPeerCallers[callerIP]
+			peerCacheMu.RUnlock()
+			if !cachedOK || time.Now().After(exp) {
+				if callerHello, err := probeHelloFn(callerIP); err != nil || callerHello.DeviceID == "" {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "caller is not a verified MAXNET router"})
+					return
+				}
+				peerCacheMu.Lock()
+				verifiedPeerCallers[callerIP] = time.Now().Add(90 * time.Second)
+				peerCacheMu.Unlock()
+			}
+		}
+		full := readAPFullStatus()
+		sanitizedWifi := make(map[string]interface{})
+		if rawWifi, ok := full["wifi"].(map[string]interface{}); ok {
+			for bandKey, bandRaw := range rawWifi {
+				if bm, ok := bandRaw.(map[string]interface{}); ok {
+					cp := make(map[string]interface{}, len(bm))
+					for k, v := range bm {
+						if k != "key" {
+							cp[k] = v
+						}
+					}
+					sanitizedWifi[bandKey] = cp
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":         "ok",
+			"device_id":      full["device_id"],
+			"hostname":       full["hostname"],
+			"model":          full["model"],
+			"firmware":       full["firmware"],
+			"mode":           full["mode"],
+			"ap_ip_mode":     full["ap_ip_mode"],
+			"lan_ip":         full["lan_ip"],
+			"sta_macs":       full["sta_macs"],
+			"cpu_pct":        full["cpu_pct"],
+			"ram_pct":        full["ram_pct"],
+			"temp_c":         full["temp_c"],
+			"uptime_sec":     full["uptime_sec"],
+			"clients_online": full["clients_online"],
+			"backhaul":       full["backhaul"],
+			"roaming":        full["roaming"],
+			"wifi":           sanitizedWifi,
+			"wifi_stations":  full["wifi_stations"],
+			"local_topology": full["local_topology"],
+		})
+	})
+
 	http.HandleFunc("/mesh/challenge", func(w http.ResponseWriter, r *http.Request) {
 		nonce, err := challengeStore.Issue()
 		if err != nil {
@@ -3552,6 +3739,7 @@ func registerMeshHandlers() {
 
 	buildInstantMeshListResponse := func(triggerBgRefresh bool) map[string]interface{} {
 		peers := loadMeshPeers()
+		selfID := strings.ToLower(getLocalDeviceID())
 		type UIMeshDevice struct {
 			MeshDiscoveryMsg
 			PairedToSelf bool                   `json:"paired_to_self"`
@@ -3564,14 +3752,28 @@ func registerMeshHandlers() {
 		}
 		nowSec := time.Now().Unix()
 		peerCacheMu.RLock()
-		devices := make([]UIMeshDevice, 0, len(peers))
+		seenIDs := make(map[string]bool, len(peers)+len(discoveredPeers))
+		devices := make([]UIMeshDevice, 0, len(peers)+len(discoveredPeers))
 		for _, p := range peers {
 			id := strings.ToLower(p.ApID)
+			if id == "" || id == selfID {
+				continue
+			}
+			seenIDs[id] = true
 			cached, hasCached := peerCache[id]
-			online := hasCached && cached.Online && (nowSec-cached.LastSeen <= 35)
+			online := hasCached && cached.Online && (nowSec-cached.LastSeen <= 45)
 			m := p.Mode
+			if disc, ok := discoveredPeers[id]; ok && disc.Mode != "" {
+				m = disc.Mode
+			}
 			if m == "" {
 				m = "mesh_node"
+			}
+			var staMACs []string
+			var bh *BackhaulInfo
+			if disc, ok := discoveredPeers[id]; ok {
+				staMACs = disc.StaMACs
+				bh = disc.Backhaul
 			}
 			dev := UIMeshDevice{
 				MeshDiscoveryMsg: MeshDiscoveryMsg{
@@ -3581,6 +3783,8 @@ func registerMeshHandlers() {
 					IP:       p.IP,
 					Mode:     m,
 					Paired:   true,
+					StaMACs:  staMACs,
+					Backhaul: bh,
 				},
 				PairedToSelf: true,
 				Online:       online,
@@ -3592,9 +3796,39 @@ func registerMeshHandlers() {
 			}
 			devices = append(devices, dev)
 		}
+		for id, disc := range discoveredPeers {
+			id = strings.ToLower(id)
+			if id == "" || id == selfID || seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
+			seenTs := discoveredPeerSeen[id]
+			cached, hasCached := peerCache[id]
+			online := (nowSec-seenTs <= 60) || (hasCached && cached.Online && (nowSec-cached.LastSeen <= 45))
+			m := normalizeOperationMode(disc.Mode)
+			devices = append(devices, UIMeshDevice{
+				MeshDiscoveryMsg: MeshDiscoveryMsg{
+					DeviceID: id,
+					Hostname: disc.Hostname,
+					Model:    disc.Model,
+					Firmware: disc.Firmware,
+					IP:       disc.IP,
+					Mode:     m,
+					ApIPMode: disc.ApIPMode,
+					Paired:   false,
+					StaMACs:  disc.StaMACs,
+					Backhaul: disc.Backhaul,
+				},
+				PairedToSelf: false,
+				Online:       online,
+				LastSeen:     cached.LastSeen,
+				Telemetry:    cached.Telemetry,
+			})
+		}
 		peerCacheMu.RUnlock()
 
-		if triggerBgRefresh && normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) == "router" {
+		localModeBg := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
+		if triggerBgRefresh && (localModeBg == "router" || localModeBg == "wisp" || localModeBg == "ap" || localModeBg == "repeater" || localModeBg == "bridge") {
 			bgRefreshMu.Lock()
 			due := !bgRefreshBusy && time.Since(lastBgRefreshAt) > 8*time.Second
 			if due {
@@ -3611,24 +3845,32 @@ func registerMeshHandlers() {
 					}()
 					nodes := discoverLANMaxnetNodes()
 					nodeByID := make(map[string]MeshDiscoveryMsg, len(nodes))
-					var wgBond sync.WaitGroup
-					bondSem := make(chan struct{}, 16)
 					for _, n := range nodes {
 						id := strings.ToLower(n.DeviceID)
-						nodeByID[id] = n
-						if isMeshSatelliteNode(n.Mode, n.ControllerID) {
-							nodeCopy := n
-							wgBond.Add(1)
-							go func() {
-								defer wgBond.Done()
-								bondSem <- struct{}{}
-								defer func() { <-bondSem }()
-								_, _ = autoBondAPNode(nodeCopy, false)
-							}()
+						if id != "" {
+							nodeByID[id] = n
 						}
 					}
-					wgBond.Wait()
+					if localModeBg == "router" {
+						var wgBond sync.WaitGroup
+						bondSem := make(chan struct{}, 16)
+						for _, n := range nodes {
+							if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+								nodeCopy := n
+								wgBond.Add(1)
+								go func() {
+									defer wgBond.Done()
+									bondSem <- struct{}{}
+									defer func() { <-bondSem }()
+									_, _ = autoBondAPNode(nodeCopy, false)
+								}()
+							}
+						}
+						wgBond.Wait()
+					}
 					pollStaleMeshPeersConcurrent(nodeByID, loadMeshPeers())
+					pollDiscoveredPeersConcurrent(nodes)
+					writeMeshPeersCacheSnapshot()
 				}()
 			}
 		}
@@ -3682,6 +3924,17 @@ func registerMeshHandlers() {
 		}
 
 		outMap := make(map[string]*UIMeshDevice, len(peers)+len(nodes))
+		nowDiscTs := time.Now().Unix()
+		peerCacheMu.Lock()
+		for _, n := range nodes {
+			id := strings.ToLower(n.DeviceID)
+			if id == "" {
+				continue
+			}
+			discoveredPeers[id] = n
+			discoveredPeerSeen[id] = nowDiscTs
+		}
+		peerCacheMu.Unlock()
 		for _, n := range nodes {
 			id := strings.ToLower(n.DeviceID)
 			d := &UIMeshDevice{
@@ -3758,7 +4011,24 @@ func registerMeshHandlers() {
 				}
 			}(d, p)
 		}
+		for _, d := range outMap {
+			if !d.Online || d.PairedToSelf || d.IP == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(dev *UIMeshDevice) {
+				defer wg.Done()
+				rpcSem <- struct{}{}
+				defer func() { <-rpcSem }()
+				if st, err := fetchDiscoveredPeerTopology(dev.IP); err == nil {
+					dev.Telemetry = st
+					updatePeerCache(dev.DeviceID, true, st)
+				}
+			}(d)
+		}
 		wg.Wait()
+		writeMeshPeersCacheSnapshot()
+		scheduleTopologyTreeRebuild()
 
 		devices := make([]UIMeshDevice, 0, len(outMap))
 		for _, d := range outMap {

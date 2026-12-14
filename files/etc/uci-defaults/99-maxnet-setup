@@ -68,9 +68,10 @@ if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
 	uci -q set dhcp.lan.dhcpv6="hybrid"
 	uci -q set dhcp.lan.ndp="hybrid"
 	uci -q set dhcp.lan.ra_slaac="1"
+	uci -q set dhcp.lan.ra_mininterval="30"
+	uci -q set dhcp.lan.ra_maxinterval="120"
 	uci -q delete dhcp.lan.dns 2>/dev/null || true
 	uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
-	uci -q add_list dhcp.lan.ra_flags="managed-config"
 	uci -q add_list dhcp.lan.ra_flags="other-config"
 	uci -q set dhcp.wan_usb6=dhcp
 	uci -q set dhcp.wan_usb6.interface="wan_usb6"
@@ -186,8 +187,15 @@ if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s
 	fi
 fi
 
-# Restrict Dropbear SSH exclusively to LAN interface
-uci set dropbear.@dropbear[0].Interface="lan"
+# Restrict Dropbear SSH & ttyd Web Terminal to LAN unless running as Repeater
+if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "repeater" ]; then
+	for _dbsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+		uci -q delete "dropbear.${_dbsec}.Interface" 2>/dev/null || true
+		uci -q delete "dropbear.${_dbsec}.DirectInterface" 2>/dev/null || true
+	done
+else
+	uci set dropbear.@dropbear[0].Interface="lan"
+fi
 uci commit dropbear
 
 # Add USB Tethering interfaces (wan_usb / wan_usb6) for dual-stack 5G mobile internet
@@ -233,6 +241,22 @@ if ! uci -q get firewall.usb_flow_guard >/dev/null 2>&1; then
 	uci set firewall.usb_flow_guard.fw4_compatible="1"
 	uci set firewall.usb_flow_guard.enabled="1"
 fi
+if ! uci -q get firewall.ipv6_p2p_nat >/dev/null 2>&1; then
+	uci set firewall.ipv6_p2p_nat=include
+	uci set firewall.ipv6_p2p_nat.type="script"
+	uci set firewall.ipv6_p2p_nat.path="/usr/lib/maxnet/fw4_ipv6_p2p.sh"
+	uci set firewall.ipv6_p2p_nat.fw4_compatible="1"
+	uci set firewall.ipv6_p2p_nat.enabled="1"
+fi
+if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+	. /usr/lib/maxnet/net_helpers.sh
+	type ensure_global_ipv6_forward_rule >/dev/null 2>&1 && ensure_global_ipv6_forward_rule || true
+	if [ -f /etc/dufs.json ] && command -v jq >/dev/null 2>&1; then
+		_d_en=$(jq -r '.enabled // false' /etc/dufs.json 2>/dev/null || echo false)
+		_d_pt=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
+		type sync_dufs_firewall_rule >/dev/null 2>&1 && sync_dufs_firewall_rule "$_d_en" "$_d_pt" || true
+	fi
+fi
 uci commit firewall 2>/dev/null || true
 
 # Ensure adb is the native ELF binary (never wrap in shell script to prevent daemon ACK failure)
@@ -248,16 +272,19 @@ rm -f /usr/bin/adb-wrapper
 # Enable LED Internet Lifecycle Monitor Service if present
 [ -x /etc/init.d/led_internet_monitor ] && /etc/init.d/led_internet_monitor enable && /etc/init.d/led_internet_monitor start
 
-# Generate per-device TLS certificate and key with SAN if absent
+# Generate per-device TLS certificate and key with SAN matching runtime LAN IP if absent
 if [ ! -s /etc/uhttpd.key ] || [ ! -s /etc/uhttpd.crt ]; then
+	_cert_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+	[ -n "$_cert_ip" ] || _cert_ip="10.0.0.1"
+	_cert_san="DNS:maxnet.lan,DNS:maxnet.local,IP:${_cert_ip}"
 	if command -v openssl >/dev/null 2>&1; then
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
 			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=maxnet.lan" \
-			-addext "subjectAltName=DNS:maxnet.lan,DNS:maxnet.local,IP:10.0.0.1" 2>/dev/null || \
+			-addext "subjectAltName=${_cert_san}" 2>/dev/null || \
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
-			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=10.0.0.1" 2>/dev/null || true
+			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=${_cert_ip}" 2>/dev/null || true
 	elif command -v uhttpd-gencert >/dev/null 2>&1; then
 		uhttpd-gencert -d 3650 -D MAXNET -L "MAXNET Router"
 	fi
@@ -294,8 +321,11 @@ fi
 # Enable uhttpd web monitor on port 80
 [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd enable && /etc/init.d/uhttpd restart
 
+# Remove legacy/broken netifd relay.sh handler that causes repeater_bridge respawn loops; /etc/init.d/relayd runs natively via procd.
+rm -f /lib/netifd/proto/relay.sh 2>/dev/null || true
+
 # Ensure executable bits on MAXNET daemons, hotplug hooks, helpers, and CGI handlers
-chmod +x /etc/init.d/maxnet* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* 2>/dev/null || true
+chmod +x /etc/init.d/dufs /etc/init.d/maxnet* /etc/hotplug.d/block/* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* /www/cgi-bin/* 2>/dev/null || true
 
 # Enable MAXNET Core Background Daemons & Services (On-demand SMB/Storage, Zero Idle Bloat)
 for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_alert_monitor maxnet_health_watchdog maxnet_wsd phone_telemetry ttyd; do

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,10 +25,16 @@ type trashEntry struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	OrigRel   string `json:"orig_rel"`
+	Drive     string `json:"drive,omitempty"`
 	IsDir     bool   `json:"is_dir"`
 	Size      int64  `json:"size"`
 	DeletedAt int64  `json:"deleted_at"`
 	TrashName string `json:"trash_name"`
+}
+
+type trashTargetRoot struct {
+	Drive string
+	Root  string
 }
 
 var trashMu sync.Mutex
@@ -38,6 +45,37 @@ func trashDirForRoot(root string) string {
 
 func trashIndexPath(root string) string {
 	return filepath.Join(trashDirForRoot(root), maxnetTrashIndexName)
+}
+
+func trashTargetsForRoot(root string) []trashTargetRoot {
+	if isContainerStorageRoot(root) {
+		mounted := listMountedContainerDrives(root)
+		names := make([]string, 0, len(mounted))
+		for k := range mounted {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		out := make([]trashTargetRoot, 0, len(names))
+		for _, k := range names {
+			out = append(out, trashTargetRoot{Drive: k, Root: mounted[k].Mount})
+		}
+		return out
+	}
+	return []trashTargetRoot{{Drive: "", Root: root}}
+}
+
+func encodeTrashID(drive, rawID string) string {
+	if drive != "" {
+		return drive + ":" + rawID
+	}
+	return rawID
+}
+
+func decodeTrashID(combined string) (drive, rawID string) {
+	if idx := strings.IndexByte(combined, ':'); idx > 0 {
+		return combined[:idx], combined[idx+1:]
+	}
+	return "", combined
 }
 
 func loadTrashEntriesLocked(root string) []trashEntry {
@@ -92,7 +130,11 @@ func countTrashItems(root string) int {
 	}
 	trashMu.Lock()
 	defer trashMu.Unlock()
-	return len(loadTrashEntriesLocked(root))
+	total := 0
+	for _, tgt := range trashTargetsForRoot(root) {
+		total += len(loadTrashEntriesLocked(tgt.Root))
+	}
+	return total
 }
 
 func measureEntryBytes(absPath string, info os.FileInfo) int64 {
@@ -161,7 +203,8 @@ func handleFileTrashList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	root := resolveActiveStorageRoot()
-	if isRootSystemDir(root) {
+	targets := trashTargetsForRoot(root)
+	if isRootSystemDir(root) || len(targets) == 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -176,17 +219,32 @@ func handleFileTrashList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trashMu.Lock()
-	entries := loadTrashEntriesLocked(root)
+	var combined []trashEntry
+	for _, tgt := range targets {
+		entries := loadTrashEntriesLocked(tgt.Root)
+		for _, it := range entries {
+			if tgt.Drive != "" {
+				it.ID = encodeTrashID(tgt.Drive, it.ID)
+				it.Drive = tgt.Drive
+				if !strings.HasPrefix(strings.TrimLeft(it.OrigRel, "/"), tgt.Drive+"/") {
+					it.OrigRel = tgt.Drive + "/" + strings.TrimLeft(it.OrigRel, "/")
+				}
+			}
+			combined = append(combined, it)
+		}
+	}
 	trashMu.Unlock()
 
+	sort.SliceStable(combined, func(i, j int) bool {
+		return combined[i].DeletedAt > combined[j].DeletedAt
+	})
+
 	var totalBytes int64
-	for _, it := range entries {
+	for _, it := range combined {
 		totalBytes += it.Size
 	}
-	// Newest first
-	ordered := make([]trashEntry, 0, len(entries))
-	for i := len(entries) - 1; i >= 0; i-- {
-		ordered = append(ordered, entries[i])
+	if combined == nil {
+		combined = []trashEntry{}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -194,10 +252,10 @@ func handleFileTrashList(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":      "ok",
 		"supported":   true,
-		"trash_count": len(ordered),
+		"trash_count": len(combined),
 		"total_bytes": totalBytes,
 		"total_space": formatHumanStorageBytes(uint64(maxInt64(0, totalBytes))),
-		"items":       ordered,
+		"items":       combined,
 	})
 }
 
@@ -225,6 +283,15 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusBadRequest, "Recycle Bin is disabled on router root (/) to protect system flash. Use Permanent Delete or select USB storage.")
 		return
 	}
+	isContainer := isContainerStorageRoot(root)
+	var mountedMap map[string]mountTableRow
+	if isContainer {
+		mountedMap = listMountedContainerDrives(root)
+		if len(mountedMap) == 0 {
+			writeZipJSONError(w, http.StatusBadRequest, "No mounted USB drives available")
+			return
+		}
+	}
 
 	var req struct {
 		Items []string `json:"items"`
@@ -237,18 +304,46 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 	trashMu.Lock()
 	defer trashMu.Unlock()
 
-	tdir := trashDirForRoot(root)
-	if err := os.MkdirAll(tdir, 0o755); err != nil {
-		writeZipJSONError(w, http.StatusInternalServerError, "Unable to create Recycle Bin folder: "+err.Error())
-		return
-	}
-	entries := loadTrashEntriesLocked(root)
 	moved := 0
 	failed := 0
 	lastErr := ""
+	movedIDs := make([]string, 0, len(req.Items))
+	entriesByRoot := make(map[string][]trashEntry)
 
 	for _, rel := range req.Items {
-		srcAbs, normRel, info, err := resolveSafeStorageEntry(root, rel, false)
+		targetRoot := root
+		targetRel := rel
+		driveName := ""
+		if isContainer {
+			drv, innerRel, ok := splitContainerDriveRel(rel)
+			if !ok || innerRel == "" {
+				failed++
+				lastErr = "Cannot move root drive folder to Recycle Bin"
+				continue
+			}
+			mRow, mounted := mountedMap[drv]
+			if !mounted {
+				failed++
+				lastErr = fmt.Sprintf("Drive %q is not mounted", drv)
+				continue
+			}
+			targetRoot = mRow.Mount
+			targetRel = innerRel
+			driveName = drv
+		}
+
+		tdir := trashDirForRoot(targetRoot)
+		if err := os.MkdirAll(tdir, 0o755); err != nil {
+			failed++
+			lastErr = "Unable to create Recycle Bin folder: " + err.Error()
+			continue
+		}
+		entries, loaded := entriesByRoot[targetRoot]
+		if !loaded {
+			entries = loadTrashEntriesLocked(targetRoot)
+		}
+
+		srcAbs, normRel, info, err := resolveSafeStorageEntry(targetRoot, targetRel, false)
 		if err != nil {
 			failed++
 			lastErr = err.Error()
@@ -273,17 +368,22 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 			ID:        id,
 			Name:      filepath.Base(normRel),
 			OrigRel:   normRel,
+			Drive:     driveName,
 			IsDir:     info.IsDir(),
 			Size:      size,
 			DeletedAt: time.Now().UnixMilli(),
 			TrashName: trashName,
 		})
+		entriesByRoot[targetRoot] = entries
+		movedIDs = append(movedIDs, encodeTrashID(driveName, id))
 		moved++
 	}
 
-	if err := saveTrashEntriesLocked(root, entries); err != nil {
-		writeZipJSONError(w, http.StatusInternalServerError, "Failed to update Recycle Bin index: "+err.Error())
-		return
+	for trRoot, entries := range entriesByRoot {
+		if err := saveTrashEntriesLocked(trRoot, entries); err != nil {
+			writeZipJSONError(w, http.StatusInternalServerError, "Failed to update Recycle Bin index: "+err.Error())
+			return
+		}
 	}
 	if moved == 0 {
 		if lastErr == "" {
@@ -293,13 +393,19 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	totalCount := 0
+	for _, tgt := range trashTargetsForRoot(root) {
+		totalCount += len(loadTrashEntriesLocked(tgt.Root))
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":      "ok",
 		"moved":       moved,
 		"failed":      failed,
-		"trash_count": len(entries),
+		"moved_ids":   movedIDs,
+		"trash_count": totalCount,
 		"message":     fmt.Sprintf("Moved %d item(s) to Recycle Bin", moved),
 	})
 }
@@ -324,7 +430,8 @@ func handleFileTrashRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := resolveActiveStorageRoot()
-	if isRootSystemDir(root) {
+	targets := trashTargetsForRoot(root)
+	if isRootSystemDir(root) || len(targets) == 0 {
 		writeZipJSONError(w, http.StatusBadRequest, "Recycle Bin unavailable on /")
 		return
 	}
@@ -336,47 +443,74 @@ func handleFileTrashRestore(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusBadRequest, "Missing trash item ID(s)")
 		return
 	}
-	idSet := make(map[string]bool, len(req.IDs))
-	for _, id := range req.IDs {
-		if t := strings.TrimSpace(id); t != "" {
-			idSet[t] = true
+
+	rawMatchAllDrives := make(map[string]bool)
+	driveSpecific := make(map[string]map[string]bool)
+	for _, combined := range req.IDs {
+		c := strings.TrimSpace(combined)
+		if c == "" {
+			continue
+		}
+		drv, raw := decodeTrashID(c)
+		if drv != "" {
+			if driveSpecific[drv] == nil {
+				driveSpecific[drv] = make(map[string]bool)
+			}
+			driveSpecific[drv][raw] = true
+		} else {
+			rawMatchAllDrives[raw] = true
 		}
 	}
 
 	trashMu.Lock()
 	defer trashMu.Unlock()
 
-	tdir := trashDirForRoot(root)
-	entries := loadTrashEntriesLocked(root)
-	remaining := make([]trashEntry, 0, len(entries))
 	restored := 0
+	totalRemaining := 0
 	lastErr := ""
 
-	for _, ent := range entries {
-		if !idSet[ent.ID] {
-			remaining = append(remaining, ent)
-			continue
+	for _, tgt := range targets {
+		tdir := trashDirForRoot(tgt.Root)
+		entries := loadTrashEntriesLocked(tgt.Root)
+		remaining := make([]trashEntry, 0, len(entries))
+		changed := false
+
+		for _, ent := range entries {
+			matched := rawMatchAllDrives[ent.ID] || (tgt.Drive != "" && driveSpecific[tgt.Drive] != nil && driveSpecific[tgt.Drive][ent.ID])
+			if !matched {
+				remaining = append(remaining, ent)
+				continue
+			}
+			srcAbs := filepath.Join(tdir, ent.TrashName)
+			origInner := ent.OrigRel
+			if tgt.Drive != "" {
+				origInner = strings.TrimPrefix(strings.TrimLeft(origInner, "/"), tgt.Drive+"/")
+			}
+			dstAbs, _, rErr := uniqueRestoreRel(tgt.Root, origInner)
+			if rErr != nil {
+				lastErr = rErr.Error()
+				remaining = append(remaining, ent)
+				continue
+			}
+			if mkErr := os.MkdirAll(filepath.Dir(dstAbs), 0o755); mkErr != nil {
+				lastErr = mkErr.Error()
+				remaining = append(remaining, ent)
+				continue
+			}
+			if mErr := movePathAtomicOrCopy(srcAbs, dstAbs); mErr != nil {
+				lastErr = mErr.Error()
+				remaining = append(remaining, ent)
+				continue
+			}
+			restored++
+			changed = true
 		}
-		srcAbs := filepath.Join(tdir, ent.TrashName)
-		dstAbs, _, rErr := uniqueRestoreRel(root, ent.OrigRel)
-		if rErr != nil {
-			lastErr = rErr.Error()
-			remaining = append(remaining, ent)
-			continue
+		if changed {
+			_ = saveTrashEntriesLocked(tgt.Root, remaining)
 		}
-		if mkErr := os.MkdirAll(filepath.Dir(dstAbs), 0o755); mkErr != nil {
-			lastErr = mkErr.Error()
-			remaining = append(remaining, ent)
-			continue
-		}
-		if mErr := movePathAtomicOrCopy(srcAbs, dstAbs); mErr != nil {
-			lastErr = mErr.Error()
-			remaining = append(remaining, ent)
-			continue
-		}
-		restored++
+		totalRemaining += len(remaining)
 	}
-	_ = saveTrashEntriesLocked(root, remaining)
+
 	if restored == 0 {
 		if lastErr == "" {
 			lastErr = "Item not found in Recycle Bin"
@@ -390,7 +524,7 @@ func handleFileTrashRestore(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":      "ok",
 		"restored":    restored,
-		"trash_count": len(remaining),
+		"trash_count": totalRemaining,
 		"message":     fmt.Sprintf("Restored %d item(s)", restored),
 	})
 }
@@ -415,7 +549,8 @@ func handleFileTrashPurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := resolveActiveStorageRoot()
-	if isRootSystemDir(root) {
+	targets := trashTargetsForRoot(root)
+	if isRootSystemDir(root) || len(targets) == 0 {
 		writeZipJSONError(w, http.StatusBadRequest, "Recycle Bin unavailable on /")
 		return
 	}
@@ -428,37 +563,57 @@ func handleFileTrashPurge(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusBadRequest, "Invalid purge payload")
 		return
 	}
-	idSet := make(map[string]bool, len(req.IDs))
-	for _, id := range req.IDs {
-		if t := strings.TrimSpace(id); t != "" {
-			idSet[t] = true
+	rawMatchAllDrives := make(map[string]bool)
+	driveSpecific := make(map[string]map[string]bool)
+	for _, combined := range req.IDs {
+		c := strings.TrimSpace(combined)
+		if c == "" {
+			continue
+		}
+		drv, raw := decodeTrashID(c)
+		if drv != "" {
+			if driveSpecific[drv] == nil {
+				driveSpecific[drv] = make(map[string]bool)
+			}
+			driveSpecific[drv][raw] = true
+		} else {
+			rawMatchAllDrives[raw] = true
 		}
 	}
 
 	trashMu.Lock()
 	defer trashMu.Unlock()
 
-	tdir := trashDirForRoot(root)
-	entries := loadTrashEntriesLocked(root)
-	remaining := make([]trashEntry, 0, len(entries))
 	purged := 0
+	totalRemaining := 0
+	for _, tgt := range targets {
+		tdir := trashDirForRoot(tgt.Root)
+		entries := loadTrashEntriesLocked(tgt.Root)
+		remaining := make([]trashEntry, 0, len(entries))
+		changed := false
 
-	for _, ent := range entries {
-		if req.All || idSet[ent.ID] {
-			_ = os.RemoveAll(filepath.Join(tdir, ent.TrashName))
-			purged++
-		} else {
-			remaining = append(remaining, ent)
+		for _, ent := range entries {
+			matched := req.All || rawMatchAllDrives[ent.ID] || (tgt.Drive != "" && driveSpecific[tgt.Drive] != nil && driveSpecific[tgt.Drive][ent.ID])
+			if matched {
+				_ = os.RemoveAll(filepath.Join(tdir, ent.TrashName))
+				purged++
+				changed = true
+			} else {
+				remaining = append(remaining, ent)
+			}
 		}
+		if changed {
+			_ = saveTrashEntriesLocked(tgt.Root, remaining)
+		}
+		totalRemaining += len(remaining)
 	}
-	_ = saveTrashEntriesLocked(root, remaining)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":      "ok",
 		"purged":      purged,
-		"trash_count": len(remaining),
+		"trash_count": totalRemaining,
 		"message":     fmt.Sprintf("Permanently removed %d item(s)", purged),
 	})
 }

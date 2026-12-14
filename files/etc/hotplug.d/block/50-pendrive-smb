@@ -1,58 +1,92 @@
 #!/bin/sh
-# MAXNET Pendrive Hotplug Automounter for Samba4 with Auto-Filesystem Detection
+# MAXNET Multi-Drive Hotplug Automounter (/mnt/storage/<dev>, e.g. sda, sda1, sdb1)
+
+BUSY_LOCK="/tmp/maxnet_disk_busy.lock"
+
+# Pause hotplug remounting while disk format/rename operation holds active lock
+if [ -f "$BUSY_LOCK" ]; then
+    LOCK_TS=$(cat "$BUSY_LOCK" 2>/dev/null | awk '{print $1}')
+    NOW_TS=$(date +%s 2>/dev/null || echo 0)
+    if [ -n "$LOCK_TS" ] && [ $((NOW_TS - LOCK_TS)) -lt 120 ] 2>/dev/null; then
+        exit 0
+    fi
+fi
 
 case "$ACTION" in
     add)
         DEVPATH="/dev/$DEVNAME"
         [ -b "$DEVPATH" ] || exit 0
-        
-        # Only mount USB storage drives or external block devices (sd*, nvme*)
+
         case "$DEVNAME" in
-            sd[a-z]*|nvme[0-9]*) ;;
+            sd[a-z]*|nvme[0-9]*n[0-9]*) ;;
             *) exit 0 ;;
         esac
 
-        # Ensure kernel modules are loaded
+        # Skip whole-disk node if partition nodes exist on this disk
+        case "$DEVNAME" in
+            sd[a-z])
+                for p in "${DEVPATH}"[0-9]*; do
+                    [ -b "$p" ] && exit 0
+                done
+                ;;
+            nvme[0-9]*n[0-9])
+                for p in "${DEVPATH}"p[0-9]*; do
+                    [ -b "$p" ] && exit 0
+                done
+                ;;
+        esac
+
+        AUTO_MOUNT="1"
+        [ -f /etc/maxnet_automount ] && AUTO_MOUNT=$(tr -d '[:space:]' < /etc/maxnet_automount 2>/dev/null)
+        [ "$AUTO_MOUNT" = "0" ] && exit 0
+        [ -f "/tmp/maxnet_ejected_${DEVNAME}" ] && exit 0
+
         KVER=$(uname -r 2>/dev/null)
         lsmod | grep -q usb_storage || insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
         lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
-        mkdir -p /mnt/pendrive
+        MOUNT_DIR="/mnt/storage/${DEVNAME}"
+        mkdir -p /mnt/storage "$MOUNT_DIR"
 
-        # Try mounting filesystem with filesystem-specific options
-        mounted=false
-        FSTYPE=$(blkid -s TYPE -o value "$DEVPATH" 2>/dev/null)
+        # Already mounted?
+        if grep -qs " ${MOUNT_DIR} " /proc/mounts; then
+            exit 0
+        fi
+
+        FSTYPE=$(/sbin/block info "$DEVPATH" 2>/dev/null | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p' | head -n 1)
+        [ -z "$FSTYPE" ] && [ -x /usr/sbin/blkid ] && FSTYPE=$(/usr/sbin/blkid -s TYPE -o value "$DEVPATH" 2>/dev/null)
 
         case "$FSTYPE" in
-            ntfs)
-                if [ -x /usr/bin/ntfs-3g ]; then
-                    /usr/bin/ntfs-3g "$DEVPATH" /mnt/pendrive -o rw,noatime,big_writes,allow_other,umask=000 2>/dev/null
-                    grep -qs "/mnt/pendrive" /proc/mounts && mounted=true
-                    if [ "$mounted" = "false" ]; then
-                        /usr/bin/ntfsfix -d "$DEVPATH" 2>/dev/null
-                        /usr/bin/ntfs-3g "$DEVPATH" /mnt/pendrive -o rw,noatime,big_writes,allow_other,umask=000 2>/dev/null
-                        grep -qs "/mnt/pendrive" /proc/mounts && mounted=true
+            ntfs|ntfs3)
+                mount -t ntfs3 -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || {
+                    if [ -x /usr/bin/ntfs-3g ]; then
+                        /usr/bin/ntfs-3g "$DEVPATH" "$MOUNT_DIR" -o rw,noatime,big_writes,allow_other,umask=000 2>/dev/null || {
+                            /usr/bin/ntfsfix -d "$DEVPATH" 2>/dev/null || true
+                            /usr/bin/ntfs-3g "$DEVPATH" "$MOUNT_DIR" -o rw,noatime,big_writes,allow_other,umask=000 2>/dev/null || true
+                        }
                     fi
-                fi
+                }
                 ;;
             vfat|fat|msdos)
-                mount -t vfat -o rw,noatime,umask=000,iocharset=utf8 "$DEVPATH" /mnt/pendrive 2>/dev/null && mounted=true
+                mount -t vfat -o rw,noatime,umask=000,iocharset=utf8 "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || \
+                mount -t vfat -o rw,noatime,umask=000 "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
                 ;;
             exfat)
-                mount -t exfat -o rw,noatime,umask=000 "$DEVPATH" /mnt/pendrive 2>/dev/null && mounted=true
+                mount -t exfat -o rw,noatime,umask=000 "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
                 ;;
             ext2|ext3|ext4)
-                mount -t ext4 -o rw,noatime "$DEVPATH" /mnt/pendrive 2>/dev/null && mounted=true
+                mount -t "$FSTYPE" -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || \
+                mount -t ext4 -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
                 ;;
             f2fs)
-                mount -t f2fs -o rw,noatime "$DEVPATH" /mnt/pendrive 2>/dev/null && mounted=true
+                mount -t f2fs -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
                 ;;
             *)
-                mount -o rw,noatime "$DEVPATH" /mnt/pendrive 2>/dev/null && mounted=true
+                mount -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
                 ;;
         esac
 
-        if grep -qs "/mnt/pendrive" /proc/mounts; then
+        if grep -qs " ${MOUNT_DIR} " /proc/mounts; then
             DISK_BASE=$(printf '%s' "$DEVNAME" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
             if [ -w "/sys/block/${DISK_BASE}/queue/read_ahead_kb" ]; then
                 echo 2048 > "/sys/block/${DISK_BASE}/queue/read_ahead_kb" 2>/dev/null || true
@@ -62,19 +96,30 @@ case "$ACTION" in
                 [ "$HW_MAX" -gt 1024 ] 2>/dev/null && HW_MAX=1024
                 [ "$HW_MAX" -ge 120 ] 2>/dev/null && echo "$HW_MAX" > "/sys/block/${DISK_BASE}/queue/max_sectors_kb" 2>/dev/null || true
             fi
-            chmod -R 0777 /mnt/pendrive 2>/dev/null
-            /etc/init.d/samba4 reload 2>/dev/null || /etc/init.d/samba4 restart 2>/dev/null
-            logger -t pendrive-smb "Mounted $DEVPATH ($FSTYPE) to /mnt/pendrive (readahead 2048KB) and refreshed Samba"
+            chmod 0775 /mnt/storage "$MOUNT_DIR" 2>/dev/null || true
+            [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+            logger -t pendrive-smb "Mounted $DEVPATH (${FSTYPE:-auto}) to $MOUNT_DIR (readahead 2048KB)"
+        else
+            rmdir "$MOUNT_DIR" 2>/dev/null || true
         fi
         ;;
     remove)
         case "$DEVNAME" in
-            sd[a-z]*|nvme[0-9]*) ;;
+            sd[a-z]*|nvme[0-9]*n[0-9]*) ;;
             *) exit 0 ;;
         esac
-        if ! [ -b "/dev/$DEVNAME" ]; then
-            umount -l /mnt/pendrive 2>/dev/null
-            logger -t pendrive-smb "Unmounted /mnt/pendrive ($DEVNAME removed)"
+        MOUNT_DIR="/mnt/storage/${DEVNAME}"
+        if grep -qs " ${MOUNT_DIR} " /proc/mounts; then
+            umount "$MOUNT_DIR" 2>/dev/null || umount -l "$MOUNT_DIR" 2>/dev/null || true
         fi
+        if grep -qs "^/dev/${DEVNAME} " /proc/mounts; then
+            for mp in $(awk -v dev="/dev/${DEVNAME}" '$1==dev {print $2}' /proc/mounts 2>/dev/null); do
+                umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+            done
+        fi
+        rm -f "/tmp/maxnet_ejected_${DEVNAME}" 2>/dev/null || true
+        rmdir "$MOUNT_DIR" 2>/dev/null || true
+        [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+        logger -t pendrive-smb "Unmounted $MOUNT_DIR ($DEVNAME removed)"
         ;;
 esac

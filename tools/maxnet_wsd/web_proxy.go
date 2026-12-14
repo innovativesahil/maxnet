@@ -4,20 +4,23 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	securityPolicyFile   = "/etc/maxnet_security.json"
-	uhttpdBackendOrigin  = "http://127.0.0.1:8080"
-	certServeFile        = "/etc/uhttpd.crt"
+	securityPolicyFile  = "/etc/maxnet_security.json"
+	uhttpdBackendOrigin = "http://127.0.0.1:8080"
+	certServeFile       = "/etc/uhttpd.crt"
+	webStaticRootDir    = "/www"
 )
 
 var httpsListenerReady atomic.Bool
@@ -56,7 +59,7 @@ func isHTTPSReadyForRedirect() bool {
 func hostWithoutPort(hostport string) string {
 	h := strings.TrimSpace(hostport)
 	if h == "" {
-		return "10.0.0.1"
+		return detectRouterLANIPv4()
 	}
 	if strings.HasPrefix(h, "[") {
 		if end := strings.Index(h, "]"); end != -1 {
@@ -96,10 +99,102 @@ func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
 	return true
 }
 
+func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	reqPath := r.URL.Path
+	isImmutable := false
+	switch {
+	case reqPath == "/" || reqPath == "/index.html":
+		reqPath = "/index.html"
+	case strings.HasPrefix(reqPath, "/assets/"):
+		isImmutable = true
+	case reqPath == "/favicon.svg" || reqPath == "/icons.svg" || reqPath == "/ttyd.html":
+	default:
+		return false
+	}
+	cleanRel := filepath.Clean(strings.TrimPrefix(reqPath, "/"))
+	if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, string(filepath.Separator)+"..") {
+		return false
+	}
+	fullPath := filepath.Join(webStaticRootDir, cleanRel)
+	if !strings.HasPrefix(fullPath, webStaticRootDir+string(filepath.Separator)) {
+		return false
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
+		return false
+	}
+
+	ext := strings.ToLower(filepath.Ext(fullPath))
+	ct := ""
+	switch ext {
+	case ".js":
+		ct = "application/javascript; charset=utf-8"
+	case ".css":
+		ct = "text/css; charset=utf-8"
+	case ".html":
+		ct = "text/html; charset=utf-8"
+	case ".svg":
+		ct = "image/svg+xml"
+	default:
+		ct = mime.TypeByExtension(ext)
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	etag := fmt.Sprintf(`"%x-%x"`, info.Size(), info.ModTime().Unix())
+	w.Header().Set("ETag", etag)
+	if isImmutable {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else if reqPath == "/index.html" || reqPath == "/ttyd.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
+	w.Header().Set("Vary", "Accept-Encoding")
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		gzPath := fullPath + ".gz"
+		if gzInfo, gzErr := os.Stat(gzPath); gzErr == nil && !gzInfo.IsDir() {
+			if f, openErr := os.Open(gzPath); openErr == nil {
+				defer f.Close()
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", gzInfo.Size()))
+				http.ServeContent(w, r, gzInfo.Name(), gzInfo.ModTime(), f)
+				return true
+			}
+		}
+	}
+
+	f, openErr := os.Open(fullPath)
+	if openErr != nil {
+		return false
+	}
+	defer f.Close()
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	return true
+}
+
 func newUhttpdReverseProxy() http.Handler {
 	target, _ := url.Parse(uhttpdBackendOrigin)
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.FlushInterval = -1
+	proxy.FlushInterval = 100 * time.Millisecond
+	proxy.Transport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DisableCompression:    true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       30 * time.Second,
+		ResponseHeaderTimeout: 25 * time.Second,
+	}
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		origHost := req.Host
@@ -132,30 +227,13 @@ func buildUnifiedWebMux() *http.ServeMux {
 
 	mux.HandleFunc("/ws", handleWebSocket)
 	mux.HandleFunc("/ws/terminal", handleTerminalWebSocket)
-	mux.HandleFunc("/files/stream", handleFileStream)
-	mux.HandleFunc("/files/zip", handleFileZip)
-	mux.HandleFunc("/files/info", handleFileInfo)
-	mux.HandleFunc("/files/transfer", handleFileTransfer)
-	mux.HandleFunc("/files/session", handleFileSession)
-	mux.HandleFunc("/files/hash", handleFileHash)
-	mux.HandleFunc("/files/trash/list", handleFileTrashList)
-	mux.HandleFunc("/files/trash/move", handleFileTrashMove)
-	mux.HandleFunc("/files/trash/restore", handleFileTrashRestore)
-	mux.HandleFunc("/files/trash/purge", handleFileTrashPurge)
-	mux.HandleFunc("/files/share", handleFileShare)
-	mux.HandleFunc("/s/", handlePublicShareDownload)
-	mux.HandleFunc("/maxnet-root-ca.crt", func(w http.ResponseWriter, r *http.Request) {
-		data, err := os.ReadFile(certServeFile)
-		if err != nil || len(data) == 0 {
-			http.NotFound(w, r)
+	registerStorageRoutes(mux)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if serveStaticWebAsset(w, r) {
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-		w.Header().Set("Content-Disposition", "attachment; filename=\"maxnet-root-ca.crt\"")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(data)
+		proxy.ServeHTTP(w, r)
 	})
-	mux.Handle("/", proxy)
 	return mux
 }
 
@@ -173,6 +251,7 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 		srv443 := &http.Server{
 			Handler:           mux,
 			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       60 * time.Second,
 			TLSConfig:         tlsCfg,
 		}
 		go func() {
@@ -201,6 +280,7 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	srv80 := &http.Server{
 		Handler:           httpHandler,
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	if sErr := srv80.Serve(ln80); sErr != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 stopped: %v\n", sErr)

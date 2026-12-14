@@ -461,13 +461,13 @@ func computePeerTopoSignature(online bool, tel map[string]interface{}) string {
 }
 
 var (
-	topoSigMu      sync.Mutex
-	peerTopoSigs   = make(map[string]string)
-	localTopoSig   string
-	topoTimerMu    sync.Mutex
-	topoTimer      *time.Timer
-	topoRebuildMu  sync.Mutex
-	topoLastRunAt  time.Time
+	topoSigMu     sync.Mutex
+	peerTopoSigs  = make(map[string]string)
+	localTopoSig  string
+	topoTimerMu   sync.Mutex
+	topoTimer     *time.Timer
+	topoRebuildMu sync.Mutex
+	topoLastRunAt time.Time
 )
 
 func checkAndRecordPeerTopoChange(apID string, online bool, tel map[string]interface{}) bool {
@@ -515,7 +515,7 @@ func computeLocalRouterTopoSignature() string {
 
 func writeMeshPeersCacheSnapshot() {
 	mode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
-	if mode != "router" && mode != "wisp" {
+	if mode != "router" && mode != "wisp" && mode != "ap" && mode != "repeater" && mode != "bridge" && mode != "mesh_node" {
 		return
 	}
 	peers := loadMeshPeers()
@@ -532,14 +532,28 @@ func writeMeshPeersCacheSnapshot() {
 	}
 	nowSec := time.Now().Unix()
 	peerCacheMu.RLock()
-	devices := make([]cacheDevice, 0, len(peers))
+	seenIDs := make(map[string]bool, len(peers)+len(discoveredPeers))
+	devices := make([]cacheDevice, 0, len(peers)+len(discoveredPeers))
 	for _, p := range peers {
 		id := strings.ToLower(p.ApID)
+		if id == "" || id == selfID {
+			continue
+		}
+		seenIDs[id] = true
 		cached, hasCached := peerCache[id]
-		online := hasCached && cached.Online && (nowSec-cached.LastSeen <= 35)
+		online := hasCached && cached.Online && (nowSec-cached.LastSeen <= 45)
 		m := p.Mode
+		if disc, ok := discoveredPeers[id]; ok && disc.Mode != "" {
+			m = disc.Mode
+		}
 		if m == "" {
 			m = "mesh_node"
+		}
+		var staMACs []string
+		var bh *BackhaulInfo
+		if disc, ok := discoveredPeers[id]; ok {
+			staMACs = disc.StaMACs
+			bh = disc.Backhaul
 		}
 		devices = append(devices, cacheDevice{
 			MeshDiscoveryMsg: MeshDiscoveryMsg{
@@ -549,6 +563,8 @@ func writeMeshPeersCacheSnapshot() {
 				IP:       p.IP,
 				Mode:     m,
 				Paired:   true,
+				StaMACs:  staMACs,
+				Backhaul: bh,
 			},
 			PairedToSelf: true,
 			Online:       online,
@@ -556,6 +572,35 @@ func writeMeshPeersCacheSnapshot() {
 			LastSyncAt:   p.LastSyncAt,
 			LastSeen:     cached.LastSeen,
 			CustomWifi:   p.CustomWifi,
+			Telemetry:    cached.Telemetry,
+		})
+	}
+	for id, disc := range discoveredPeers {
+		id = strings.ToLower(id)
+		if id == "" || id == selfID || seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		seenTs := discoveredPeerSeen[id]
+		cached, hasCached := peerCache[id]
+		online := (nowSec-seenTs <= 60) || (hasCached && cached.Online && (nowSec-cached.LastSeen <= 45))
+		m := normalizeOperationMode(disc.Mode)
+		devices = append(devices, cacheDevice{
+			MeshDiscoveryMsg: MeshDiscoveryMsg{
+				DeviceID: id,
+				Hostname: disc.Hostname,
+				Model:    disc.Model,
+				Firmware: disc.Firmware,
+				IP:       disc.IP,
+				Mode:     m,
+				ApIPMode: disc.ApIPMode,
+				Paired:   false,
+				StaMACs:  disc.StaMACs,
+				Backhaul: disc.Backhaul,
+			},
+			PairedToSelf: false,
+			Online:       online,
+			LastSeen:     cached.LastSeen,
 			Telemetry:    cached.Telemetry,
 		})
 	}
@@ -584,12 +629,23 @@ func runTopologyTreeRebuildRAM() {
 		return
 	}
 	mode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
-	if mode != "router" && mode != "wisp" && mode != "ap" && mode != "mesh_node" && mode != "repeater" {
+	if mode != "router" && mode != "wisp" && mode != "ap" && mode != "mesh_node" && mode != "repeater" && mode != "bridge" {
 		return
 	}
 	topoRebuildMu.Lock()
 	defer topoRebuildMu.Unlock()
-	if time.Since(topoLastRunAt) < 2*time.Second {
+	if since := time.Since(topoLastRunAt); since < 2*time.Second {
+		topoTimerMu.Lock()
+		wait := 2200*time.Millisecond - since
+		if wait < 300*time.Millisecond {
+			wait = 300 * time.Millisecond
+		}
+		if topoTimer != nil {
+			topoTimer.Reset(wait)
+		} else {
+			topoTimer = time.AfterFunc(wait, func() { runTopologyTreeRebuildRAM() })
+		}
+		topoTimerMu.Unlock()
 		return
 	}
 	writeMeshPeersCacheSnapshot()

@@ -29,18 +29,32 @@ sysctl -w "net.ipv6.conf.br-lan.proxy_ndp=1" >/dev/null 2>&1 || true
 sysctl -w "net.ipv6.conf.br-lan.accept_untracked_na=1" >/dev/null 2>&1 || true
 ip link set "$DEV" allmulticast on 2>/dev/null || true
 
-# If netifd reset accept_ra earlier and USB0 missed initial RA, bounce IPv6 once to send RS
+# Preserve link-local fe80:: so odhcp6c never loses its socket; only bounce disable_ipv6 when LLA is missing
 if [ "$(cat /sys/class/net/$DEV/carrier 2>/dev/null || echo 0)" = "1" ] && ! ip -6 route show dev "$DEV" 2>/dev/null | grep -q '^default'; then
-    sysctl -w "net.ipv6.conf.$DEV.disable_ipv6=1" >/dev/null 2>&1 || true
-    sysctl -w "net.ipv6.conf.$DEV.disable_ipv6=0" >/dev/null 2>&1 || true
+    if ! ip -6 addr show dev "$DEV" scope link 2>/dev/null | grep -q 'inet6 fe80:'; then
+        sysctl -w "net.ipv6.conf.$DEV.disable_ipv6=1" >/dev/null 2>&1 || true
+        sysctl -w "net.ipv6.conf.$DEV.disable_ipv6=0" >/dev/null 2>&1 || true
+    else
+        sysctl -w "net.ipv6.conf.$DEV.accept_ra=0" >/dev/null 2>&1 || true
+    fi
     sysctl -w "net.ipv6.conf.$DEV.accept_ra=2" >/dev/null 2>&1 || true
+    sysctl -w "net.ipv6.conf.$DEV.accept_ra_defrtr=1" >/dev/null 2>&1 || true
+    sysctl -w "net.ipv6.conf.$DEV.accept_ra_pinfo=1" >/dev/null 2>&1 || true
     sysctl -w "net.ipv6.conf.$DEV.router_solicitations=3" >/dev/null 2>&1 || true
     sysctl -w "net.ipv6.conf.$DEV.proxy_ndp=1" >/dev/null 2>&1 || true
+    command -v rdisc6 >/dev/null 2>&1 && rdisc6 -1 "$DEV" >/dev/null 2>&1 || true
 fi
 
-# Re-assert USB queue/qdisc/IRQ placement & odhcpd global IPv6 relay after netifd/packet_steering settles
+# Bump generation so only the latest hotplug transition waits for upstream prefix & restarts odhcpd
+GEN_FILE="/tmp/maxnet_usb_v6_gen"
+CUR_GEN=$(cat "$GEN_FILE" 2>/dev/null || echo 0)
+case "$CUR_GEN" in ''|*[!0-9]*) CUR_GEN=0 ;; esac
+MY_GEN=$((CUR_GEN + 1))
+printf '%s' "$MY_GEN" > "$GEN_FILE" 2>/dev/null || true
+
+# Re-assert USB queue/qdisc/IRQ placement & odhcpd global IPv6 relay after RA delivers upstream prefix
 (
-    sleep 2
+    sleep 1
     [ -d "/sys/class/net/$DEV" ] || exit 0
     ethtool -K "$DEV" gro on rx-udp-gro-forwarding off 2>/dev/null || true
     ip link set dev "$DEV" txqueuelen 160 2>/dev/null || true
@@ -53,8 +67,32 @@ fi
     done
     ip -6 neigh flush dev "$DEV" nud failed 2>/dev/null || true
     [ -x /usr/lib/maxnet/fw4_usb_flow_guard.sh ] && /usr/lib/maxnet/fw4_usb_flow_guard.sh 2>/dev/null || true
-    if [ "$INTERFACE" = "wan_usb6" ] && [ "$ACTION" = "ifup" ]; then
+
+    # Wait up to 12s for upstream phone RA to deliver global /64 + default route, then sync odhcpd relay
+    PFX_FILE="/tmp/maxnet_usb_v6_prefix"
+    PREV_PFX=$(cat "$PFX_FILE" 2>/dev/null || true)
+    CUR_PFX=""
+    HAS_DEF=0
+    w=0
+    while [ "$w" -lt 12 ]; do
+        [ "$(cat "$GEN_FILE" 2>/dev/null || echo 0)" = "$MY_GEN" ] || exit 0
+        CUR_PFX=$(ip -6 addr show dev "$DEV" scope global 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ { split($2,a,"/"); n=split(a[1],h,":"); if (n>=4) { print h[1]":"h[2]":"h[3]":"h[4]"::/64"; exit } }')
+        if ip -6 route show dev "$DEV" 2>/dev/null | grep -q '^default'; then
+            HAS_DEF=1
+        else
+            HAS_DEF=0
+        fi
+        if [ -n "$CUR_PFX" ] && [ "$HAS_DEF" -eq 1 ]; then
+            break
+        fi
+        sleep 1
+        w=$((w + 1))
+    done
+    [ "$(cat "$GEN_FILE" 2>/dev/null || echo 0)" = "$MY_GEN" ] || exit 0
+    if [ -n "$CUR_PFX" ] && { [ "$CUR_PFX" != "$PREV_PFX" ] || [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || ! pgrep -x odhcpd >/dev/null 2>&1; }; then
+        printf '%s' "$CUR_PFX" > "$PFX_FILE" 2>/dev/null || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
     fi
-) >/dev/null 2>&1 &
+) </dev/null >/dev/null 2>&1 &
 exit 0

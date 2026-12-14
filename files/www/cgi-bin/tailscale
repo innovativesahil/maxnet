@@ -3,6 +3,7 @@ export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+. /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
 require_auth
 
 echo "Content-Type: application/json"
@@ -70,13 +71,130 @@ ensure_tailscale_daemon() {
     return 1
 }
 
+if [ "$ACTION" = "funnel_get" ]; then
+    FJSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{"enabled":false,"active":false}')
+    jq -cn --argjson f "$FJSON" '{status:"ok", funnel:$f}'
+    exit 0
+fi
+
+if [ "$ACTION" = "funnel_set" ]; then
+    CUR_F=$(ts_funnel_read_conf)
+    F_EN=$(printf '%s' "$POST_DATA" | jq -r 'if has("enabled") then (.enabled | tostring) else "__KEEP__" end' 2>/dev/null)
+    [ "$F_EN" = "__KEEP__" ] && F_EN=$(printf '%s' "$CUR_F" | jq -r '.enabled')
+    [ "$F_EN" = "true" ] && F_EN=true || F_EN=false
+    F_MODE=$(printf '%s' "$POST_DATA" | jq -r '.mode // empty' 2>/dev/null)
+    [ -n "$F_MODE" ] || F_MODE=$(printf '%s' "$CUR_F" | jq -r '.mode')
+    case "$F_MODE" in
+        https|custom_https|full_storage|shares_only) F_MODE="https" ;;
+        http|custom_http) F_MODE="http" ;;
+        tcp|custom_tcp) F_MODE="tcp" ;;
+        *) echo '{"status":"error","message":"Unsupported Funnel protocol."}'; exit 0 ;;
+    esac
+    F_CPORT=$(printf '%s' "$POST_DATA" | jq -r 'if has("custom_port") then (.custom_port | tostring) else "__KEEP__" end' 2>/dev/null)
+    [ "$F_CPORT" = "__KEEP__" ] && F_CPORT=$(printf '%s' "$CUR_F" | jq -r '.custom_port')
+    [ "$F_CPORT" = "true" ] && F_CPORT=true || F_CPORT=false
+    if [ "$F_CPORT" = "true" ]; then
+        F_PORT=$(printf '%s' "$POST_DATA" | jq -r '.https_port // .port // empty' 2>/dev/null)
+        [ -n "$F_PORT" ] || F_PORT=$(printf '%s' "$CUR_F" | jq -r '.https_port')
+    else
+        F_PORT="443"
+    fi
+    F_CLAN=$(printf '%s' "$POST_DATA" | jq -r 'if has("custom_lan") then (.custom_lan | tostring) else "__KEEP__" end' 2>/dev/null)
+    [ "$F_CLAN" = "__KEEP__" ] && F_CLAN=$(printf '%s' "$CUR_F" | jq -r '.custom_lan')
+    [ "$F_CLAN" = "true" ] && F_CLAN=true || F_CLAN=false
+    if [ "$F_CLAN" = "true" ]; then
+        F_HOST=$(printf '%s' "$POST_DATA" | jq -r '.target_host // empty' 2>/dev/null)
+        [ -n "$F_HOST" ] || F_HOST=$(printf '%s' "$CUR_F" | jq -r '.target_host')
+    else
+        F_HOST="$LAN_IP"
+    fi
+    F_TPORT=$(printf '%s' "$POST_DATA" | jq -r '.target_port // empty' 2>/dev/null)
+    [ -n "$F_TPORT" ] || F_TPORT=$(printf '%s' "$CUR_F" | jq -r '.target_port')
+    case "$F_PORT" in
+        443|8443|10000) ;;
+        *) echo '{"status":"error","message":"Funnel public port must be 443, 8443, or 10000."}'; exit 0 ;;
+    esac
+    case "$F_HOST" in
+        ''|*[!A-Za-z0-9.:_-]*) echo '{"status":"error","message":"Invalid backend target host."}'; exit 0 ;;
+    esac
+    case "$F_TPORT" in
+        ''|*[!0-9]*) echo '{"status":"error","message":"Invalid backend target port."}'; exit 0 ;;
+    esac
+    if [ "$F_TPORT" -lt 1 ] || [ "$F_TPORT" -gt 65535 ]; then
+        echo '{"status":"error","message":"Backend target port must be between 1 and 65535."}'; exit 0
+    fi
+    F_SUB=$(printf '%s' "$POST_DATA" | jq -r '.subdomain // empty' 2>/dev/null | tr 'A-Z' 'a-z' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    if [ -n "$F_SUB" ]; then
+        case "$F_SUB" in
+            -*|*-|*[!a-z0-9-]*)
+                echo '{"status":"error","message":"Subdomain can only contain letters, numbers, and hyphens (cannot start or end with a hyphen)."}'
+                exit 0
+                ;;
+        esac
+        if [ "${#F_SUB}" -gt 63 ]; then
+            echo '{"status":"error","message":"Subdomain must be 63 characters or fewer."}'
+            exit 0
+        fi
+        CUR_SUB=""
+        if [ -S /var/run/tailscale/tailscaled.sock ]; then
+            CUR_DNS=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.Self.DNSName // ""' 2>/dev/null | sed 's/\.$//')
+            case "$CUR_DNS" in
+                *.*) CUR_SUB=$(printf '%s' "${CUR_DNS%%.*}" | tr 'A-Z' 'a-z') ;;
+            esac
+            [ -z "$CUR_SUB" ] && CUR_SUB=$(tailscale_local_prefs 2>/dev/null | jq -r '.Hostname // ""' 2>/dev/null | tr 'A-Z' 'a-z')
+        fi
+        if [ "$F_SUB" != "$CUR_SUB" ]; then
+            PREF_UPD=$(printf '%s' "$SAVED_PREFS_JSON" | jq -c --arg h "$F_SUB" '. + {hostname:$h}' 2>/dev/null)
+            [ -n "$PREF_UPD" ] && save_ts_prefs_atomic "$PREF_UPD"
+            if [ -S /var/run/tailscale/tailscaled.sock ]; then
+                timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
+                TS_HOST_OUT=$(timeout 10 tailscale set "--hostname=$F_SUB" 2>&1)
+                TS_HOST_RC=$?
+                if [ "$TS_HOST_RC" -ne 0 ]; then
+                    [ "$TS_HOST_RC" -eq 124 ] || [ "$TS_HOST_RC" -eq 143 ] && TS_HOST_OUT="Timed out updating Tailscale subdomain."
+                    jq -cn --arg m "Subdomain update failed: $TS_HOST_OUT" '{status:"error", message:$m}'
+                    exit 0
+                fi
+                i=0
+                while [ "$i" -lt 4 ]; do
+                    sleep 1
+                    NEW_DNS=$(curl -s --max-time 1 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.Self.DNSName // ""' 2>/dev/null | sed 's/\.$//')
+                    case "$NEW_DNS" in
+                        "${F_SUB}."*) break ;;
+                    esac
+                    i=$((i + 1))
+                done
+            fi
+        fi
+    fi
+    F_OUT=$(jq -cn \
+        --argjson enabled "$F_EN" \
+        --arg mode "$F_MODE" \
+        --argjson custom_port "$F_CPORT" \
+        --arg https_port "$F_PORT" \
+        --argjson custom_lan "$F_CLAN" \
+        --arg target_host "$F_HOST" \
+        --argjson target_port "$F_TPORT" \
+        '{enabled:$enabled, mode:$mode, custom_port:$custom_port, https_port:$https_port, custom_lan:$custom_lan, target_host:$target_host, target_port:$target_port}')
+    printf '%s\n' "$F_OUT" > "${TS_FUNNEL_CONF}.tmp" && chmod 600 "${TS_FUNNEL_CONF}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF}.tmp" "$TS_FUNNEL_CONF"
+    if apply_tailscale_funnel; then
+        FJSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{}')
+        MSG=$([ "$F_EN" = "true" ] && echo "Tailscale Funnel published online." || echo "Tailscale Funnel disabled.")
+        jq -cn --argjson f "$FJSON" --arg m "$MSG" '{status:"ok", message:$m, funnel:$f}'
+    else
+        FJSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{}')
+        jq -cn --argjson f "$FJSON" --arg m "${TS_FUNNEL_ERR:-Failed to apply Tailscale Funnel}" '{status:"error", message:$m, funnel:$f}'
+    fi
+    exit 0
+fi
+
 if [ "$ACTION" = "netcheck" ]; then
-    NC_JSON=$(tailscale netcheck --format=json 2>/dev/null)
+    NC_JSON=$(timeout 12 tailscale netcheck --format=json 2>/dev/null)
     if [ -z "$NC_JSON" ] || ! printf '%s' "$NC_JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
-        echo '{"status":"error","message":"Tailscale netcheck failed. Check internet uplink or daemon."}'
+        echo '{"status":"error","message":"Tailscale netcheck timed out or failed. Check internet uplink or daemon."}'
         exit 0
     fi
-    DERP_JSON=$(tailscale debug derp-map 2>/dev/null)
+    DERP_JSON=$(timeout 5 tailscale debug derp-map 2>/dev/null)
     [ -n "$DERP_JSON" ] && printf '%s' "$DERP_JSON" | jq -e 'type == "object"' >/dev/null 2>&1 || DERP_JSON="{}"
     jq -cn --argjson nc "$NC_JSON" --argjson dm "$DERP_JSON" '
       ($dm.Regions // {}) as $regs |
@@ -128,7 +246,7 @@ if [ "$ACTION" = "ping" ]; then
         echo '{"status":"error","message":"Tailscale daemon is not running."}'
         exit 0
     fi
-    PING_OUT=$(tailscale ping --c=3 "$TARGET" 2>&1)
+    PING_OUT=$(timeout 10 tailscale ping --c=3 "$TARGET" 2>&1)
     PING_RC=$?
     jq -cn --arg st "$([ $PING_RC -eq 0 ] && echo ok || echo error)" --arg target "$TARGET" --arg out "$PING_OUT" \
         '{status:$st, target:$target, output:$out, message:(if $st=="ok" then ("Ping completed for " + $target) else $out end)}'
@@ -301,10 +419,11 @@ if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
             "--netfilter-mode=$NETFILTER_MODE" \
             "--webclient=$WEBCLIENT" \
             "--hostname=$HOSTNAME"
-        TS_SET_OUT=$(tailscale "$@" 2>&1)
+        TS_SET_OUT=$(timeout 10 tailscale "$@" 2>&1)
         TS_SET_RC=$?
         printf '%s\n' "$TS_SET_OUT" > /tmp/ts_set.log
         if [ "$TS_SET_RC" -ne 0 ]; then
+            [ "$TS_SET_RC" -eq 124 ] || [ "$TS_SET_RC" -eq 143 ] && TS_SET_OUT="Tailscale command timed out."
             jq -cn --arg msg "$TS_SET_OUT" '{status:"error", message:("Tailscale rejected preference change: " + $msg)}'
             exit 0
         fi
@@ -373,15 +492,19 @@ if [ "$ACTION" = "up" ]; then
 fi
 
 if [ "$ACTION" = "down" ]; then
-    tailscale down >/dev/null 2>&1
+    timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
+    [ -s "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" ] && jq '.enabled = false' "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" > "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" 2>/dev/null || true
+    timeout 8 tailscale down >/dev/null 2>&1 || true
     [ -x /etc/init.d/tailscale ] && /etc/init.d/tailscale disable >/dev/null 2>&1
     echo '{"status": "ok", "message": "Tailscale disconnected"}'
     exit 0
 fi
 
 if [ "$ACTION" = "logout" ]; then
-    tailscale logout >/dev/null 2>&1
-    tailscale down >/dev/null 2>&1
+    timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
+    [ -s "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" ] && jq '.enabled = false' "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" > "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" 2>/dev/null || true
+    timeout 8 tailscale logout >/dev/null 2>&1 || true
+    timeout 5 tailscale down >/dev/null 2>&1 || true
     [ -x /etc/init.d/tailscale ] && /etc/init.d/tailscale disable >/dev/null 2>&1
     rm -f /tmp/ts_up.log 2>/dev/null
     echo '{"status": "ok", "message": "Tailscale logged out"}'
@@ -396,7 +519,7 @@ fi
 
 if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /usr/sbin/tailscaled ]; then
     jq -cn --arg lan_ip "$LAN_IP" --arg lan_pfx "$LAN_PREFIX" --arg lan_mask "$LAN_NETMASK" --arg auto_cidr "$AUTO_LAN_CIDR" --arg cr "$LAN_CIDR" \
-        '{status:"ok",installed:false,running:false,backend_state:"NotInstalled",online:false,tailscale_ip:"",tailscale_ipv6:"",hostname:"MAXNET",lan_ip:$lan_ip,lan_prefix:($lan_pfx|tonumber),lan_netmask:$lan_mask,auto_lan_cidr:$auto_cidr,computed_route:$cr,subnet_prefix:"auto",custom_routes:"",advertise_routes:"",share_lan:false,snat_subnet_routes:true,stateful_filtering:false,exit_node:false,exit_node_ip:"",exit_node_allow_lan:false,accept_routes:false,accept_dns:true,ssh:false,shields_up:false,advertise_connector:false,webclient:false,netfilter_mode:"on",auth_url:"",user:{},tailnet:"",health:[],exit_nodes:[],devices_total:0,devices_online:0,peers:[]}'
+        '{status:"ok",installed:false,running:false,backend_state:"NotInstalled",online:false,tailscale_ip:"",tailscale_ipv6:"",hostname:"MAXNET",lan_ip:$lan_ip,lan_prefix:($lan_pfx|tonumber),lan_netmask:$lan_mask,auto_lan_cidr:$auto_cidr,computed_route:$cr,subnet_prefix:"auto",custom_routes:"",advertise_routes:"",share_lan:false,snat_subnet_routes:true,stateful_filtering:false,exit_node:false,exit_node_ip:"",exit_node_allow_lan:false,accept_routes:false,accept_dns:true,ssh:false,shields_up:false,advertise_connector:false,webclient:false,netfilter_mode:"on",auth_url:"",user:{},tailnet:"",health:[],exit_nodes:[],devices_total:0,devices_online:0,funnel:{enabled:false,active:false},peers:[]}'
     exit 0
 fi
 
@@ -428,12 +551,14 @@ fi
 LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || true)
 printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
 DEF_HOST=$(default_ts_hostname)
+FUNNEL_JSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{"enabled":false,"active":false}')
 
 if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1; then
   jq -cn \
     --argjson ts "$TS_STATUS" \
     --argjson lp "$LIVE_PREFS" \
     --argjson sp "$SAVED_PREFS_JSON" \
+    --argjson funnel "$FUNNEL_JSON" \
     --arg file_auth "$AUTH_URL" \
     --arg lan_ip "$LAN_IP" \
     --arg lan_pfx "$LAN_PREFIX" \
@@ -450,12 +575,13 @@ if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/
     (if $has_lp then ($lp_routes | join(","))
      elif ($sp.share_lan // false) then $comp_route
      else "" end) as $adv_routes |
-    (if ($lp_routes | length) == 1 and ($sp | has("subnet_prefix") | not) then
+    (if ($sp | has("subnet_prefix")) then $saved_prefix
+     elif ($lp_routes | length) == 1 then
        (($lp_routes[0] | split("/")[1] // "auto") as $p |
          if ($lp_routes[0] == $auto_cidr) then "auto"
          elif ($p == "8" or $p == "16" or $p == "20" or $p == "22" or $p == "24" or $p == "25" or $p == "26" or $p == "27" or $p == "28" or $p == "29" or $p == "30") then $p
-         else "custom" end)
-     else $saved_prefix end) as $eff_prefix |
+         else "auto" end)
+     else "auto" end) as $eff_prefix |
     (if ($lp_routes | length) > 0 and $eff_prefix == "custom" and ($saved_custom == "") then ($lp_routes | join(",")) else $saved_custom end) as $eff_custom |
     (if ($ts.BackendState // "Stopped") == "Running" then true else false end) as $is_run |
     (if ($lp.ExitNodeIP // "") != "" then $lp.ExitNodeIP
@@ -526,12 +652,14 @@ if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/
       exit_nodes: ($peer_list | map(select(.exit_node_option == true)) | map({id, name, ip, os, online, active: (.exit_node or ($eff_exit_ip != "" and .ip == $eff_exit_ip))})),
       devices_total: (if $is_run then (($peer_list | length) + 1) else 0 end),
       devices_online: (if $is_run then (($peer_list | map(select(.online == true)) | length) + (if ($ts.Self.Online // false) then 1 else 0 end)) else 0 end),
+      funnel: $funnel,
       peers: (if $is_run then $peer_list else [] end)
     }'
 else
   jq -cn \
     --arg auth_url "$AUTH_URL" \
     --argjson sp "$SAVED_PREFS_JSON" \
+    --argjson funnel "$FUNNEL_JSON" \
     --arg lan_ip "$LAN_IP" \
     --arg lan_pfx "$LAN_PREFIX" \
     --arg lan_mask "$LAN_NETMASK" \
@@ -583,6 +711,7 @@ else
       exit_nodes:[],
       devices_total:0,
       devices_online:0,
+      funnel:$funnel,
       peers:[]
     }'
 fi

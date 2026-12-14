@@ -55,7 +55,7 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     esac
     USB_MTU=$(uci -q get "usb_wan.${USB_SEC}.mtu" || uci -q get "network.${NET_SEC:-wan_usb}.mtu" || echo 1400)
     [ -z "$USB_MTU" ] && USB_MTU=1400
-    ip link set "$DEVICENAME" mtu "$USB_MTU" qlen 2000 2>/dev/null || ifconfig "$DEVICENAME" mtu "$USB_MTU" txqueuelen 2000 2>/dev/null || true
+    ip link set "$DEVICENAME" mtu "$USB_MTU" qlen 160 2>/dev/null || ifconfig "$DEVICENAME" mtu "$USB_MTU" txqueuelen 160 2>/dev/null || true
 
     # Lightweight low-latency SQM without unshaped CAKE ACK-filter overhead
     tc qdisc replace dev "$DEVICENAME" root fq_codel flows 1024 quantum 1514 noecn 2>/dev/null || true

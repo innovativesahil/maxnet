@@ -60,15 +60,19 @@ read_switch_ports_json() {
         bports=$(jq -r '[(.network.lan.ports // []), [(.network.wan.device // empty)]] | flatten | unique | .[]' /etc/board.json 2>/dev/null | tr '\n' ' ')
         [ -n "$(printf '%s' "$bports" | tr -d ' ')" ] && avail="$bports"
     fi
+    local out="[" first=1 p carrier speed in_br up_b
     for p in $avail; do
-        local carrier=0 speed=0 in_br=false
+        carrier=0 speed=0 in_br=false
         [ -f "/sys/class/net/${p}/carrier" ] && carrier=$(cat "/sys/class/net/${p}/carrier" 2>/dev/null || echo 0)
         [ -f "/sys/class/net/${p}/speed" ] && speed=$(cat "/sys/class/net/${p}/speed" 2>/dev/null || echo 0)
         case "$speed" in ''|*[!0-9]*) speed=0 ;; esac
         [ -d "/sys/class/net/${p}/brport" ] && in_br=true
-        jq -cn --arg port "$p" --argjson up "$([ "$carrier" = "1" ] && echo true || echo false)" --argjson speed_mbps "$speed" --argjson bridged "$in_br" \
-            '{port:$port, up:$up, speed_mbps:$speed_mbps, bridged:$bridged}'
-    done | jq -s '.' 2>/dev/null || printf '[]'
+        [ "$carrier" = "1" ] && up_b=true || up_b=false
+        [ "$first" -eq 0 ] && out="${out},"
+        out="${out}{\"port\":\"${p}\",\"up\":${up_b},\"speed_mbps\":${speed},\"bridged\":${in_br}}"
+        first=0
+    done
+    printf '%s]' "$out"
 }
 
 read_wwan_live_json() {
@@ -122,11 +126,13 @@ read_wwan_live_json() {
 }
 
 read_local_ap_radios_json() {
-    local wwan_dev wwan_dis sec radio band ssid enc dis rdis ifname info_txt chan width clients=0 shared=false
+    local wwan_dev wwan_dis ap_secs sec radio band ssid enc dis rdis ifname info_txt chan width clients=0 shared=false
     wwan_dev=$(uci -q get wireless.wwan.device || echo "")
     wwan_dis=$(uci -q get wireless.wwan.disabled || echo "0")
     [ "$wwan_dis" = "1" ] && wwan_dev=""
-    for sec in default_radio0 default_radio1; do
+    ap_secs=$(uci -q show wireless 2>/dev/null | awk -F. "/\.mode='?ap'?$/ {print \$2}" | sort -u)
+    [ -n "$ap_secs" ] || ap_secs="default_radio0 default_radio1"
+    for sec in $ap_secs; do
         radio=$(uci -q get "wireless.${sec}.device" || echo "")
         [ -n "$radio" ] || continue
         ssid=$(uci -q get "wireless.${sec}.ssid" || echo "")
@@ -201,10 +207,9 @@ case "$ACTION" in
         CTRL_IP=$(uci -q get "${CFG}.local.paired_controller_ip" || echo "")
 
         HELLO=$(curl -sS --max-time 2 "${WSD_URL}/mesh/hello" 2>/dev/null || echo "{}")
-        DEV_ID=$(printf '%s' "$HELLO" | jq -r '.device_id // empty' 2>/dev/null)
-        HOST=$(printf '%s' "$HELLO" | jq -r '.hostname // empty' 2>/dev/null)
-        LAN_IP=$(printf '%s' "$HELLO" | jq -r '.ip // empty' 2>/dev/null)
-        MODEL=$(printf '%s' "$HELLO" | jq -r '.model // empty' 2>/dev/null)
+        IFS='	' read -r DEV_ID HOST LAN_IP MODEL <<EOF_HELLO
+$(printf '%s' "$HELLO" | jq -r '[(.device_id // ""), (.hostname // ""), (.ip // ""), (.model // "")] | join("\t")' 2>/dev/null)
+EOF_HELLO
         BACKHAUL_JSON=$(printf '%s' "$HELLO" | jq -c '.backhaul // {type:"none"}' 2>/dev/null)
         [ -n "$BACKHAUL_JSON" ] || BACKHAUL_JSON='{"type":"none"}'
 

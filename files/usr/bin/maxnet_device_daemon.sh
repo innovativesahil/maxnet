@@ -527,7 +527,7 @@ echo "$lvl|$temp|$sim_st|$oper|$net"
             cur_mounted="$STORAGE_MOUNTED"
             cur_mount_point="/mnt/storage"
             cur_share="$STORAGE_SHARE"
-            [ -z "$cur_share" ] && cur_share="\\\\${router_lan_ip}\\Pendrive"
+            [ -z "$cur_share" ] && cur_share="\\\\${router_lan_ip}\\sda1"
             cur_smb_running=$(pgrep smbd >/dev/null 2>&1 && echo true || echo false)
         fi
 
@@ -592,6 +592,7 @@ echo "$lvl|$temp|$sim_st|$oper|$net"
 echo "===MODEL==="; getprop ro.product.model
 echo "===BRAND==="; getprop ro.product.brand
 echo "===OS==="; getprop ro.build.version.release
+echo "===SDK==="; getprop ro.build.version.sdk
 echo "===BATT_LVL==="; dumpsys battery 2>/dev/null | grep -m 1 "  level:" | awk "{print \$2}"
 echo "===BATT_TEMP==="; dumpsys battery 2>/dev/null | grep -m 1 "  temperature:" | awk "{print \$2}"
 echo "===BATT_VOLT==="; dumpsys battery 2>/dev/null | grep -m 1 "  voltage:" | awk "{print \$2}"
@@ -602,6 +603,7 @@ echo "===NETWORK==="; getprop gsm.network.type
         t_model=$(echo "$TEL_RAW" | awk '/===MODEL===/{getline; print}' | head -n 1)
         t_brand=$(echo "$TEL_RAW" | awk '/===BRAND===/{getline; print}' | head -n 1 | tr 'a-z' 'A-Z')
         t_os=$(echo "$TEL_RAW" | awk '/===OS===/{getline; print}' | head -n 1)
+        t_sdk=$(echo "$TEL_RAW" | awk '/===SDK===/{getline; print}' | tr -cd '0-9' | head -n 1)
         t_lvl=$(echo "$TEL_RAW" | awk '/===BATT_LVL===/{getline; print}' | grep -o '^[0-9]\+' | head -n 1)
         [ -z "$t_lvl" ] && t_lvl=100
         t_raw_temp=$(echo "$TEL_RAW" | awk '/===BATT_TEMP===/{getline; print}' | grep -o '^[0-9]\+' | head -n 1)
@@ -625,6 +627,7 @@ echo "===NETWORK==="; getprop gsm.network.type
   "lan_ip": "$PRIMARY_VIRT_IP",
   "model": "$t_brand $t_model",
   "os": "Android $t_os",
+  "sdk": "$t_sdk",
   "battery": {
     "level": ${t_lvl:-100},
     "status": "Normal",

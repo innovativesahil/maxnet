@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,9 +28,9 @@ import (
 const streamChunkWindowBytes int64 = 2 * 1024 * 1024 // 2 MiB chunk window for progressive range streaming
 
 var (
-	streamProcMountsPath = "/proc/mounts"
-	streamDufsConfPath   = "/etc/dufs.json"
-	streamTokenValidator = isTokenValid
+	streamProcMountsPath       = "/proc/mounts"
+	streamDufsConfPath         = "/etc/dufs.json"
+	streamTokenValidator       = isTokenValid
 	maxZipTotalBytes     int64 = 512 * 1024 * 1024 // 512 MiB safe selection cap on embedded router
 	maxZipFileCount            = 5000
 )
@@ -44,6 +45,7 @@ type dufsDiskConfig struct {
 	AllowDelete *bool  `json:"allow_delete"`
 	User        string `json:"user"`
 	Pass        string `json:"pass"`
+	QuickToken  string `json:"quick_token"`
 	HasAuth     bool   `json:"has_auth"`
 	AllowOpen   bool   `json:"allow_open"`
 }
@@ -57,12 +59,12 @@ type zipTicketEntry struct {
 const maxFilesLoginFailsPerMin = 10
 
 var (
-	zipTicketMu     sync.Mutex
-	zipTickets      = map[string]zipTicketEntry{}
-	filesSessionMu  sync.Mutex
-	filesSessions   = map[string]time.Time{}
-	filesFailMu     sync.Mutex
-	filesFailByIP   = map[string][]time.Time{}
+	zipTicketMu    sync.Mutex
+	zipTickets     = map[string]zipTicketEntry{}
+	filesSessionMu sync.Mutex
+	filesSessions  = map[string]time.Time{}
+	filesFailMu    sync.Mutex
+	filesFailByIP  = map[string][]time.Time{}
 )
 
 func loadDufsDiskConfig() dufsDiskConfig {
@@ -80,17 +82,43 @@ func loadDufsDiskConfig() dufsDiskConfig {
 	return cfg
 }
 
+func isTrustedStorageOrigin(r *http.Request, origin string) bool {
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+	origHost := strings.ToLower(strings.TrimSpace(u.Host))
+	if reqHost != "" && origHost == reqHost {
+		return true
+	}
+	reqName := strings.ToLower(strings.Trim(hostWithoutPort(r.Host), "[]"))
+	origName := strings.ToLower(strings.Trim(hostWithoutPort(u.Host), "[]"))
+	if reqName == "" || origName != reqName {
+		return false
+	}
+	// Same router hostname/IP across router WebUI/Share/Storage ports
+	_, origPort, errP := net.SplitHostPort(origHost)
+	if errP != nil {
+		return u.Scheme == "https" || u.Scheme == "http"
+	}
+	cfg := loadDufsDiskConfig()
+	return origPort == "80" || origPort == "443" || origPort == "7682" || origPort == fmt.Sprintf("%d", cfg.Port)
+}
+
 func applyStorageCORS(w http.ResponseWriter, r *http.Request, methods string) {
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+	w.Header().Set("Vary", "Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && isTrustedStorageOrigin(r, origin) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Vary", "Origin")
-	} else {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", methods)
+		w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, X-Files-Token, Content-Type")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Disposition")
 	}
-	w.Header().Set("Access-Control-Allow-Methods", methods)
-	w.Header().Set("Access-Control-Allow-Headers", "Range, Authorization, X-Session-Token, X-Files-Token, Content-Type")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Disposition")
 }
 
 func extractStreamToken(r *http.Request) string {
@@ -135,6 +163,45 @@ func isPrivateClientAddr(remoteAddr string) bool {
 		return false
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func isStrictPrivateNotLoopback(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// isPrivateRequestClient checks LAN-only eligibility for Guest Open (allow_open),
+// strictly rejecting external traffic proxied through Tailscale Funnel or reverse proxies.
+func isPrivateRequestClient(r *http.Request) bool {
+	if r == nil || !isPrivateClientAddr(r.RemoteAddr) {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Tailscale-Funnel-Request")) != "" {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) != "" {
+		return false
+	}
+	remoteIP := net.ParseIP(clientHostOnly(r.RemoteAddr))
+	if remoteIP != nil && remoteIP.IsLoopback() {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				p := net.ParseIP(strings.Trim(strings.TrimSpace(part), "[]"))
+				if !isStrictPrivateNotLoopback(p) {
+					return false
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xri != "" {
+			p := net.ParseIP(strings.Trim(xri, "[]"))
+			if !isStrictPrivateNotLoopback(p) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func extractFilesSessionID(r *http.Request) string {
@@ -254,6 +321,9 @@ func authorizeDufsOrSessionRequest(r *http.Request) bool {
 	if isFilesSessionValid(extractFilesSessionID(r)) {
 		return true
 	}
+	if cfg.AllowOpen && isPrivateRequestClient(r) {
+		return true
+	}
 	if cfg.User != "" && cfg.Pass != "" {
 		u, p, ok := r.BasicAuth()
 		if !ok {
@@ -263,7 +333,7 @@ func authorizeDufsOrSessionRequest(r *http.Request) bool {
 		pOk := subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Pass)) == 1
 		return uOk && pOk
 	}
-	return cfg.AllowOpen && isPrivateClientAddr(r.RemoteAddr)
+	return false
 }
 
 func handleFileSession(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +367,8 @@ func handleFileSession(w http.ResponseWriter, r *http.Request) {
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   r.TLS != nil,
 		})
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","message":"Session cleared"}`))
@@ -350,7 +421,8 @@ func handleFileSession(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   12 * 3600,
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   r.TLS != nil,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -407,33 +479,41 @@ func findMountFsTypeForPath(target string) (mountedExternal bool, fsType string)
 func resolveMountDetails() (mountPath string, mounted bool, fsType string) {
 	cfg := loadDufsDiskConfig()
 	cfgPath := filepath.Clean(strings.TrimSpace(cfg.Path))
-	if cfgPath == "" || cfgPath == "." {
-		cfgPath = "/mnt/storage"
+	if cfgPath == "" || cfgPath == "." || cfgPath == "/mnt/pendrive" {
+		cfgPath = storageContainerRoot
 	}
-	explicitCustom := cfg.CustomPath || (cfgPath != "/mnt/storage" && cfgPath != "/mnt/pendrive")
+	explicitCustom := cfg.CustomPath && cfgPath != storageContainerRoot && cfgPath != "/mnt/pendrive"
 	if explicitCustom {
 		if info, stErr := os.Stat(cfgPath); stErr == nil && info.IsDir() {
 			isExt, fst := findMountFsTypeForPath(cfgPath)
 			return cfgPath, isExt, fst
 		}
 	}
-	if f, err := os.Open(streamProcMountsPath); err == nil {
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			fields := strings.Fields(sc.Text())
-			if len(fields) < 3 {
-				continue
+	if containerDrives := listMountedContainerDrives(storageContainerRoot); len(containerDrives) > 0 {
+		firstFS := "multi"
+		if len(containerDrives) == 1 {
+			for _, m := range containerDrives {
+				firstFS = m.FSType
+				break
 			}
-			mp := fields[1]
-			if isAllowedStorageMount(mp) {
-				if info, stErr := os.Stat(mp); stErr == nil && info.IsDir() {
-					return mp, true, fields[2]
-				}
+		}
+		return storageContainerRoot, true, firstFS
+	}
+	if isDirectBlockMountAt(storageContainerRoot) {
+		_, fst := findMountFsTypeForPath(storageContainerRoot)
+		return storageContainerRoot, true, fst
+	}
+	for _, r := range parseProcMountsRows() {
+		if isAllowedStorageMount(r.Mount) {
+			if info, stErr := os.Stat(r.Mount); stErr == nil && info.IsDir() {
+				return r.Mount, true, r.FSType
 			}
 		}
 	}
 	_, fst := findMountFsTypeForPath(cfgPath)
+	if filepath.Clean(cfgPath) == filepath.Clean(storageContainerRoot) && !isDirectBlockMountAt(storageContainerRoot) {
+		fst = "none"
+	}
 	return cfgPath, false, fst
 }
 
@@ -638,6 +718,7 @@ func handleFileStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, sanitizeHeaderFilename(info.Name())))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "no-store")
+	applyUserFileSandboxHeaders(w, info.Name(), ctype)
 
 	if disp == "inline" && r.Method == http.MethodGet {
 		if rng := r.Header.Get("Range"); rng != "" {
@@ -653,15 +734,15 @@ func formatHumanStorageBytes(b uint64) string {
 	val := float64(b)
 	switch {
 	case b >= 1024*1024*1024*1024:
-		return fmt.Sprintf("%.1fT", val/(unit*unit*unit*unit))
+		return fmt.Sprintf("%.2f TB", val/(unit*unit*unit*unit))
 	case b >= 1024*1024*1024:
-		return fmt.Sprintf("%.1fG", val/(unit*unit*unit))
+		return fmt.Sprintf("%.2f GB", val/(unit*unit*unit))
 	case b >= 1024*1024:
-		return fmt.Sprintf("%.1fM", val/(unit*unit))
+		return fmt.Sprintf("%.1f MB", val/(unit*unit))
 	case b >= 1024:
-		return fmt.Sprintf("%.1fK", val/unit)
+		return fmt.Sprintf("%.1f KB", val/unit)
 	default:
-		return fmt.Sprintf("%dB", b)
+		return fmt.Sprintf("%d B", b)
 	}
 }
 
@@ -684,24 +765,75 @@ func handleFileInfo(w http.ResponseWriter, r *http.Request) {
 
 	cfg := loadDufsDiskConfig()
 	mountPath, mounted, fsType := resolveMountDetails()
-	totalStr, usedStr, freeStr, usedPctStr := "--", "--", "--", "0%"
-	var totalBytes, usedBytes, availBytes, pctNum uint64
+	drives, fcap, rcap := collectAttachedDrives()
+	if drives == nil {
+		drives = []driveHardwareInfo{}
+	}
+
+	reqRel := strings.Trim(strings.TrimSpace(r.URL.Query().Get("rel")), "/")
+	reqDriveSeg := reqRel
+	if idx := strings.IndexByte(reqDriveSeg, '/'); idx >= 0 {
+		reqDriveSeg = reqDriveSeg[:idx]
+	}
+
+	var activeDrive *driveHardwareInfo
+	for i := range drives {
+		if !drives[i].Mounted {
+			continue
+		}
+		if reqDriveSeg != "" && drives[i].Name == reqDriveSeg {
+			activeDrive = &drives[i]
+			break
+		}
+		if activeDrive == nil {
+			activeDrive = &drives[i]
+		}
+	}
+	if activeDrive == nil && len(drives) > 0 {
+		activeDrive = &drives[0]
+	}
+
+	isContainer := isContainerStorageRoot(mountPath)
+	statTarget := mountPath
+	if isContainer {
+		if activeDrive != nil && activeDrive.Mounted && activeDrive.MountPath != "" {
+			statTarget = activeDrive.MountPath
+			mounted = true
+			if activeDrive.FSType != "" {
+				fsType = activeDrive.FSType
+			}
+		} else {
+			mounted = false
+			statTarget = ""
+			fsType = "NONE"
+		}
+	}
+
+	totalStr, usedStr, freeStr, reservedStr, usableStr, usedPctStr := "--", "--", "--", "0 B", "--", "0%"
+	var totalBytes, usedBytes, availBytes, reservedBytes, usableBytes, pctNum uint64
 
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(mountPath, &st); err == nil && st.Blocks > 0 {
-		totalBytes = uint64(st.Blocks) * uint64(st.Bsize)
-		availBytes = uint64(st.Bavail) * uint64(st.Bsize)
-		if st.Blocks > st.Bfree {
-			usedBytes = (uint64(st.Blocks) - uint64(st.Bfree)) * uint64(st.Bsize)
+	if statTarget != "" {
+		if err := syscall.Statfs(statTarget, &st); err == nil && st.Blocks > 0 {
+			totalBytes = uint64(st.Blocks) * uint64(st.Bsize)
+			availBytes = uint64(st.Bavail) * uint64(st.Bsize)
+			if st.Blocks > st.Bfree {
+				usedBytes = (uint64(st.Blocks) - uint64(st.Bfree)) * uint64(st.Bsize)
+			}
+			if st.Bfree > st.Bavail {
+				reservedBytes = (uint64(st.Bfree) - uint64(st.Bavail)) * uint64(st.Bsize)
+			}
+			usableBytes = usedBytes + availBytes
+			if usableBytes > 0 {
+				pctNum = (usedBytes * 100) / usableBytes
+			}
+			totalStr = formatHumanStorageBytes(totalBytes)
+			usedStr = formatHumanStorageBytes(usedBytes)
+			freeStr = formatHumanStorageBytes(availBytes)
+			reservedStr = formatHumanStorageBytes(reservedBytes)
+			usableStr = formatHumanStorageBytes(usableBytes)
+			usedPctStr = fmt.Sprintf("%d%%", pctNum)
 		}
-		denom := usedBytes + availBytes
-		if denom > 0 {
-			pctNum = (usedBytes * 100) / denom
-		}
-		totalStr = formatHumanStorageBytes(totalBytes)
-		usedStr = formatHumanStorageBytes(usedBytes)
-		freeStr = formatHumanStorageBytes(availBytes)
-		usedPctStr = fmt.Sprintf("%d%%", pctNum)
 	}
 
 	allowUpload := cfg.AllowUpload == nil || *cfg.AllowUpload
@@ -715,26 +847,37 @@ func handleFileInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":         "ok",
-		"mount_path":     mountPath,
-		"mounted":        mounted,
-		"is_system_path": isSystemRiskPath(mountPath),
-		"is_root_path":   isRootSystemDir(mountPath),
-		"fs_type":        strings.ToUpper(fsType),
-		"total_space":    totalStr,
-		"used_space":     usedStr,
-		"free_space":     freeStr,
-		"used_pct":       usedPctStr,
-		"total_bytes":    totalBytes,
-		"used_bytes":     usedBytes,
-		"avail_bytes":    availBytes,
-		"used_pct_num":   pctNum,
-		"trash_count":    countTrashItems(mountPath),
-		"port":           cfg.Port,
-		"allow_upload":   allowUpload,
-		"allow_delete":   allowDelete,
-		"has_auth":       hasAuth,
-		"lan_ip":         strings.Trim(lanIP, "[]"),
+		"status":              "ok",
+		"mount_path":          mountPath,
+		"stat_mount_path":     statTarget,
+		"is_container_root":   isContainer,
+		"mounted":             mounted,
+		"is_system_path":      isSystemRiskPath(mountPath),
+		"is_root_path":        isRootSystemDir(mountPath),
+		"fs_type":             strings.ToUpper(fsType),
+		"total_space":         totalStr,
+		"used_space":          usedStr,
+		"free_space":          freeStr,
+		"reserved_space":      reservedStr,
+		"usable_space":        usableStr,
+		"used_pct":            usedPctStr,
+		"total_bytes":         totalBytes,
+		"used_bytes":          usedBytes,
+		"avail_bytes":         availBytes,
+		"reserved_bytes":      reservedBytes,
+		"usable_bytes":        usableBytes,
+		"used_pct_num":        pctNum,
+		"trash_count":         countTrashItems(mountPath),
+		"port":                cfg.Port,
+		"allow_upload":        allowUpload,
+		"allow_delete":        allowDelete,
+		"has_auth":            hasAuth,
+		"allow_open":          cfg.AllowOpen,
+		"lan_ip":              strings.Trim(lanIP, "[]"),
+		"active_drive":        activeDrive,
+		"drives":              drives,
+		"capabilities":        fcap,
+		"rename_capabilities": rcap,
 	})
 }
 
@@ -1263,6 +1406,11 @@ func handleFileTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	root := resolveActiveStorageRoot()
+	isContainer := isContainerStorageRoot(root)
+	var mountedDrives map[string]mountTableRow
+	if isContainer {
+		mountedDrives = listMountedContainerDrives(root)
+	}
 	completed := 0
 	failed := 0
 	lastErr := ""
@@ -1279,6 +1427,25 @@ func handleFileTransfer(w http.ResponseWriter, r *http.Request) {
 			failed++
 			lastErr = err.Error()
 			continue
+		}
+		if isContainer {
+			sDrv, sInner, sOK := splitContainerDriveRel(srcRel)
+			dDrv, dInner, dOK := splitContainerDriveRel(dstRel)
+			if !sOK || sInner == "" || !dOK || dInner == "" {
+				failed++
+				lastErr = "Cannot copy or move directly at storage root (/)"
+				continue
+			}
+			if _, ok := mountedDrives[sDrv]; !ok {
+				failed++
+				lastErr = "Source drive is not mounted"
+				continue
+			}
+			if _, ok := mountedDrives[dDrv]; !ok {
+				failed++
+				lastErr = "Destination drive is not mounted"
+				continue
+			}
 		}
 		if srcRel == dstRel || strings.HasPrefix(dstRel, srcRel+"/") {
 			failed++

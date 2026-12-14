@@ -130,7 +130,7 @@ jobs:
           npm run build
           cp -a ../files/www/dist/. ../files/www/
           chmod -R 0755 ../files/www/cgi-bin
-          chmod 0755 ../files/www/cgi-bin/*
+          chmod 0755 ../files/www/cgi-bin/* ../files/etc/init.d/* ../files/etc/uci-defaults/* ../files/etc/hotplug.d/*/* ../files/usr/bin/* ../files/usr/lib/maxnet/*.sh 2>/dev/null || true
 
       - name: Clone OpenWrt Master Tree
         if: steps.target_check.outputs.should_build == 'true'

@@ -205,10 +205,24 @@ restore_lan_dhcp_server() {
 
     type remove_lan_failsafe_iface >/dev/null 2>&1 && remove_lan_failsafe_iface
     type flush_relayd_routing_tables >/dev/null 2>&1 && flush_relayd_routing_tables
-    if uci -q get dropbear.main >/dev/null 2>&1 && [ "$(uci -q get dropbear.main.Interface)" != "lan" ]; then
-        uci -q set dropbear.main.Interface='lan'
+    local cur_target_mode d_sec d_mod=0
+    cur_target_mode=$(uci -q get "${CFG}.local.mode" 2>/dev/null || echo "")
+    if [ "$cur_target_mode" = "repeater" ]; then
+        for d_sec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+            [ -n "$(uci -q get "dropbear.${d_sec}.Interface")" ] && { uci -q delete "dropbear.${d_sec}.Interface"; d_mod=1; }
+            [ -n "$(uci -q get "dropbear.${d_sec}.DirectInterface")" ] && { uci -q delete "dropbear.${d_sec}.DirectInterface"; d_mod=1; }
+        done
+    else
+        for d_sec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+            [ "$(uci -q get "dropbear.${d_sec}.Interface")" != "lan" ] && {
+                uci -q set "dropbear.${d_sec}.Interface=lan"
+                d_mod=1
+            }
+        done
+    fi
+    if [ "$d_mod" -eq 1 ]; then
         uci -q commit dropbear
-        ( sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+        /etc/init.d/dropbear restart >/dev/null 2>&1 || true
     fi
     uci -q delete network.lan6
     uci -q delete network.wwan6
@@ -233,8 +247,9 @@ restore_lan_dhcp_server() {
     uci -q set dhcp.lan.ndp='hybrid'
     uci -q set dhcp.lan.ra_slaac='1'
     uci -q set dhcp.lan.ra_default='1'
+    uci -q set dhcp.lan.ra_mininterval='3'
+    uci -q set dhcp.lan.ra_maxinterval='10'
     uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
-    uci -q add_list dhcp.lan.ra_flags='managed-config'
     uci -q add_list dhcp.lan.ra_flags='other-config'
     uci -q set dhcp.wan_usb6=dhcp
     uci -q set dhcp.wan_usb6.interface='wan_usb6'

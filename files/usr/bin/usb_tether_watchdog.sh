@@ -7,7 +7,7 @@ FAIL_COUNT=0
 LAST_V6_SOLICIT=0
 
 ensure_usb_ipv6() {
-    local _if
+    local _if _cur_pfx _prev_pfx
     for _if in usb0 usb1 usb2 usb3 usb4 usb5 ncm0; do
         [ -d "/sys/class/net/$_if" ] || continue
         [ "$(cat /sys/class/net/$_if/carrier 2>/dev/null || echo 0)" = "1" ] || continue
@@ -17,6 +17,7 @@ ensure_usb_ipv6() {
             sysctl -w "net.ipv6.conf.$_if.accept_ra_defrtr=1" >/dev/null 2>&1 || true
             sysctl -w "net.ipv6.conf.$_if.accept_ra_pinfo=1" >/dev/null 2>&1 || true
             sysctl -w "net.ipv6.conf.$_if.router_solicitations=3" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.$_if.proxy_ndp=1" >/dev/null 2>&1 || true
             ip link set "$_if" allmulticast on 2>/dev/null || true
             logger -t usb_watchdog "Restored accept_ra=2 on $_if"
         fi
@@ -25,14 +26,30 @@ ensure_usb_ipv6() {
             if [ $((now_s - LAST_V6_SOLICIT)) -ge 45 ]; then
                 LAST_V6_SOLICIT="$now_s"
                 logger -t usb_watchdog "No IPv6 default route on $_if; soliciting router advertisement..."
-                sysctl -w "net.ipv6.conf.$_if.disable_ipv6=1" >/dev/null 2>&1 || true
-                sysctl -w "net.ipv6.conf.$_if.disable_ipv6=0" >/dev/null 2>&1 || true
+                # Never bounce disable_ipv6 when fe80:: LLA exists; preserve odhcp6c sockets
+                if ! ip -6 addr show dev "$_if" scope link 2>/dev/null | grep -q 'inet6 fe80:'; then
+                    sysctl -w "net.ipv6.conf.$_if.disable_ipv6=1" >/dev/null 2>&1 || true
+                    sysctl -w "net.ipv6.conf.$_if.disable_ipv6=0" >/dev/null 2>&1 || true
+                else
+                    sysctl -w "net.ipv6.conf.$_if.accept_ra=0" >/dev/null 2>&1 || true
+                fi
                 sysctl -w "net.ipv6.conf.$_if.accept_ra=2" >/dev/null 2>&1 || true
                 sysctl -w "net.ipv6.conf.$_if.accept_ra_defrtr=1" >/dev/null 2>&1 || true
                 sysctl -w "net.ipv6.conf.$_if.accept_ra_pinfo=1" >/dev/null 2>&1 || true
                 sysctl -w "net.ipv6.conf.$_if.router_solicitations=3" >/dev/null 2>&1 || true
                 ip link set "$_if" allmulticast on 2>/dev/null || true
+                command -v rdisc6 >/dev/null 2>&1 && rdisc6 -1 "$_if" >/dev/null 2>&1 || true
             fi
+        fi
+        _cur_pfx=$(ip -6 addr show dev "$_if" scope global 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ { split($2,a,"/"); n=split(a[1],h,":"); if (n>=4) { print h[1]":"h[2]":"h[3]":"h[4]"::/64"; exit } }')
+        _prev_pfx=$(cat /tmp/maxnet_usb_v6_prefix 2>/dev/null || true)
+        if [ -n "$_cur_pfx" ] && { [ "$_cur_pfx" != "$_prev_pfx" ] || ! pgrep -x odhcpd >/dev/null 2>&1; }; then
+            printf '%s' "$_cur_pfx" > /tmp/maxnet_usb_v6_prefix 2>/dev/null || true
+            sysctl -w net.ipv6.conf.br-lan.proxy_ndp=1 >/dev/null 2>&1 || true
+            sysctl -w net.ipv6.conf.br-lan.accept_untracked_na=1 >/dev/null 2>&1 || true
+            /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+            ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
+            logger -t usb_watchdog "Synced odhcpd IPv6 relay for prefix $_cur_pfx on $_if"
         fi
     done
 }

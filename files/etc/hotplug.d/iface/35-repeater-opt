@@ -41,9 +41,9 @@ tune_netdev() {
 sync_repeater_ipv6_uplink() {
     local sta="$1" gw_ll pfx kn val
     [ -n "$sta" ] && [ -d "/sys/class/net/$sta" ] || return 0
-    for kn in disable_ipv6 accept_ra accept_ra_defrtr accept_ra_pinfo accept_ra_rt_info_max_plen router_solicitations force_tllao ndisc_notify proxy_ndp accept_untracked_na; do
+    for kn in accept_dad dad_transmits disable_ipv6 accept_ra accept_ra_defrtr accept_ra_pinfo accept_ra_rt_info_max_plen router_solicitations force_tllao ndisc_notify proxy_ndp accept_untracked_na; do
         case "$kn" in
-            disable_ipv6) val=0 ;;
+            accept_dad|dad_transmits|disable_ipv6) val=0 ;;
             accept_ra) val=2 ;;
             accept_ra_rt_info_max_plen) val=64 ;;
             router_solicitations) val=3 ;;
@@ -94,13 +94,24 @@ fi
 for iface in br-lan eth0 $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
     tune_netdev "$iface"
 done
+for brp in /sys/class/net/br-lan/brif/phy* /sys/class/net/br-lan/brif/wlan*; do
+    [ -d "$brp" ] || continue
+    [ -w "$brp/multicast_to_unicast" ] && echo 0 > "$brp/multicast_to_unicast" 2>/dev/null || true
+    [ -w "$brp/hairpin_mode" ] && echo 0 > "$brp/hairpin_mode" 2>/dev/null || true
+done
 
 sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
 sysctl -w net.core.netdev_budget=1200 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.br-lan.rp_filter=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.br-lan.proxy_arp=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
-[ -n "$DEV" ] && sysctl -w "net.ipv4.conf.${DEV}.send_redirects=0" >/dev/null 2>&1 || true
+[ -n "$DEV" ] && {
+    sysctl -w "net.ipv4.conf.${DEV}.rp_filter=0" >/dev/null 2>&1 || true
+    sysctl -w "net.ipv4.conf.${DEV}.send_redirects=0" >/dev/null 2>&1 || true
+}
 
 NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 if [ "${NCPU:-1}" -ge 4 ]; then

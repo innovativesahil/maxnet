@@ -81,12 +81,32 @@ import {
   togglePppoeServer,
   toggleSmbService,
   copySmbPath,
+  saveSmbCredentials,
+  resetSmbDefaultPassword,
   toggleDufsService,
   openDufsPortal,
   onDufsPathModalChange,
   selectDufsPathPreset,
   toggleDufsQrCreds,
   setDufsReadOnly,
+  resetDufsDefaultAuth,
+  disableDufsAuth,
+  copyModalSecretValue,
+  toggleModalSecretVisibility,
+  toggleStorageExpandPanel,
+  toggleSecretInputEye,
+  onDufsPathExpandOpen,
+  onDufsPathInlineChange,
+  selectDufsPathInlinePreset,
+  saveInlineDufsPath,
+  onDufsPermCheckboxChange,
+  onDufsCredsExpandOpen,
+  saveInlineDufsAuth,
+  copyDufsPassword,
+  copyDufsQuickLoginUrl,
+  copyDufsUrlWithCreds,
+  onSmbCredsExpandOpen,
+  copySmbPassword,
   toggleTailscaleService,
   startTailscaleWebLogin,
   logoutTailscale,
@@ -372,12 +392,32 @@ if (typeof window !== 'undefined') {
   window.togglePppoeServer = togglePppoeServer;
   window.toggleSmbService = toggleSmbService;
   window.copySmbPath = copySmbPath;
+  window.saveSmbCredentials = saveSmbCredentials;
+  window.resetSmbDefaultPassword = resetSmbDefaultPassword;
   window.toggleDufsService = toggleDufsService;
   window.openDufsPortal = openDufsPortal;
   window.onDufsPathModalChange = onDufsPathModalChange;
   window.selectDufsPathPreset = selectDufsPathPreset;
   window.toggleDufsQrCreds = toggleDufsQrCreds;
   window.setDufsReadOnly = setDufsReadOnly;
+  window.resetDufsDefaultAuth = resetDufsDefaultAuth;
+  window.disableDufsAuth = disableDufsAuth;
+  window.copyModalSecretValue = copyModalSecretValue;
+  window.toggleModalSecretVisibility = toggleModalSecretVisibility;
+  window.toggleStorageExpandPanel = toggleStorageExpandPanel;
+  window.toggleSecretInputEye = toggleSecretInputEye;
+  window.onDufsPathExpandOpen = onDufsPathExpandOpen;
+  window.onDufsPathInlineChange = onDufsPathInlineChange;
+  window.selectDufsPathInlinePreset = selectDufsPathInlinePreset;
+  window.saveInlineDufsPath = saveInlineDufsPath;
+  window.onDufsPermCheckboxChange = onDufsPermCheckboxChange;
+  window.onDufsCredsExpandOpen = onDufsCredsExpandOpen;
+  window.saveInlineDufsAuth = saveInlineDufsAuth;
+  window.copyDufsPassword = copyDufsPassword;
+  window.copyDufsQuickLoginUrl = copyDufsQuickLoginUrl;
+  window.copyDufsUrlWithCreds = copyDufsUrlWithCreds;
+  window.onSmbCredsExpandOpen = onSmbCredsExpandOpen;
+  window.copySmbPassword = copySmbPassword;
   window.toggleTailscaleService = toggleTailscaleService;
   window.startTailscaleWebLogin = startTailscaleWebLogin;
   window.logoutTailscale = logoutTailscale;
@@ -712,12 +752,32 @@ if (typeof window !== 'undefined') {
     togglePppoeServer,
     toggleSmbService,
     copySmbPath,
+    saveSmbCredentials,
+    resetSmbDefaultPassword,
     toggleDufsService,
     openDufsPortal,
     onDufsPathModalChange,
     selectDufsPathPreset,
     toggleDufsQrCreds,
     setDufsReadOnly,
+    resetDufsDefaultAuth,
+    disableDufsAuth,
+    copyModalSecretValue,
+    toggleModalSecretVisibility,
+    toggleStorageExpandPanel,
+    toggleSecretInputEye,
+    onDufsPathExpandOpen,
+    onDufsPathInlineChange,
+    selectDufsPathInlinePreset,
+    saveInlineDufsPath,
+    onDufsPermCheckboxChange,
+    onDufsCredsExpandOpen,
+    saveInlineDufsAuth,
+    copyDufsPassword,
+    copyDufsQuickLoginUrl,
+    copyDufsUrlWithCreds,
+    onSmbCredsExpandOpen,
+    copySmbPassword,
     toggleTailscaleService,
     startTailscaleWebLogin,
     logoutTailscale,
@@ -855,12 +915,32 @@ export {
   togglePppoeServer,
   toggleSmbService,
   copySmbPath,
+  saveSmbCredentials,
+  resetSmbDefaultPassword,
   toggleDufsService,
   openDufsPortal,
   onDufsPathModalChange,
   selectDufsPathPreset,
   toggleDufsQrCreds,
   setDufsReadOnly,
+  resetDufsDefaultAuth,
+  disableDufsAuth,
+  copyModalSecretValue,
+  toggleModalSecretVisibility,
+  toggleStorageExpandPanel,
+  toggleSecretInputEye,
+  onDufsPathExpandOpen,
+  onDufsPathInlineChange,
+  selectDufsPathInlinePreset,
+  saveInlineDufsPath,
+  onDufsPermCheckboxChange,
+  onDufsCredsExpandOpen,
+  saveInlineDufsAuth,
+  copyDufsPassword,
+  copyDufsQuickLoginUrl,
+  copyDufsUrlWithCreds,
+  onSmbCredsExpandOpen,
+  copySmbPassword,
   toggleTailscaleService,
   startTailscaleWebLogin,
   logoutTailscale,

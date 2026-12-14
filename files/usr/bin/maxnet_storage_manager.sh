@@ -1,29 +1,81 @@
 #!/bin/sh
 # ==============================================================================
 # MAXNET ENTERPRISE MULTI-DRIVE AUTO-MOUNT & DYNAMIC SAMBA EXPORTER
-# Automatically mounts ANY number of Pendrives, Hard Drives & SSDs
-# Generates Dynamic Samba Shares for \\10.0.0.1\<Share> and \\smb.lan\<Share>
-# Supports on-demand fallback local storage when enabled without external drive
+# Mounts every USB/NVMe storage partition cleanly at /mnt/storage/<dev> (sda, sda1, sdb1)
+# Matches professional router layout and exports per-device Samba & Dufs shares
 # ==============================================================================
 
 STORAGE_BASE="/mnt/storage"
-LEGACY_BASE="/mnt/pendrive"
 SMB_CONF="/etc/samba/smb.conf"
-SMB_TEMPLATE="/etc/samba/smb.conf.template"
 STATUS_FILE="/tmp/storage_status.json"
 PREV_DISKS_FILE="/tmp/storage_prev_disks.tmp"
+BUSY_LOCK="/tmp/maxnet_disk_busy.lock"
 
 [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
 
-mkdir -p "$STORAGE_BASE" "$LEGACY_BASE"
+mkdir -p "$STORAGE_BASE"
 
-# Ensure FUSE kernel module is loaded for high-speed NTFS
 KVER=$(uname -r 2>/dev/null)
+lsmod | grep -q usb_storage || insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
 lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
+is_disk_busy_locked() {
+    [ -f "$BUSY_LOCK" ] || return 1
+    local lock_ts now_ts
+    lock_ts=$(awk '{print $1}' "$BUSY_LOCK" 2>/dev/null)
+    now_ts=$(date +%s 2>/dev/null || echo 0)
+    [ -n "$lock_ts" ] && [ $((now_ts - lock_ts)) -lt 120 ] 2>/dev/null
+}
+
+discover_block_targets() {
+    local d p parts out=""
+    for d in /dev/sd[a-z]; do
+        [ -b "$d" ] || continue
+        parts=""
+        for p in "${d}"[0-9]*; do
+            [ -b "$p" ] && parts="$parts $p"
+        done
+        if [ -n "$parts" ]; then
+            out="$out $parts"
+        else
+            out="$out $d"
+        fi
+    done
+    for d in /dev/nvme[0-9]*n[0-9]*; do
+        [ -b "$d" ] || continue
+        case "$(basename "$d")" in
+            *p[0-9]*) continue ;;
+        esac
+        parts=""
+        for p in "${d}p"[0-9]*; do
+            [ -b "$p" ] && parts="$parts $p"
+        done
+        if [ -n "$parts" ]; then
+            out="$out $parts"
+        else
+            out="$out $d"
+        fi
+    done
+    printf '%s\n' "$out" | xargs
+}
+
+get_block_vol_meta() {
+    local dev="$1" binfo lbl uuid fst
+    binfo=$(/sbin/block info "$dev" 2>/dev/null || true)
+    lbl=$(printf '%s' "$binfo" | sed -n 's/.*LABEL="\([^"]*\)".*/\1/p' | head -n 1)
+    uuid=$(printf '%s' "$binfo" | sed -n 's/.*UUID="\([^"]*\)".*/\1/p' | head -n 1)
+    fst=$(printf '%s' "$binfo" | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p' | head -n 1)
+    printf '%s|%s|%s\n' "$lbl" "$uuid" "$fst"
+}
+
 update_samba_shares() {
-    local nb_host guest_raw guest_ok smb_users valid_line
+    local nb_host guest_raw guest_ok smb_users valid_line dufs_ro="no" dufs_up has_shares=0 m sname vol_lbl
     type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+
+    if [ -f /etc/dufs.json ]; then
+        dufs_up=$(jq -r 'if .allow_upload == false then "false" else "true" end' /etc/dufs.json 2>/dev/null)
+        [ "$dufs_up" = "false" ] && dufs_ro="yes"
+    fi
 
     nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
     nb_host=$(printf '%s' "$nb_host" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9-' | cut -c1-15)
@@ -43,7 +95,6 @@ update_samba_shares() {
 	force user = root"
     fi
 
-    # Generate base smb.conf
     cat << EOF > "$SMB_CONF.tmp"
 [global]
 	netbios name = $nb_host
@@ -65,19 +116,20 @@ update_samba_shares() {
 	preferred master = yes
 EOF
 
-    has_shares=0
-    # Add each mounted drive share using its exact volume label / mount folder
     for m in "$STORAGE_BASE"/*; do
         [ -d "$m" ] || continue
+        grep -qs " ${m} " /proc/mounts || continue
         sname=$(basename "$m")
+        vol_lbl=$(awk -v mp="$m" '$2==mp{print $1; exit}' /proc/mounts 2>/dev/null)
+        [ -n "$vol_lbl" ] && vol_lbl=$(get_block_vol_meta "$vol_lbl" | cut -d'|' -f1)
         has_shares=1
         cat << EOF >> "$SMB_CONF.tmp"
 
 [$sname]
-	comment = Fast USB Storage ($sname)
+	comment = USB Drive $sname${vol_lbl:+ ($vol_lbl)}
 	path = $m
 	browseable = yes
-	read only = no
+	read only = $dufs_ro
 	guest ok = $guest_ok
 $valid_line
 	create mask = 0664
@@ -85,125 +137,139 @@ $valid_line
 EOF
     done
 
-    # If no external drives mounted, provide fallback share if user explicitly enabled samba
-    if [ "$has_shares" -eq 0 ]; then
-        samba_user_enabled=0
-        [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" = "1" ] && samba_user_enabled=1
-        if [ "$samba_user_enabled" -eq 0 ] && /etc/init.d/samba4 enabled 2>/dev/null; then
-            samba_user_enabled=1
-        fi
-        if [ "$samba_user_enabled" -eq 1 ]; then
-            mkdir -p "$LEGACY_BASE"
-            chmod 775 "$LEGACY_BASE" 2>/dev/null
-            cat << EOF >> "$SMB_CONF.tmp"
-
-[Pendrive]
-	comment = Fast Router Storage
-	path = $LEGACY_BASE
-	browseable = yes
-	read only = no
-	guest ok = $guest_ok
-$valid_line
-	create mask = 0664
-	directory mask = 0775
-
-[Storage]
-	comment = Fast Router Storage
-	path = $LEGACY_BASE
-	browseable = yes
-	read only = no
-	guest ok = $guest_ok
-$valid_line
-	create mask = 0664
-	directory mask = 0775
-EOF
-        fi
-    fi
-
     mv "$SMB_CONF.tmp" "$SMB_CONF"
 
-    samba_user_enabled=0
+    local samba_user_enabled=0
     [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" = "1" ] && samba_user_enabled=1
     if [ "$samba_user_enabled" -eq 0 ] && /etc/init.d/samba4 enabled 2>/dev/null; then
         samba_user_enabled=1
     fi
 
-    # Reload or restart Samba without dropping active sessions
-    if [ -n "$CURR_DISKS" ] || [ "$samba_user_enabled" -eq 1 ]; then
+    if [ "$has_shares" -eq 1 ] && [ "$samba_user_enabled" -eq 1 ]; then
         if pgrep smbd >/dev/null; then
-            killall -HUP smbd 2>/dev/null
+            killall -HUP smbd 2>/dev/null || true
         else
-            /etc/init.d/samba4 start 2>/dev/null || smbd -D
+            /etc/init.d/samba4 start 2>/dev/null || smbd -D 2>/dev/null || true
         fi
-    else
-        # No disks mounted and user has not enabled samba: stop smbd to conserve ~20MB RAM
+    elif [ "$has_shares" -eq 0 ] || [ "$samba_user_enabled" -eq 0 ]; then
         if pgrep smbd >/dev/null; then
-            /etc/init.d/samba4 stop 2>/dev/null || killall smbd 2>/dev/null
+            /etc/init.d/samba4 stop 2>/dev/null || killall smbd 2>/dev/null || true
         fi
     fi
 }
 
 if [ "$1" = "--update" ] || [ "$1" = "-u" ]; then
-    CURR_DISKS=""
-    for disk in /dev/sd[a-z]; do
-        [ -b "$disk" ] || continue
-        parts=$(ls ${disk}[0-9]* 2>/dev/null)
-        if [ -n "$parts" ]; then
-            CURR_DISKS="$CURR_DISKS $parts"
-        else
-            CURR_DISKS="$CURR_DISKS $disk"
-        fi
-    done
-    CURR_DISKS=$(echo "$CURR_DISKS" | xargs)
+    CURR_DISKS=$(discover_block_targets)
     update_samba_shares
     exit 0
 fi
 
-# Always reconcile Samba & Dufs configs on daemon startup
 rm -f "$PREV_DISKS_FILE" 2>/dev/null || true
 
 while true; do
+    if is_disk_busy_locked; then
+        sleep 2
+        continue
+    fi
+
+    DEV_LIST=$(discover_block_targets)
+    for ef in /tmp/maxnet_ejected_*; do
+        [ -e "$ef" ] || continue
+        en="${ef#/tmp/maxnet_ejected_}"
+        [ -b "/dev/$en" ] || rm -f "$ef" 2>/dev/null || true
+    done
+
     CURR_DISKS=""
+    MOUNTED_DISKS=""
     DISKS_JSON="["
     first=1
-    primary_mounted=0
 
-    # Discover all storage block devices (partitions or whole disks if unpartitioned)
-    DEV_LIST=""
-    for disk in /dev/sd[a-z]; do
-        [ -b "$disk" ] || continue
-        parts=$(ls ${disk}[0-9]* 2>/dev/null)
-        if [ -n "$parts" ]; then
-            DEV_LIST="$DEV_LIST $parts"
-        else
-            DEV_LIST="$DEV_LIST $disk"
+    # Prune stale unmounted empty subdirectories under /mnt/storage
+    for d in "$STORAGE_BASE"/*; do
+        [ -d "$d" ] || continue
+        if ! grep -qs " ${d} " /proc/mounts; then
+            rmdir "$d" 2>/dev/null || true
         fi
     done
 
+    # Migrate any legacy /mnt/pendrive or /mnt/storage/Pendrive mounts once replaced by /mnt/storage/<dev>
+    for leg_mp in /mnt/pendrive /mnt/storage/Pendrive /mnt/storage/Drive-*; do
+        [ -d "$leg_mp" ] || continue
+        if grep -qs " ${leg_mp} " /proc/mounts; then
+            leg_dev=$(awk -v mp="$leg_mp" '$2==mp{print $1; exit}' /proc/mounts 2>/dev/null)
+            leg_name=$(basename "$leg_dev" 2>/dev/null)
+            if [ -n "$leg_name" ] && [ -b "$leg_dev" ]; then
+                if ! grep -qs " ${STORAGE_BASE}/${leg_name} " /proc/mounts; then
+                    mkdir -p "${STORAGE_BASE}/${leg_name}"
+                    mount --bind "$leg_mp" "${STORAGE_BASE}/${leg_name}" 2>/dev/null || true
+                fi
+                if grep -qs " ${STORAGE_BASE}/${leg_name} " /proc/mounts; then
+                    umount "$leg_mp" 2>/dev/null || umount -l "$leg_mp" 2>/dev/null || true
+                    [ "$leg_mp" != "/mnt/pendrive" ] && rmdir "$leg_mp" 2>/dev/null || true
+                fi
+            fi
+        fi
+    done
 
+    AUTO_MOUNT="1"
+    [ -f /etc/maxnet_automount ] && AUTO_MOUNT=$(tr -d '[:space:]' < /etc/maxnet_automount 2>/dev/null)
 
     for part in $DEV_LIST; do
         [ -b "$part" ] || continue
         pname=$(basename "$part")
         CURR_DISKS="$CURR_DISKS $pname"
+        mount_target="$STORAGE_BASE/$pname"
+        eject_flag="/tmp/maxnet_ejected_${pname}"
 
-        label="Drive-$pname"
-        [ "$pname" = "sda" ] || [ "$pname" = "sda1" ] && label="Pendrive"
+        meta=$(get_block_vol_meta "$part")
+        vol_label=$(printf '%s' "$meta" | cut -d'|' -f1)
+        vol_uuid=$(printf '%s' "$meta" | cut -d'|' -f2)
+        probe_fs=$(printf '%s' "$meta" | cut -d'|' -f3)
 
-        mount_target="$STORAGE_BASE/$label"
-        mkdir -p "$mount_target"
-
-        AUTO_MOUNT="1"
-        [ -f /etc/maxnet_automount ] && AUTO_MOUNT=$(cat /etc/maxnet_automount 2>/dev/null | tr -d '[:space:]')
-        # Check if already mounted (only mount automatically if auto-mount is enabled)
-        if ! grep -qs "$mount_target" /proc/mounts && [ "$AUTO_MOUNT" != "0" ]; then
-            mount -t ext4 -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
-            ntfs-3g -o rw,big_writes,noatime,async "$part" "$mount_target" 2>/dev/null || \
-            mount -t vfat -o rw,noatime,utf8=1 "$part" "$mount_target" 2>/dev/null || \
-            mount -t exfat -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
-            mount "$part" "$mount_target" 2>/dev/null
+        if [ -f "$eject_flag" ]; then
+            if grep -qs " ${mount_target} " /proc/mounts; then
+                umount "$mount_target" 2>/dev/null || true
+            fi
+            rmdir "$mount_target" 2>/dev/null || true
+        else
+            mkdir -p "$mount_target"
+            if ! grep -qs " ${mount_target} " /proc/mounts && [ "$AUTO_MOUNT" != "0" ]; then
+                # Avoid holding legacy /mnt/pendrive lock on single-mount filesystems
+                if grep -qs "^${part} /mnt/pendrive " /proc/mounts; then
+                    umount /mnt/pendrive 2>/dev/null || true
+                fi
+                case "$probe_fs" in
+                    ntfs|ntfs3)
+                        mount -t ntfs3 -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
+                        ntfs-3g -o rw,big_writes,noatime,async "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                    vfat|fat|msdos)
+                        mount -t vfat -o rw,noatime,umask=000,iocharset=utf8 "$part" "$mount_target" 2>/dev/null || \
+                        mount -t vfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                    exfat)
+                        mount -t exfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                    ext2|ext3|ext4)
+                        mount -t "$probe_fs" -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
+                        mount -t ext4 -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                    f2fs)
+                        mount -t f2fs -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                    *)
+                        mount -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                        ;;
+                esac
+            fi
         fi
-        chmod 775 "$mount_target" 2>/dev/null
+
+        is_mounted=false
+        if grep -qs " ${mount_target} " /proc/mounts; then
+            is_mounted=true
+            MOUNTED_DISKS="$MOUNTED_DISKS $pname"
+        fi
+
         disk_base=$(printf '%s' "$pname" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
         if [ -r "/sys/block/${disk_base}/queue/read_ahead_kb" ]; then
             cur_ra=$(cat "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || echo 0)
@@ -216,24 +282,20 @@ while true; do
             [ "$hw_max" -gt "${cur_ms:-0}" ] 2>/dev/null && echo "$hw_max" > "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || true
         fi
 
-        # Maintain legacy /mnt/pendrive symlink / bind for the primary drive
-        if [ "$primary_mounted" -eq 0 ] && grep -qs "$mount_target" /proc/mounts; then
-            if ! grep -qs "$LEGACY_BASE" /proc/mounts; then
-                mount --bind "$mount_target" "$LEGACY_BASE" 2>/dev/null
-            fi
-            primary_mounted=1
-        fi
-
-        # Drive statistics & live filesystem type
         fstype=$(awk -v mp="$mount_target" '$2==mp{print $3; exit}' /proc/mounts 2>/dev/null)
-        [ -z "$fstype" ] && fstype="unknown"
-        df_out=$(df -h "$mount_target" 2>/dev/null | tail -n 1)
-        tot_sp=$(echo "$df_out" | awk '{print $2}')
-        used_sp=$(echo "$df_out" | awk '{print $3}')
-        free_sp=$(echo "$df_out" | awk '{print $4}')
-        used_pct=$(echo "$df_out" | awk '{print $5}' | tr -d '%')
-        [ -z "$tot_sp" ] && tot_sp="--"
-        [ -z "$free_sp" ] && free_sp="--"
+        [ -z "$fstype" ] && fstype="${probe_fs:-unknown}"
+
+        tot_sp="--"; free_sp="--"; used_pct="0"
+        if [ "$is_mounted" = "true" ]; then
+            chmod 0775 "$mount_target" 2>/dev/null || true
+            df_out=$(df -h "$mount_target" 2>/dev/null | tail -n 1)
+            tot_sp=$(echo "$df_out" | awk '{print $2}')
+            free_sp=$(echo "$df_out" | awk '{print $4}')
+            used_pct=$(echo "$df_out" | awk '{print $5}' | tr -d '%')
+            [ -z "$tot_sp" ] && tot_sp="--"
+            [ -z "$free_sp" ] && free_sp="--"
+            [ -z "$used_pct" ] && used_pct="0"
+        fi
 
         LAN_IP=""
         if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
@@ -242,9 +304,24 @@ while true; do
         fi
         [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
         [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
-        share_unc="\\\\${LAN_IP}\\$label"
-        safe_unc=$(echo "$share_unc" | sed 's/\\/\\\\/g')
-        item="{\"partition\":\"$pname\",\"label\":\"$label\",\"mount\":\"$mount_target\",\"fs\":\"${fstype:-unknown}\",\"total_space\":\"$tot_sp\",\"free_space\":\"$free_sp\",\"used_pct\":\"${used_pct:-0}\",\"share_name\":\"$label\",\"share_path\":\"$safe_unc\"}"
+        share_unc="\\\\${LAN_IP}\\${pname}"
+        disp_label="${vol_label:-$pname}"
+
+        item=$(jq -cn \
+            --arg part "$pname" \
+            --arg dev "$part" \
+            --arg lbl "$disp_label" \
+            --arg vol "$vol_label" \
+            --arg uuid "$vol_uuid" \
+            --arg mnt "$mount_target" \
+            --arg fs "$fstype" \
+            --argjson mounted "$is_mounted" \
+            --arg tot "$tot_sp" \
+            --arg free "$free_sp" \
+            --arg pct "$used_pct" \
+            --arg sname "$pname" \
+            --arg spath "$share_unc" \
+            '{partition:$part,dev_path:$dev,label:$lbl,volume_label:$vol,uuid:$uuid,mount:$mnt,fs:$fs,mounted:$mounted,total_space:$tot,free_space:$free,used_pct:$pct,share_name:$sname,share_path:$spath}')
 
         [ "$first" -eq 0 ] && DISKS_JSON="$DISKS_JSON,"
         DISKS_JSON="$DISKS_JSON$item"
@@ -252,15 +329,13 @@ while true; do
     done
 
     CURR_DISKS=$(echo "$CURR_DISKS" | xargs)
-
+    MOUNTED_DISKS=$(echo "$MOUNTED_DISKS" | xargs)
     if [ -z "$CURR_DISKS" ]; then
-        # No USB storage attached: return empty drives list (do not broadcast internal flash)
         DISKS_JSON="[]"
     else
         DISKS_JSON="$DISKS_JSON]"
     fi
 
-    # Check if disk state or samba user-enabled state changed
     PREV_STATE_KEY=""
     [ -f "$PREV_DISKS_FILE" ] && PREV_STATE_KEY=$(cat "$PREV_DISKS_FILE" 2>/dev/null)
     PREV_DISKS_PART="${PREV_STATE_KEY%%__*}"
@@ -269,14 +344,12 @@ while true; do
     if [ "$samba_user_enabled" -eq 0 ] && /etc/init.d/samba4 enabled 2>/dev/null; then
         samba_user_enabled=1
     fi
-    STATE_KEY="${CURR_DISKS}__${samba_user_enabled}"
+    STATE_KEY="${CURR_DISKS}__${MOUNTED_DISKS}__${samba_user_enabled}"
 
     if [ "$STATE_KEY" != "$PREV_STATE_KEY" ]; then
         echo "$STATE_KEY" > "$PREV_DISKS_FILE"
-        PREV_STATE_KEY="$STATE_KEY"
         if [ -n "$CURR_DISKS" ]; then
             type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
-            # Newly plugged USB drive: automatically bring Samba and Dufs (:5000) live with password auth
             if [ -z "$PREV_DISKS_PART" ]; then
                 if [ ! -f /etc/maxnet_smb_manual_off ]; then
                     uci -q set samba4.@samba[0].enabled="1" 2>/dev/null || true
@@ -291,7 +364,6 @@ while true; do
                 fi
             fi
         else
-            # Drive removed: clear manual-off locks so the next USB plug-in auto-starts securely
             rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
             if [ -f /etc/dufs.json ] && jq -e '.manual_disabled == true' /etc/dufs.json >/dev/null 2>&1; then
                 jq '. + {manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
@@ -303,9 +375,11 @@ while true; do
         elif [ -z "$CURR_DISKS" ] && ! jq -e '.force_local == true' /etc/dufs.json >/dev/null 2>&1; then
             /etc/init.d/dufs stop >/dev/null 2>&1 || true
         fi
+    elif { [ -z "$MOUNTED_DISKS" ] || [ "$samba_user_enabled" -eq 0 ]; } && pgrep smbd >/dev/null 2>&1; then
+        # Enforce zero idle smbd footprint even if S98samba4 started after initial S97maxnet_storage scan
+        update_samba_shares
     fi
 
-    # Write atomic storage status JSON in RAM
     cat << JSON > "$STATUS_FILE.tmp"
 {
   "updated_at": $(date +%s),
