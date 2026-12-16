@@ -43,6 +43,76 @@ type storedShareEntry struct {
 
 var shareMu sync.Mutex
 
+type sharePinAttemptState struct {
+	Failures    int
+	WindowStart time.Time
+	BlockedTill time.Time
+}
+
+var (
+	sharePinMu            sync.Mutex
+	sharePinAttempts      = map[string]*sharePinAttemptState{}
+	lastShareDlFlush      time.Time
+	pendingShareDlUpdates = map[string]int64{}
+)
+
+func shareClientIPKey(r *http.Request, token string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil || host == "" {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	return host + "|" + token
+}
+
+func isSharePinRateLimited(r *http.Request, token string) (bool, int) {
+	k := shareClientIPKey(r, token)
+	now := time.Now()
+	sharePinMu.Lock()
+	defer sharePinMu.Unlock()
+	if len(sharePinAttempts) > 512 {
+		for ek, st := range sharePinAttempts {
+			if now.After(st.BlockedTill) && now.Sub(st.WindowStart) > 10*time.Minute {
+				delete(sharePinAttempts, ek)
+			}
+		}
+	}
+	st, ok := sharePinAttempts[k]
+	if !ok {
+		return false, 0
+	}
+	if !st.BlockedTill.IsZero() && now.Before(st.BlockedTill) {
+		sec := int(st.BlockedTill.Sub(now).Seconds()) + 1
+		return true, sec
+	}
+	if now.Sub(st.WindowStart) > 5*time.Minute {
+		delete(sharePinAttempts, k)
+	}
+	return false, 0
+}
+
+func recordSharePinFailure(r *http.Request, token string) {
+	k := shareClientIPKey(r, token)
+	now := time.Now()
+	sharePinMu.Lock()
+	defer sharePinMu.Unlock()
+	st, ok := sharePinAttempts[k]
+	if !ok || now.Sub(st.WindowStart) > 5*time.Minute {
+		st = &sharePinAttemptState{WindowStart: now}
+		sharePinAttempts[k] = st
+	}
+	st.Failures++
+	if st.Failures >= 5 {
+		st.BlockedTill = now.Add(120 * time.Second)
+	}
+}
+
+func clearSharePinFailure(r *http.Request, token string) {
+	k := shareClientIPKey(r, token)
+	sharePinMu.Lock()
+	delete(sharePinAttempts, k)
+	sharePinMu.Unlock()
+}
+
 func hashSharePin(token, pin string) string {
 	sum := sha256.Sum256([]byte("maxnet-share-v1:" + token + ":" + pin))
 	return hex.EncodeToString(sum[:])
@@ -141,26 +211,52 @@ var detectTailscaleFunnelBaseFn = detectTailscaleFunnelBase
 
 const tailscaleSockPath = "/var/run/tailscale/tailscaled.sock"
 
-func detectTailscaleFunnelBase(storagePort int) string {
-	if _, err := os.Stat(tailscaleSockPath); err != nil {
-		return ""
-	}
-	client := &http.Client{
+var (
+	tailscaleUnixHTTPClient = &http.Client{
 		Timeout: 1200 * time.Millisecond,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer
 				return d.DialContext(ctx, "unix", tailscaleSockPath)
 			},
+			MaxIdleConns:    4,
+			IdleConnTimeout: 30 * time.Second,
 		},
 	}
-	stResp, err := client.Get("http://local-tailscaled.sock/localapi/v0/status")
+	funnelCacheMu   sync.Mutex
+	funnelCachePort int
+	funnelCacheAt   time.Time
+	funnelCacheBase string
+)
+
+func detectTailscaleFunnelBase(storagePort int) string {
+	funnelCacheMu.Lock()
+	if funnelCachePort == storagePort && time.Since(funnelCacheAt) < 5*time.Second {
+		cached := funnelCacheBase
+		funnelCacheMu.Unlock()
+		return cached
+	}
+	funnelCacheMu.Unlock()
+
+	updateFunnelCache := func(val string) string {
+		funnelCacheMu.Lock()
+		funnelCachePort = storagePort
+		funnelCacheAt = time.Now()
+		funnelCacheBase = val
+		funnelCacheMu.Unlock()
+		return val
+	}
+
+	if _, err := os.Stat(tailscaleSockPath); err != nil {
+		return updateFunnelCache("")
+	}
+	stResp, err := tailscaleUnixHTTPClient.Get("http://local-tailscaled.sock/localapi/v0/status")
 	if err != nil {
-		return ""
+		return updateFunnelCache("")
 	}
 	defer stResp.Body.Close()
 	if stResp.StatusCode != http.StatusOK {
-		return ""
+		return updateFunnelCache("")
 	}
 	var st struct {
 		BackendState string `json:"BackendState"`
@@ -170,23 +266,23 @@ func detectTailscaleFunnelBase(storagePort int) string {
 		} `json:"Self"`
 	}
 	if err := json.NewDecoder(io.LimitReader(stResp.Body, 262144)).Decode(&st); err != nil {
-		return ""
+		return updateFunnelCache("")
 	}
 	if st.BackendState != "Running" || !st.Self.Online {
-		return ""
+		return updateFunnelCache("")
 	}
 	dnsHost := strings.TrimSuffix(strings.TrimSpace(st.Self.DNSName), ".")
 	if dnsHost == "" {
-		return ""
+		return updateFunnelCache("")
 	}
 
-	scResp, err := client.Get("http://local-tailscaled.sock/localapi/v0/serve-config")
+	scResp, err := tailscaleUnixHTTPClient.Get("http://local-tailscaled.sock/localapi/v0/serve-config")
 	if err != nil {
-		return ""
+		return updateFunnelCache("")
 	}
 	defer scResp.Body.Close()
 	if scResp.StatusCode != http.StatusOK {
-		return ""
+		return updateFunnelCache("")
 	}
 	var sc struct {
 		AllowFunnel map[string]bool `json:"AllowFunnel"`
@@ -197,7 +293,7 @@ func detectTailscaleFunnelBase(storagePort int) string {
 		} `json:"Web"`
 	}
 	if err := json.NewDecoder(io.LimitReader(scResp.Body, 262144)).Decode(&sc); err != nil {
-		return ""
+		return updateFunnelCache("")
 	}
 	portToken := fmt.Sprintf(":%d", storagePort)
 	lanIP := detectShareIPv4Fn()
@@ -227,11 +323,11 @@ func detectTailscaleFunnelBase(storagePort int) string {
 		}
 		_, fPort, err := net.SplitHostPort(hostPort)
 		if err != nil || fPort == "" || fPort == "443" {
-			return "https://" + dnsHost
+			return updateFunnelCache("https://" + dnsHost)
 		}
-		return "https://" + net.JoinHostPort(dnsHost, fPort)
+		return updateFunnelCache("https://" + net.JoinHostPort(dnsHost, fPort))
 	}
-	return ""
+	return updateFunnelCache("")
 }
 
 func formatShareHostURL(scheme, host, port, token, escapedName string) string {
@@ -622,12 +718,19 @@ func handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
 
 	cookieName := sharePinCookieName(found.Token)
 	if r.Method == http.MethodPost {
+		if limited, waitSec := isSharePinRateLimited(r, found.Token); limited {
+			w.Header().Set("Retry-After", strconv.Itoa(waitSec))
+			http.Error(w, fmt.Sprintf("Too many incorrect PIN attempts. Try again in %d seconds.", waitSec), http.StatusTooManyRequests)
+			return
+		}
 		_ = r.ParseForm()
 		pinVal := r.FormValue("pin")
 		if !verifySharePin(*found, pinVal) {
+			recordSharePinFailure(r, found.Token)
 			writeSharePinPrompt(w, r, *found, true)
 			return
 		}
+		clearSharePinFailure(r, found.Token)
 		http.SetCookie(w, &http.Cookie{
 			Name:     cookieName,
 			Value:    found.PinHash,
@@ -644,7 +747,17 @@ func handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
 	if found.HasPin {
 		authorized := false
 		if hdrPin := strings.TrimSpace(r.Header.Get("X-Share-Pin")); hdrPin != "" {
+			if limited, waitSec := isSharePinRateLimited(r, found.Token); limited {
+				w.Header().Set("Retry-After", strconv.Itoa(waitSec))
+				http.Error(w, fmt.Sprintf("Too many incorrect PIN attempts. Try again in %d seconds.", waitSec), http.StatusTooManyRequests)
+				return
+			}
 			authorized = verifySharePin(*found, hdrPin)
+			if authorized {
+				clearSharePinFailure(r, found.Token)
+			} else {
+				recordSharePinFailure(r, found.Token)
+			}
 		} else if c, err := r.Cookie(cookieName); err == nil && found.PinHash != "" {
 			authorized = subtle.ConstantTimeCompare([]byte(c.Value), []byte(found.PinHash)) == 1
 		}
@@ -671,18 +784,27 @@ func handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	// Count initial GET request (avoid counting repeat chunk Range seeks)
+	// Count initial GET request while throttling flash writes to prevent NOR/NAND flash wear
 	if r.Method == http.MethodGet {
 		rng := r.Header.Get("Range")
 		if rng == "" || strings.HasPrefix(strings.ToLower(rng), "bytes=0-") {
+			nowTime := time.Now()
 			shareMu.Lock()
-			curShares, _ := loadPublicSharesLocked(nowMs)
-			for i := range curShares {
-				if curShares[i].Token == token {
-					curShares[i].Downloads++
-					_ = savePublicSharesLocked(curShares)
-					break
+			pendingShareDlUpdates[token]++
+			if lastShareDlFlush.IsZero() || nowTime.Sub(lastShareDlFlush) >= 30*time.Second {
+				curShares, _ := loadPublicSharesLocked(nowMs)
+				dirty := false
+				for i := range curShares {
+					if delta := pendingShareDlUpdates[curShares[i].Token]; delta > 0 {
+						curShares[i].Downloads += delta
+						dirty = true
+					}
 				}
+				if dirty {
+					_ = savePublicSharesLocked(curShares)
+				}
+				pendingShareDlUpdates = map[string]int64{}
+				lastShareDlFlush = nowTime
 			}
 			shareMu.Unlock()
 		}

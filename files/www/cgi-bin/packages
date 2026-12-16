@@ -1,7 +1,10 @@
 #!/bin/sh
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+
+. /usr/lib/maxnet/pkg_discovery.sh 2>/dev/null || . "$(dirname "$0")/../../usr/lib/maxnet/pkg_discovery.sh" 2>/dev/null || true
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
@@ -9,111 +12,715 @@ echo ""
 
 [ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
-ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
-[ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+get_qs_param() {
+    key="$1"
+    printf '%s' "$QUERY_STRING" | tr '&' '\n' | awk -F= -v k="$key" '$1 == k { print substr($0, index($0, "=") + 1); exit }'
+}
+
+ACTION=$(get_qs_param "action")
+[ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(printf '%s' "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+ACTION=$(printf '%s' "$ACTION" | tr -cd 'a-zA-Z0-9_-')
 [ -z "$ACTION" ] && ACTION="list"
 
-PKG=$(echo "$QUERY_STRING" | sed -n 's/^.*pkg=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9._+-')
-[ -z "$PKG" ] && PKG=$(echo "$POST_DATA" | jq -r '.pkg // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._+-')
+RAW_PKG=$(get_qs_param "pkg")
+[ -z "$RAW_PKG" ] && RAW_PKG=$(get_qs_param "package")
+[ -z "$RAW_PKG" ] && [ -n "$POST_DATA" ] && RAW_PKG=$(printf '%s' "$POST_DATA" | jq -r '(.pkg // .package // empty)' 2>/dev/null)
+PKG=$(printf '%s' "$RAW_PKG" | sed 's/%2B/+/g; s/%2b/+/g' | tr -cd 'a-zA-Z0-9._+-')
+case "$PKG" in ""|.|..|-*|*..*) PKG="" ;; esac
+if [ -n "$PKG" ] && ! printf '%s' "$PKG" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$'; then
+    PKG=""
+fi
 
-QUERY=$(echo "$QUERY_STRING" | sed -n 's/^.*query=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9._+-')
-[ -z "$QUERY" ] && QUERY=$(echo "$POST_DATA" | jq -r '.query // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._+-')
+RAW_QUERY=$(get_qs_param "query")
+[ -z "$RAW_QUERY" ] && RAW_QUERY=$(get_qs_param "q")
+[ -z "$RAW_QUERY" ] && [ -n "$POST_DATA" ] && RAW_QUERY=$(printf '%s' "$POST_DATA" | jq -r '(.query // .q // empty)' 2>/dev/null)
+QUERY=$(printf '%s' "$RAW_QUERY" | sed 's/%20/ /g; s/%2B/+/gi; s/%2A/*/gi' | tr -cd 'a-zA-Z0-9._+* -')
+case "$QUERY" in -*|*..*) QUERY="" ;; esac
+
+PKG_LOCK_DIR="/tmp/maxnet_pkg_mgr.dir.lock"
+PKG_LIVE_LOG="/tmp/maxnet_pkg_live.log"
+PKG_LIVE_META="/tmp/maxnet_pkg_live.meta"
+
+set_pkg_live_meta() {
+    # op pkg started_epoch
+    printf '%s\t%s\t%s\n' "$1" "$2" "$(date +%s)" > "${PKG_LIVE_META}.tmp.$$" 2>/dev/null && mv -f "${PKG_LIVE_META}.tmp.$$" "$PKG_LIVE_META" 2>/dev/null || rm -f "${PKG_LIVE_META}.tmp.$$"
+    : > "$PKG_LIVE_LOG" 2>/dev/null || true
+}
+
+clear_pkg_live_meta() {
+    rm -f "$PKG_LIVE_META" "$PKG_LIVE_LOG" 2>/dev/null || true
+}
+
+release_pkg_lock() {
+    rmdir "$PKG_LOCK_DIR" 2>/dev/null || true
+    exec 9>&- 2>/dev/null || true
+}
+
+acquire_pkg_lock() {
+    PKG_LOCK_FILE="/tmp/maxnet_pkg_mgr.lock"
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$PKG_LOCK_FILE"
+        _lock_tries=0
+        while ! flock -n -x 9 2>/dev/null; do
+            _lock_tries=$((_lock_tries + 1))
+            if [ "$_lock_tries" -ge 60 ]; then
+                echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
+                exit 0
+            fi
+            sleep 1
+        done
+    else
+        _lock_tries=0
+        while ! mkdir "$PKG_LOCK_DIR" 2>/dev/null; do
+            _lock_tries=$((_lock_tries + 1))
+            if [ "$_lock_tries" -ge 60 ]; then
+                echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
+                exit 0
+            fi
+            sleep 1
+        done
+        trap 'release_pkg_lock' EXIT INT TERM
+    fi
+    # Recover stale opkg lock left behind by interrupted operations when no opkg process is running
+    if [ "$MGR" = "opkg" ] && [ -f /var/lock/opkg.lock ] && ! pgrep -x opkg >/dev/null 2>&1; then
+        rm -f /var/lock/opkg.lock 2>/dev/null || true
+    fi
+}
+
+require_post_method() {
+    if [ "${REQUEST_METHOD:-}" != "POST" ]; then
+        echo '{"status":"error","message":"POST method required for state-changing package actions."}'
+        exit 0
+    fi
+}
+
+check_min_flash_space() {
+    local min_kb="${1:-2048}" avail_kb=0 target="/"
+    [ -d /overlay ] && target="/overlay"
+    avail_kb=$(df -Pk "$target" 2>/dev/null | awk 'NR==2{print $4+0}')
+    if [ -n "$avail_kb" ] && [ "$avail_kb" -gt 0 ] && [ "$avail_kb" -lt "$min_kb" ]; then
+        return 1
+    fi
+    return 0
+}
+
+SVC=$(get_qs_param "service")
+[ -z "$SVC" ] && SVC=$(get_qs_param "svc")
+[ -z "$SVC" ] && [ -n "$POST_DATA" ] && SVC=$(printf '%s' "$POST_DATA" | jq -r '(.service // .svc // empty)' 2>/dev/null)
+SVC=$(printf '%s' "$SVC" | tr -cd 'a-zA-Z0-9._-')
+
+SVC_OP=$(get_qs_param "op")
+[ -z "$SVC_OP" ] && [ -n "$POST_DATA" ] && SVC_OP=$(printf '%s' "$POST_DATA" | jq -r '.op // empty' 2>/dev/null)
+SVC_OP=$(printf '%s' "$SVC_OP" | tr -cd 'a-zA-Z0-9_-')
+
+MGR=$(detect_pkg_manager)
+
+is_critical_base_pkg() {
+    case "$1" in
+        libc|libgcc*|kernel|base-files|busybox|procd*|netifd|ubus|uci|uhttpd|dropbear|apk-mbedtls|opkg|firewall4|nftables|dnsmasq*|maxnet*|jq|curl|usign|odhcpd*|relayd|wpad*|ip-full)
+            return 0 ;;
+        *)
+            return 1 ;;
+    esac
+}
 
 case "$ACTION" in
-  update)
-    OUT=$(apk update 2>&1)
-    RET=$?
-    OUT_JSON=$(echo "$OUT" | jq -Rs .)
-    if [ $RET -eq 0 ]; then
-      echo "{\"status\": \"ok\", \"message\": \"Package database updated successfully.\", \"output\": $OUT_JSON}"
+  progress)
+    if [ ! -f "$PKG_LIVE_META" ]; then
+        echo '{"status":"ok","active":false,"op":"","pkg":"","pct":100,"line":""}'
+        exit 0
+    fi
+    IFS="$(printf '\t')" read -r L_OP L_PKG L_TS < "$PKG_LIVE_META" 2>/dev/null || true
+    LAST_LINE=""
+    STEP_PCT=15
+    if [ -r "$PKG_LIVE_LOG" ]; then
+        LAST_LINE=$(awk 'NF { l=$0 } END { gsub(/\r/,"",l); print substr(l,1,140) }' "$PKG_LIVE_LOG" 2>/dev/null || true)
+        STEP_PCT=$(awk -v op="$L_OP" '
+            BEGIN { cur=0; tot=0; lines=0 }
+            NF { lines++ }
+            /\([ ]*[0-9]+\/[ ]*[0-9]+\)/ {
+                if (match($0, /\([ ]*[0-9]+\/[ ]*[0-9]+\)/)) {
+                    s = substr($0, RSTART+1, RLENGTH-2);
+                    split(s, a, "/");
+                    if ((a[2]+0) > 0) { cur = a[1]+0; tot = a[2]+0 }
+                }
+            }
+            END {
+                if (tot > 0) {
+                    p = int((cur * 90) / tot) + 5;
+                    if (p > 95) p = 95;
+                    print p;
+                } else {
+                    p = (op == "update" ? 18 + lines * 8 : 15 + lines * 7);
+                    if (p > 92) p = 92;
+                    print p;
+                }
+            }
+        ' "$PKG_LIVE_LOG" 2>/dev/null || echo 20)
+    fi
+    jq -cn --arg op "${L_OP:-}" --arg pkg "${L_PKG:-}" --arg line "${LAST_LINE:-}" --argjson pct "${STEP_PCT:-15}" \
+        '{status:"ok", active:true, op:$op, pkg:$pkg, pct:$pct, line:$line}'
+    exit 0
+    ;;
+
+  discover)
+    discover_packages_json
+    exit 0
+    ;;
+
+  inspect)
+    if [ -z "$PKG" ]; then
+        echo '{"status":"error","message":"No package specified."}'
+        exit 0
+    fi
+    DISC=$(discover_packages_json)
+    ITEM=$(printf '%s' "$DISC" | jq --arg p "$PKG" '(.integrations + .all_metadata) | map(select(.package == $p or .id == $p or ((.packages // []) | index($p) != null))) | .[0] // null' 2>/dev/null)
+    jq -cn --arg pkg "$PKG" --arg mgr "$MGR" --argjson item "${ITEM:-null}" \
+        '{status:"ok", pkg_manager:$mgr, package:$pkg, installed:($item != null), metadata:$item, integration:$item}'
+    exit 0
+    ;;
+
+  preflight)
+    if [ -z "$PKG" ]; then
+        echo '{"status":"error","message":"No valid package specified."}'
+        exit 0
+    fi
+    if [ "$MGR" = "none" ]; then
+        echo '{"status":"error","message":"No supported package manager (apk/opkg) available."}'
+        exit 0
+    fi
+    STOR_JSON=$(collect_storage_json 2>/dev/null || echo '{"mount":"/overlay","total_kb":0,"used_kb":0,"avail_kb":0,"used_pct":0}')
+    AVAIL_KB=$(printf '%s' "$STOR_JSON" | jq -r '.avail_kb // 0' 2>/dev/null || echo 0)
+    if ! pkg_repo_cache_ready "$MGR"; then
+        pkg_repo_update "$MGR" >/dev/null 2>&1 || true
+    fi
+    ALREADY=false
+    DEP_COUNT=0
+    TOTAL_BYTES=0
+    PKG_BYTES=0
+    DEPS_JSON="[]"
+    VER=""
+    DESC=""
+    if [ "$MGR" = "apk" ]; then
+        if [ -r /lib/apk/db/installed ] && grep -qxF "P:$PKG" /lib/apk/db/installed 2>/dev/null; then
+            ALREADY=true
+        fi
+        INFO_RAW=$(apk info -- "$PKG" 2>/dev/null || true)
+        INFO_META=$(printf '%s\n' "$INFO_RAW" | awk '
+            /installed size:/ { if (!got_sz) { getline; v=$1+0; u=$2; b=v; if(u=="KiB")b=int(v*1024); else if(u=="MiB")b=int(v*1048576); else if(u=="GiB")b=int(v*1073741824); sz=b; got_sz=1 } }
+            /description:/ { if (!got_desc) { getline; desc=$0; got_desc=1 } }
+            END {
+                gsub(/\\/, "\\\\", desc); gsub(/"/, "\\\"", desc); gsub(/\r/, "", desc);
+                printf "%d\t%s\n", sz+0, desc
+            }' 2>/dev/null)
+        PKG_BYTES=$(printf '%s' "$INFO_META" | cut -f1)
+        DESC=$(printf '%s' "$INFO_META" | cut -f2-)
+        [ -z "$PKG_BYTES" ] && PKG_BYTES=0
+        SIM_OUT=$(timeout 15 apk add -s -- "$PKG" 2>&1)
+        SIM_RET=$?
+        if [ "$SIM_RET" -ne 0 ]; then
+            ERR_JSON=$(printf '%s' "$SIM_OUT" | jq -Rs .)
+            jq -cn --arg pkg "$PKG" --arg mgr "$MGR" --argjson stor "$STOR_JSON" --argjson err "$ERR_JSON" \
+                '{status:"error", pkg_manager:$mgr, package:$pkg, storage:$stor, message:("Package \u0027" + $pkg + "\u0027 cannot be resolved cleanly."), output:$err}'
+            exit 0
+        fi
+        TO_INST=$(printf '%s\n' "$SIM_OUT" | awk '/^\([ ]*[0-9]+\/[ ]*[0-9]+\) Installing / { for(i=1;i<=NF;i++) if($i=="Installing") { print $(i+1); break } }' | tr '\n' ' ')
+        VER=$(printf '%s\n' "$SIM_OUT" | awk -v p="$PKG" '/^\([ ]*[0-9]+\/[ ]*[0-9]+\) Installing / { for(i=1;i<=NF;i++) if($i=="Installing" && $(i+1)==p) { v=$(i+2); gsub(/[()]/,"",v); print v; exit } }')
+        if [ -n "$TO_INST" ]; then
+            SZ_RES=$(apk info -s $TO_INST 2>/dev/null | awk '
+                function norm_name(h) {
+                    sub(/ installed size:$/, "", h)
+                    if (match(h, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) return substr(h, 1, RSTART-1)
+                    if (match(h, /-[0-9]+(\.[0-9]+|[~_]).*$/)) return substr(h, 1, RSTART-1)
+                    return h
+                }
+                /installed size:/ {
+                    nm = norm_name($0)
+                    getline
+                    v = $1 + 0; u = $2; b = v
+                    if (u == "KiB") b = int(v * 1024)
+                    else if (u == "MiB") b = int(v * 1048576)
+                    else if (u == "GiB") b = int(v * 1073741824)
+                    if (!(nm in seen) || b > seen[nm]) seen[nm] = b
+                }
+                END {
+                    tot = 0; cnt = 0
+                    for (k in seen) { tot += seen[k]; cnt++; printf "D\t%s\t%d\n", k, seen[k] }
+                    printf "T\t%d\t%d\n", tot, cnt
+                }' 2>/dev/null)
+            TOTAL_BYTES=$(printf '%s\n' "$SZ_RES" | awk -F'\t' '$1=="T"{print $2+0; exit}')
+            DEP_LIST_RAW=$(printf '%s\n' "$SZ_RES" | awk -F'\t' -v p="$PKG" '$1=="D" && $2!=p {print $2 "\t" $3}')
+            [ "$PKG_BYTES" -eq 0 ] && PKG_BYTES=$(printf '%s\n' "$SZ_RES" | awk -F'\t' -v p="$PKG" '$1=="D" && $2==p {print $3+0; exit}')
+            DEPS_JSON=$(printf '%s\n' "$DEP_LIST_RAW" | jq -Rn '[inputs | split("\t") | select(length>=2) | {name:.[0], size_bytes:(.[1]|tonumber)}]' 2>/dev/null || echo '[]')
+            DEP_COUNT=$(printf '%s' "$DEPS_JSON" | jq 'length' 2>/dev/null || echo 0)
+        else
+            TOTAL_BYTES=0
+        fi
     else
-      echo "{\"status\": \"error\", \"message\": \"Failed to update package database.\", \"output\": $OUT_JSON}"
+        if [ -r /usr/lib/opkg/status ] && awk -v p="$PKG" '/^Package:[ ]*/{c=substr($0,index($0,":")+2)} /^Status:[ ]*/{if(c==p && $0~/installed/){f=1;exit}} END{exit(f?0:1)}' /usr/lib/opkg/status 2>/dev/null; then
+            ALREADY=true
+        fi
+        INFO_RAW=$(opkg info "$PKG" 2>/dev/null || true)
+        VER=$(printf '%s\n' "$INFO_RAW" | awk -F': ' '/^Version:/{print $2; exit}')
+        DESC=$(printf '%s\n' "$INFO_RAW" | awk -F': ' '/^Description:/{print substr($0, index($0,":")+2); exit}')
+        PKG_BYTES=$(printf '%s\n' "$INFO_RAW" | awk -F': ' '/^(Installed-Size|Size):/{print $2+0; exit}')
+        [ -z "$PKG_BYTES" ] && PKG_BYTES=0
+        SIM_OUT=$(timeout 15 opkg --noaction install "$PKG" 2>&1 || true)
+        TO_INST=$(printf '%s\n' "$SIM_OUT" | awk '/Installing / {print $2}' | tr '\n' ' ')
+        if [ -n "$TO_INST" ]; then
+            TOTAL_BYTES=$(opkg info $TO_INST 2>/dev/null | awk '/^(Installed-Size|Size):/{s+=$2+0} END{print s+0}')
+            DEP_COUNT=$(printf '%s' "$TO_INST" | wc -w | tr -d ' ')
+            [ "$DEP_COUNT" -gt 0 ] && DEP_COUNT=$((DEP_COUNT - 1))
+        else
+            TOTAL_BYTES="$PKG_BYTES"
+        fi
+    fi
+    NEED_KB=$(( (${TOTAL_BYTES:-0} + 1023) / 1024 ))
+    AFTER_KB=$(( ${AVAIL_KB:-0} - NEED_KB ))
+    FITS=true
+    WARN=""
+    if [ "${AVAIL_KB:-0}" -gt 0 ] && [ "$AFTER_KB" -lt 2048 ]; then
+        FITS=false
+        WARN="Not enough free router flash space. Needs ~$((NEED_KB / 1024)) MB + 2 MB safety buffer."
+    fi
+    jq -cn \
+        --arg pkg "$PKG" \
+        --arg mgr "$MGR" \
+        --arg ver "$VER" \
+        --arg desc "$DESC" \
+        --argjson already "$ALREADY" \
+        --argjson pkg_bytes "${PKG_BYTES:-0}" \
+        --argjson total_bytes "${TOTAL_BYTES:-0}" \
+        --argjson dep_count "${DEP_COUNT:-0}" \
+        --argjson deps "${DEPS_JSON:-[]}" \
+        --argjson need_kb "$NEED_KB" \
+        --argjson after_kb "$AFTER_KB" \
+        --argjson fits "$FITS" \
+        --arg warn "$WARN" \
+        --argjson stor "$STOR_JSON" \
+        '{
+          status: "ok",
+          pkg_manager: $mgr,
+          package: $pkg,
+          version: $ver,
+          description: $desc,
+          already_installed: $already,
+          pkg_bytes: $pkg_bytes,
+          total_install_bytes: $total_bytes,
+          dep_count: $dep_count,
+          dependencies: $deps,
+          need_kb: $need_kb,
+          after_avail_kb: $after_kb,
+          fits: $fits,
+          warning: $warn,
+          storage: $stor
+        }'
+    exit 0
+    ;;
+
+  service_action)
+    require_post_method
+    control_discovered_service "$SVC" "$SVC_OP"
+    exit 0
+    ;;
+
+  update)
+    require_post_method
+    acquire_pkg_lock
+    set_pkg_live_meta "update" "repositories"
+    if [ "$MGR" = "apk" ]; then
+        timeout 90 apk update </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        RET=$?
+    elif [ "$MGR" = "opkg" ]; then
+        timeout 90 opkg update </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        RET=$?
+    else
+        echo "No supported package manager" > "$PKG_LIVE_LOG"
+        RET=1
+    fi
+    OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+    clear_pkg_live_meta
+    OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
+    if [ "$RET" -eq 0 ]; then
+        echo "{\"status\":\"ok\",\"pkg_manager\":\"$MGR\",\"message\":\"Package database updated successfully.\",\"output\":$OUT_JSON}"
+    else
+        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to update package database.\",\"output\":$OUT_JSON}"
     fi
     exit 0
     ;;
 
   install)
+    require_post_method
     if [ -z "$PKG" ]; then
-      echo '{"status": "error", "message": "No package specified."}'
-      exit 0
+        echo '{"status":"error","message":"No valid package specified."}'
+        exit 0
     fi
-    OUT=$(apk add "$PKG" 2>&1)
-    RET=$?
-    OUT_JSON=$(echo "$OUT" | jq -Rs .)
-    if [ $RET -eq 0 ]; then
-      echo "{\"status\": \"ok\", \"message\": \"Package '$PKG' installed successfully.\", \"output\": $OUT_JSON}"
+    if [ "$MGR" = "none" ]; then
+        echo '{"status":"error","message":"No supported package manager (apk/opkg) available."}'
+        exit 0
+    fi
+    acquire_pkg_lock
+    if ! check_min_flash_space 2048; then
+        echo '{"status":"error","message":"Insufficient flash storage (< 2 MB free) to safely install packages."}'
+        exit 0
+    fi
+    CACHE_NOTE=""
+    set_pkg_live_meta "install" "$PKG"
+    if ! pkg_repo_cache_ready "$MGR"; then
+        UPD_OUT=$(pkg_repo_update "$MGR" 2>&1)
+        UPD_RET=$?
+        [ "$UPD_RET" -ne 0 ] && CACHE_NOTE="Repository refresh failed:\n$UPD_OUT\n"
+    fi
+    if [ "$MGR" = "apk" ]; then
+        [ -r /etc/apk/world ] && cp -f /etc/apk/world /tmp/maxnet_pkg_world.bak 2>/dev/null || true
+        timeout 120 apk add -- "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        RET=$?
+        OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+        if [ "$RET" -ne 0 ] && [ -s /tmp/maxnet_pkg_world.bak ]; then
+            cp -f /tmp/maxnet_pkg_world.bak /etc/apk/world 2>/dev/null || true
+        fi
+        rm -f /tmp/maxnet_pkg_world.bak
     else
-      echo "{\"status\": \"error\", \"message\": \"Failed to install package '$PKG'.\", \"output\": $OUT_JSON}"
+        timeout 120 opkg install "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        RET=$?
+        OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+    fi
+    clear_pkg_live_meta
+    OUT_JSON=$(printf '%s%s' "$CACHE_NOTE" "$OUT" | jq -Rs .)
+    if [ "$RET" -eq 0 ]; then
+        DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
+        ITEM=$(printf '%s' "$DISC" | jq --arg p "$PKG" '(.integrations // []) | map(select(.package == $p or ((.packages // []) | index($p) != null))) | .[0] // null' 2>/dev/null || echo "null")
+        jq -cn \
+            --arg pkg "$PKG" \
+            --arg mgr "$MGR" \
+            --argjson out "$OUT_JSON" \
+            --argjson item "${ITEM:-null}" \
+            --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+            '{
+              status: "ok",
+              pkg_manager: $mgr,
+              package: $pkg,
+              message: ("Package \u0027" + $pkg + "\u0027 installed successfully."),
+              output: $out,
+              integration: $item,
+              summary: $summary
+            }'
+    else
+        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to install package '$PKG'.\",\"output\":$OUT_JSON}"
+    fi
+    exit 0
+    ;;
+
+  upgrade)
+    require_post_method
+    if [ "$MGR" = "none" ]; then
+        echo '{"status":"error","message":"No supported package manager (apk/opkg) available."}'
+        exit 0
+    fi
+    acquire_pkg_lock
+    set_pkg_live_meta "upgrade" "${PKG:-all}"
+    if ! pkg_repo_cache_ready "$MGR"; then
+        pkg_repo_update "$MGR" > "$PKG_LIVE_LOG" 2>&1 || true
+    fi
+    if [ -n "$PKG" ]; then
+        if [ "$MGR" = "apk" ]; then
+            timeout 180 apk upgrade -- "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+            RET=$?
+        else
+            timeout 180 opkg upgrade "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+            RET=$?
+        fi
+        OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+        TARGET_LABEL="$PKG"
+    else
+        if [ "$MGR" = "apk" ]; then
+            timeout 240 apk upgrade -a </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+            RET=$?
+            OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+        else
+            UPG_LIST=$(opkg list-upgradable 2>/dev/null | awk '{print $1}')
+            if [ -n "$UPG_LIST" ]; then
+                timeout 240 opkg upgrade $UPG_LIST </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+                RET=$?
+                OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
+            else
+                OUT="All packages are already up to date."
+                RET=0
+            fi
+        fi
+        TARGET_LABEL="all packages"
+    fi
+    clear_pkg_live_meta
+    OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
+    if [ "$RET" -eq 0 ]; then
+        DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
+        jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Upgraded $TARGET_LABEL successfully." --argjson out "$OUT_JSON" --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+            '{status:"ok", pkg_manager:$mgr, package:$pkg, message:$msg, output:$out, summary:$summary}'
+    else
+        jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Failed to upgrade $TARGET_LABEL." --argjson out "$OUT_JSON" \
+            '{status:"error", pkg_manager:$mgr, package:$pkg, message:$msg, output:$out}'
     fi
     exit 0
     ;;
 
   remove|uninstall)
+    require_post_method
     if [ -z "$PKG" ]; then
-      echo '{"status": "error", "message": "No package specified."}'
-      exit 0
+        echo '{"status":"error","message":"No valid package specified."}'
+        exit 0
     fi
-    OUT=$(apk del "$PKG" 2>&1)
-    RET=$?
-    OUT_JSON=$(echo "$OUT" | jq -Rs .)
-    if [ $RET -eq 0 ]; then
-      echo "{\"status\": \"ok\", \"message\": \"Package '$PKG' uninstalled successfully.\", \"output\": $OUT_JSON}"
+    if [ "$MGR" = "none" ]; then
+        echo '{"status":"error","message":"No supported package manager (apk/opkg) available."}'
+        exit 0
+    fi
+    if is_critical_base_pkg "$PKG"; then
+        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Core OS package '$PKG' is protected from WebUI removal.\"}"
+        exit 0
+    fi
+    acquire_pkg_lock
+    # Cleanly stop and disable non-core third-party init service owned by package before removal
+    PRE_DISC=$(discover_packages_json 2>/dev/null || echo '{}')
+    REL_SVCS=$(printf '%s' "$PRE_DISC" | jq -r --arg p "$PKG" '(.integrations // [])[] | select((.package == $p or ((.packages // []) | index($p) != null)) and .manageable and (.init_script // "") != "") | .init_script' 2>/dev/null | sort -u)
+    for rs in $REL_SVCS; do
+        if [ -x "/etc/init.d/$rs" ] && ! is_protected_service "$rs"; then
+            timeout 10 /etc/init.d/"$rs" stop </dev/null 9>&- >/dev/null 2>&1 || true
+            timeout 5 /etc/init.d/"$rs" disable </dev/null 9>&- >/dev/null 2>&1 || true
+        fi
+    done
+
+    if [ "$MGR" = "apk" ]; then
+        DEL_ARGS="$PKG"
+        # Resolve virtual/provides aliases pinned in /etc/apk/world (e.g. miniupnpd -> miniupnpd-nftables)
+        if [ -r /lib/apk/db/installed ] && [ -r /etc/apk/world ] && ! grep -qxF -- "$PKG" /etc/apk/world 2>/dev/null; then
+            PROVIDES_PKGS=$(awk -v target="$PKG" '
+                /^P:/ { p = substr($0, 3); prov = "" }
+                /^p:/ { if (p == target) prov = substr($0, 3) }
+                /^[[:space:]]*$/ { if (p == target && prov != "") { print prov; exit } }
+                END { if (p == target && prov != "") print prov }
+            ' /lib/apk/db/installed 2>/dev/null)
+            for ap in $PROVIDES_PKGS; do
+                ap_name="${ap%%=*}"
+                case "$ap_name" in
+                    ""|-*|*/*) continue ;;
+                esac
+                if grep -qxF -- "$ap_name" /etc/apk/world 2>/dev/null; then
+                    DEL_ARGS="$DEL_ARGS $ap_name"
+                fi
+            done
+        fi
+        OUT=$(timeout 120 apk del -- $DEL_ARGS 2>&1)
+        RET=$?
+        # apk del exits 0 even when held back by reverse dependencies; verify removal actually happened
+        if [ "$RET" -eq 0 ] && [ -r /lib/apk/db/installed ] && grep -qxF "P:$PKG" /lib/apk/db/installed 2>/dev/null; then
+            RET=1
+            OUT="$OUT
+Package '$PKG' is still required by another installed package."
+        fi
     else
-      echo "{\"status\": \"error\", \"message\": \"Failed to uninstall package '$PKG'.\", \"output\": $OUT_JSON}"
+        OUT=$(timeout 120 opkg remove "$PKG" 2>&1)
+        RET=$?
+        if [ "$RET" -eq 0 ] && [ -r /usr/lib/opkg/status ] && awk -v p="$PKG" '
+            /^Package:[ ]*/ { cur = substr($0, index($0, ":") + 2) }
+            /^Status:[ ]*/ { if (cur == p && $0 ~ /installed/) { found=1; exit } }
+            END { exit(found ? 0 : 1) }
+        ' /usr/lib/opkg/status 2>/dev/null; then
+            RET=1
+            OUT="$OUT
+Package '$PKG' is still required by another installed package."
+        fi
+    fi
+    OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
+    if [ "$RET" -eq 0 ]; then
+        DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
+        jq -cn \
+            --arg pkg "$PKG" \
+            --arg mgr "$MGR" \
+            --argjson out "$OUT_JSON" \
+            --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+            '{
+              status: "ok",
+              pkg_manager: $mgr,
+              package: $pkg,
+              message: ("Package \u0027" + $pkg + "\u0027 uninstalled successfully."),
+              output: $out,
+              summary: $summary
+            }'
+    else
+        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to uninstall package '$PKG'.\",\"output\":$OUT_JSON}"
     fi
     exit 0
     ;;
 
   search)
-    PATTERN="${QUERY:-*}"
-    LIST_RAW=$(apk list "$PATTERN" 2>/dev/null | head -n 100)
+    if [ "$MGR" = "none" ]; then
+        echo '{"status":"error","message":"No supported package manager available.","packages":[]}'
+        exit 0
+    fi
+    AUTO_REFETCH=false
+    if ! pkg_repo_cache_ready "$MGR"; then
+        pkg_repo_update "$MGR" >/dev/null 2>&1 && AUTO_REFETCH=true
+    fi
+
+    RAW_TERM="${QUERY:-*}"
+    case "$RAW_TERM" in
+        *\**) PATTERN="$RAW_TERM" ;;
+        *) PATTERN="*${RAW_TERM}*" ;;
+    esac
+    WANT_I18N=0
+    case "$RAW_TERM" in *i18n*) WANT_I18N=1 ;; esac
+
+    if [ "$MGR" = "apk" ]; then
+        # apk list returns both uninstalled and [installed] duplicate entries; deduplicate and prioritize non-i18n/non-kmod
+        RAW_TSV=$(apk list -- "$PATTERN" 2>/dev/null | awk -v q="$RAW_TERM" -v want_i18n="$WANT_I18N" '
+        NF >= 1 {
+            line = $0
+            nv = $1
+            if (nv ~ /^WARNING:/ || nv ~ /^fetch/) next
+            ver = ""; name = nv
+            if (match(nv, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) {
+                name = substr(nv, 1, RSTART - 1)
+                ver = substr(nv, RSTART + 1)
+            } else if (match(nv, /-[0-9]+(\.[0-9]+|[~_]).*$/)) {
+                name = substr(nv, 1, RSTART - 1)
+                ver = substr(nv, RSTART + 1)
+            }
+            if (name == "") next
+            if (!want_i18n && name ~ /^luci-i18n-/) next
+            inst = (line ~ /\[installed\]/) ? 1 : 0
+            feed = ""
+            if (match(line, /\{[^}]+\}/)) feed = substr(line, RSTART + 1, RLENGTH - 2)
+            if (!(name in seen) || inst > seen_inst[name]) {
+                seen[name] = 1
+                seen_inst[name] = inst
+                pkg_ver[name] = ver
+                pkg_feed[name] = feed
+                sc = 50
+                if (tolower(name) == tolower(q)) sc = 0
+                else if (index(tolower(name), tolower(q)) == 1) sc = 10
+                else if (name ~ /^kmod-/) sc = 80
+                else if (name ~ /^lib/) sc = 70
+                if (inst) sc -= 5
+                pkg_score[name] = sc
+            }
+        }
+        END {
+            for (n in seen) {
+                printf "%02d\t%s\t%s\t%d\t%s\n", pkg_score[n] + 10, n, pkg_ver[n], seen_inst[n], pkg_feed[n]
+            }
+        }
+        ' | sort -n | head -n 80)
+        BATCH_NAMES=$(printf '%s\n' "$RAW_TSV" | awk -F'\t' '{printf "%s ", $2}')
+        SIZE_MAP="{}"
+        if [ -n "$BATCH_NAMES" ]; then
+            SIZE_MAP=$(apk info -s $BATCH_NAMES 2>/dev/null | awk '
+                function norm_name(h) {
+                    sub(/ installed size:$/, "", h)
+                    if (match(h, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) return substr(h, 1, RSTART-1)
+                    if (match(h, /-[0-9]+(\.[0-9]+|[~_]).*$/)) return substr(h, 1, RSTART-1)
+                    return h
+                }
+                /installed size:/ {
+                    nm = norm_name($0); getline
+                    v = $1 + 0; u = $2; b = v
+                    if (u == "KiB") b = int(v * 1024)
+                    else if (u == "MiB") b = int(v * 1048576)
+                    else if (u == "GiB") b = int(v * 1073741824)
+                    if (!(nm in sz) || b > sz[nm]) sz[nm] = b
+                }
+                END {
+                    printf "{"; sep=""
+                    for (k in sz) { gsub(/"/, "", k); printf "%s\"%s\":%d", sep, k, sz[k]; sep="," }
+                    printf "}\n"
+                }' 2>/dev/null || echo "{}")
+        fi
+        ITEMS_JSON=$(printf '%s\n' "$RAW_TSV" | jq -Rn --argjson sm "$SIZE_MAP" '
+            [inputs | split("\t") | select(length >= 5) | {
+                name: .[1],
+                version: .[2],
+                installed: (.[3] == "1"),
+                feed: .[4],
+                size_bytes: ($sm[.[1]] // 0)
+            }]
+        ' 2>/dev/null)
+    else
+        # OPKG fallback
+        INST_LIST=$(opkg list-installed 2>/dev/null | awk '{printf "%s|", $1}')
+        ITEMS_JSON=$(opkg list "$PATTERN" 2>/dev/null | awk -F' - ' -v want_i18n="$WANT_I18N" '
+        /^[a-zA-Z0-9._+-]+ - / {
+            name = $1; ver = $2; desc = ($0 ~ / - .* - /) ? $3 : ""
+            if (!want_i18n && name ~ /^luci-i18n-/) next
+            if (!(name in seen)) { seen[name] = 1; printf "%s\t%s\t%s\n", name, ver, desc }
+        }
+        ' | head -n 80 | jq -Rn --arg inst "|${INST_LIST}|" '
+            [inputs | split("\t") | select(length >= 2) | {
+                name: .[0],
+                version: .[1],
+                description: (.[2] // ""),
+                installed: ($inst | contains("|" + .[0] + "|")),
+                feed: "",
+                size_bytes: 0
+            }]
+        ' 2>/dev/null)
+    fi
+
+    [ -z "$ITEMS_JSON" ] && ITEMS_JSON="[]"
+    REPO_CACHED=false
+    pkg_repo_cache_ready "$MGR" && REPO_CACHED=true
+    STOR_JSON=$(collect_storage_json 2>/dev/null || echo '{"mount":"/overlay","total_kb":0,"used_kb":0,"avail_kb":0,"used_pct":0}')
+    jq -cn \
+        --arg mgr "$MGR" \
+        --argjson cached "$REPO_CACHED" \
+        --argjson storage "$STOR_JSON" \
+        --argjson pkgs "$ITEMS_JSON" \
+        '{status:"ok", action:"search", pkg_manager:$mgr, repo_cached:$cached, storage:$storage, total:($pkgs | length), packages:$pkgs}'
+    exit 0
     ;;
 
   list|*)
-    LIST_RAW=$(apk list --installed 2>/dev/null)
+    DISC_FILE="/tmp/maxnet_pkg_list.$$.json"
+    discover_packages_json > "$DISC_FILE" 2>/dev/null || echo '{}' > "$DISC_FILE"
+    REPO_CACHED=false
+    pkg_repo_cache_ready "$MGR" && REPO_CACHED=true
+    jq -cn \
+        --arg mgr "$MGR" \
+        --argjson cached "$REPO_CACHED" \
+        --slurpfile disc_arr "$DISC_FILE" \
+        '
+        ($disc_arr[0] // {}) as $disc |
+        (($disc.all_metadata // []) | map({
+              name: .package,
+              version: (.version // ""),
+              installed: true,
+              feed: (.origin // .section // ""),
+              section: (.section // ""),
+              description: (.description // ""),
+              size_bytes: (.size_bytes // 0),
+              category: (.category // "tool"),
+              lifecycle_state: (.lifecycle_state // "installed"),
+              manageable: (.manageable // false),
+              native: (.native // false),
+              unsupported: (.unsupported // false),
+              init_script: (.init_script // ""),
+              pid: (.pid // 0),
+              rss_kb: (.rss_kb // 0),
+              cpu_pct: (.cpu_pct // 0),
+              running: (.running // false),
+              enabled: (.enabled // false),
+              configured: (.configured // false)
+            }) | sort_by(.name)) as $pkgs |
+        {
+          status: "ok",
+          action: "list",
+          pkg_manager: $mgr,
+          repo_cached: $cached,
+          storage: ($disc.storage // {}),
+          system: ($disc.system // {}),
+          total: ($pkgs | length),
+          packages: $pkgs,
+          summary: ($disc.summary // {})
+        }
+        ' 2>/dev/null
+    rm -f "$DISC_FILE"
+    exit 0
     ;;
 esac
-
-# Parse list into structured JSON
-JSON_ITEMS=$(echo "$LIST_RAW" | awk '
-BEGIN { print "[" }
-NF >= 1 {
-    line = $0
-    name_ver = $1
-    sub(/^[[:space:]]+/, "", line)
-    
-    # Extract package name and version
-    # Format: name-version e.g. curl-8.23.0-r1 or hostapd-common-2026.08.07~831364bf-r6
-    match(name_ver, /-[0-9]/)
-    if (RSTART > 0) {
-        pkg_name = substr(name_ver, 1, RSTART - 1)
-        pkg_ver = substr(name_ver, RSTART + 1)
-    } else {
-        pkg_name = name_ver
-        pkg_ver = ""
-    }
-    
-    is_installed = (line ~ /\[installed\]/) ? "true" : "false"
-    
-    # Extract feed/section if present: {feeds/base/...}
-    feed = ""
-    if (match(line, /\{[^\}]+\}/)) {
-        feed = substr(line, RSTART + 1, RLENGTH - 2)
-    }
-
-    if (NR > 1) printf ",\n"
-    printf "{\"name\":\"%s\",\"version\":\"%s\",\"installed\":%s,\"feed\":\"%s\"}", pkg_name, pkg_ver, is_installed, feed
-}
-END { print "]" }
-')
-
-TOTAL_COUNT=$(echo "$LIST_RAW" | grep -c '^[a-zA-Z0-9]')
-
-cat << JSON
-{
-  "status": "ok",
-  "action": "$ACTION",
-  "total": $TOTAL_COUNT,
-  "packages": $JSON_ITEMS
-}
-JSON

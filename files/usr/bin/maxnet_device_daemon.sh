@@ -4,6 +4,20 @@
 # Collision-Free Hub Slot Allocator | All-Port ADB/Tether Virtual IPs | Zero Hang
 # ==============================================================================
 
+PIDFILE="/var/run/maxnet_device_daemon.pid"
+LOCKDIR="/var/lock/maxnet_device_daemon.lock"
+mkdir -p /var/run /var/lock 2>/dev/null || true
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    _old_pid=$(cat "$PIDFILE" 2>/dev/null || echo "")
+    if [ -n "$_old_pid" ] && [ "$_old_pid" != "$$" ] && kill -0 "$_old_pid" 2>/dev/null; then
+        exit 0
+    fi
+    rm -rf "$LOCKDIR" 2>/dev/null || true
+    mkdir "$LOCKDIR" 2>/dev/null || exit 0
+fi
+printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null || true
+trap 'rm -rf "$LOCKDIR" "$PIDFILE" 2>/dev/null || true' EXIT INT TERM
+
 USB_JSON_FILE="/tmp/usb_devices.json"
 USB_SLOT_TSV="/tmp/usb_slot_map.tsv"
 USB_SLOT_JSON="/tmp/usb_slot_map.json"
@@ -61,7 +75,7 @@ cleanup_legacy_virtual_aliases() {
         esac
     done
     # Remove obsolete custom chain names if left over before nftables.d reload
-    for ch in dstnat_usb_virtual nat_output_usb_virtual filter_usb_virtual; do
+    for ch in nat_output_usb_virtual filter_usb_virtual; do
         nft delete chain inet fw4 "$ch" 2>/dev/null || true
     done
     nft delete map inet fw4 usb_virtual_dnat 2>/dev/null || true
@@ -176,13 +190,24 @@ sync_virtual_ip_network() {
     done
     IFS="$old_ifs"
 
-    # Re-apply nftables sets/maps only when topology state changed or fw4 reload wiped sets
-    sig="${adb_set_elems}|${tether_dnat_elems}|${tether_mark_elems}"
-    if [ "$sig" = "$LAST_NFT_SIG" ] && nft list set inet fw4 usb_adb_proxy_ips >/dev/null 2>&1; then
+    # Re-apply nftables sets/maps only when topology state changed or fw4 reload wiped sets/chains
+    local _has_dnat_ch=1
+    nft list chain inet fw4 dstnat_usb_virtual >/dev/null 2>&1 || _has_dnat_ch=0
+    sig="${adb_set_elems}|${tether_dnat_elems}|${tether_mark_elems}|${_has_dnat_ch}"
+    if [ "$sig" = "$LAST_NFT_SIG" ] && [ "$_has_dnat_ch" -eq 1 ] && nft list set inet fw4 usb_adb_proxy_ips >/dev/null 2>&1; then
         return 0
     fi
 
     nft list set inet fw4 usb_adb_proxy_ips >/dev/null 2>&1 || return 0
+
+    if [ "$_has_dnat_ch" -eq 0 ]; then
+        nft -f - << 'NFT_CHAIN_EOF' >/dev/null 2>&1 || true
+add chain inet fw4 dstnat_usb_virtual { type nat hook prerouting priority dstnat - 5; policy accept; }
+add rule inet fw4 dstnat_usb_virtual iifname "br-lan" meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
+add rule inet fw4 dstnat_usb_virtual iifname "br-lan" dnat ip to ip daddr map @usb_tether_dnat_map
+NFT_CHAIN_EOF
+        nft list chain inet fw4 dstnat_usb_virtual >/dev/null 2>&1 && _has_dnat_ch=1
+    fi
 
     {
         echo "flush set inet fw4 usb_adb_proxy_ips"
@@ -194,7 +219,7 @@ sync_virtual_ip_network() {
     } > /tmp/usb_virtual_sync.nft
 
     if nft -f /tmp/usb_virtual_sync.nft >/dev/null 2>&1; then
-        LAST_NFT_SIG="$sig"
+        LAST_NFT_SIG="${adb_set_elems}|${tether_dnat_elems}|${tether_mark_elems}|${_has_dnat_ch}"
     fi
 }
 
@@ -208,12 +233,22 @@ ensure_adb_all_interfaces() {
 
 ensure_adb_tcpip_port() {
     local _ser="$1"
-    [ -z "$_ser" ] && return
-    local _stamp="/tmp/adb_tcpip_chk_${_ser}"
+    local _cur_nif="${2:-none}"
+    local _safe_ser
+    _safe_ser=$(printf '%s' "$_ser" | tr -cd 'A-Za-z0-9._-')
+    [ -z "$_ser" ] || [ -z "$_safe_ser" ] && return
+    local _stamp="/tmp/adb_tcpip_chk_${_safe_ser}"
+    local _nif_file="/tmp/adb_last_nif_${_safe_ser}"
+    local _prev_nif=""
+    [ -f "$_nif_file" ] && _prev_nif=$(cat "$_nif_file" 2>/dev/null || echo "")
+    if [ "$_prev_nif" != "$_cur_nif" ]; then
+        printf '%s' "$_cur_nif" > "$_nif_file" 2>/dev/null || true
+        rm -f "$_stamp" 2>/dev/null || true
+    fi
     local _now _last
     _now=$(date +%s 2>/dev/null || echo 0)
     _last=$(cat "$_stamp" 2>/dev/null || echo 0)
-    if ! grep -qs "$_ser" "$INITED_ADB_FILE" 2>/dev/null || [ $((_now - _last)) -ge 45 ]; then
+    if ! grep -qs "$_ser" "$INITED_ADB_FILE" 2>/dev/null || [ $((_now - _last)) -ge 15 ]; then
         echo "$_now" > "$_stamp"
         (
             cur_tp=$(timeout 3 adb -s "$_ser" shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r\n ')
@@ -276,6 +311,8 @@ while true; do
         [ "$cls" = "09" ] && continue
 
         spd=$(cat "$d/speed" 2>/dev/null || echo 0)
+        spd_int=$(printf '%s' "$spd" | awk '{print int($1+0)}' 2>/dev/null || echo 0)
+        case "$spd_int" in ''|*[!0-9]*) spd_int=0 ;; esac
         mfg=$(cat "$d/manufacturer" 2>/dev/null || echo "Unknown")
         prod=$(cat "$d/product" 2>/dev/null || echo "USB Device")
         ser=$(cat "$d/serial" 2>/dev/null || echo "")
@@ -292,9 +329,10 @@ while true; do
 
         std="USB 2.0"
         color="black"
-        [ "$spd" -ge 10000 ] && { std="USB 3.1"; color="blue"; }
-        [ "$spd" -ge 5000 ] && [ "$spd" -lt 10000 ] && { std="USB 3.0"; color="blue"; }
-        [ "$spd" -le 12 ] && { std="USB 1.1"; color="white"; }
+        [ "$spd_int" -ge 10000 ] && { std="USB 3.1"; color="blue"; }
+        [ "$spd_int" -ge 5000 ] && [ "$spd_int" -lt 10000 ] && { std="USB 3.0"; color="blue"; }
+        [ "$spd_int" -le 12 ] && { std="USB 1.1"; color="white"; }
+        spd="$spd_int"
 
         # Detect USB network interface (usb*, ncm*, rndis*, wwan*) and capabilities
         has_tether=false
@@ -318,7 +356,8 @@ while true; do
             isub=$(cat "$iface/bInterfaceSubClass" 2>/dev/null)
             ipro=$(cat "$iface/bInterfaceProtocol" 2>/dev/null)
 
-            [ "$icls" = "e0" ] || [ "$icls" = "02" ] && has_tether=true
+            [ "$icls" = "e0" ] && has_tether=true
+            [ "$icls" = "02" ] && { [ "$isub" = "06" ] || [ "$isub" = "0d" ] || [ "$isub" = "0e" ]; } && has_tether=true
             [ "$icls" = "ff" ] && [ "$isub" = "42" ] && [ "$ipro" = "01" ] && has_adb_if=true
             [ "$icls" = "08" ] && has_storage=true
             [ "$icls" = "06" ] && has_mtp=true
@@ -346,7 +385,7 @@ while true; do
         # Determine device type: classify phones cleanly even when mass-storage CD/MTP coexists
         if [ "$has_tether" = "true" ] || [ "$adb_ok" = "true" ] || [ "$has_adb_if" = "true" ]; then
             dev_type="phone"
-        elif [ "$has_storage" = "true" ] || [ -b "/dev/sd"*"$port"* ] 2>/dev/null; then
+        elif [ "$has_storage" = "true" ] || ls "$d"/$b:*/*/host*/target*/block/sd* >/dev/null 2>&1; then
             dev_type="storage"
         else
             dev_type="generic"
@@ -426,7 +465,7 @@ while true; do
             fi
 
             if [ "$adb_ok" = "true" ] && [ -n "$ser" ]; then
-                ensure_adb_tcpip_port "$ser"
+                ensure_adb_tcpip_port "$ser" "$net_if"
                 [ -n "$ADB_PROXY_ELEMS" ] && ADB_PROXY_ELEMS="${ADB_PROXY_ELEMS}, "
                 ADB_PROXY_ELEMS="${ADB_PROXY_ELEMS}${virt_ip}"
 
@@ -437,7 +476,7 @@ while true; do
                 slot_first=0
             fi
 
-            if [ "$has_dnat" -eq 0 ]; then
+            if [ "$has_dnat" -eq 0 ] && { [ "$adb_ok" = "true" ] || [ "$has_adb_detected" = "true" ] || [ -n "$ser" ]; }; then
                 LO_DESIRED="${LO_DESIRED}${virt_ip},"
             fi
         fi
@@ -573,9 +612,11 @@ echo "$lvl|$temp|$sim_st|$oper|$net"
     ensure_adb_all_interfaces
 
     if [ -f "$INITED_ADB_FILE" ]; then
-        for s in $(cat "$INITED_ADB_FILE"); do
-            echo "$ATTACHED_ADB" | grep -q "$s" || sed -i "/$s/d" "$INITED_ADB_FILE"
-        done
+        : > "${INITED_ADB_FILE}.tmp.$$"
+        while IFS= read -r s; do
+            [ -n "$s" ] && printf '%s\n' "$ATTACHED_ADB" | grep -qxF -- "$s" && printf '%s\n' "$s" >> "${INITED_ADB_FILE}.tmp.$$"
+        done < "$INITED_ADB_FILE"
+        mv -f "${INITED_ADB_FILE}.tmp.$$" "$INITED_ADB_FILE"
     fi
 
     echo "$DEVICE_LIST_JSON" > "$USB_JSON_FILE.tmp"
@@ -619,39 +660,30 @@ echo "===NETWORK==="; getprop gsm.network.type
         t_net=$(echo "$TEL_RAW" | awk '/===NETWORK===/{getline; print}' | awk -F',' '{print $1}' | head -n 1)
         [ -z "$t_net" ] && t_net="5G SA"
 
-        cat << JSON > "$TELEMETRY_FILE.tmp"
-{
-  "connected": true,
-  "device_id": "$PRIMARY_CELL_SERIAL",
-  "has_sim": true,
-  "lan_ip": "$PRIMARY_VIRT_IP",
-  "model": "$t_brand $t_model",
-  "os": "Android $t_os",
-  "sdk": "$t_sdk",
-  "battery": {
-    "level": ${t_lvl:-100},
-    "status": "Normal",
-    "temp_c": ${t_temp:-35.0},
-    "voltage_mv": ${t_volt:-4100}
-  },
-  "cpu": {
-    "temp_c": ${t_temp:-35.0}
-  },
-  "cellular": {
-    "has_sim": $([ -n "$t_oper" ] && [ "$t_oper" != "--" ] && echo true || echo false),
-    "operator": "$t_oper",
-    "network": "$t_net",
-    "band": "--",
-    "frequency": "--",
-    "pci": 0,
-    "arfcn": "--",
-    "rsrp_dbm": 0,
-    "sinr_db": 0,
-    "bars": 0
-  }
-}
-JSON
-        mv "$TELEMETRY_FILE.tmp" "$TELEMETRY_FILE"
+        jq -cn \
+          --arg device_id "$PRIMARY_CELL_SERIAL" \
+          --arg lan_ip "$PRIMARY_VIRT_IP" \
+          --arg model "$t_brand $t_model" \
+          --arg os "Android $t_os" \
+          --arg sdk "$t_sdk" \
+          --argjson lvl "${t_lvl:-100}" \
+          --argjson temp "${t_temp:-35.0}" \
+          --argjson volt "${t_volt:-4100}" \
+          --argjson has_sim "$([ -n "$t_oper" ] && [ "$t_oper" != "--" ] && echo true || echo false)" \
+          --arg oper "$t_oper" \
+          --arg net "$t_net" \
+          '{
+            connected:true,
+            device_id:$device_id,
+            has_sim:true,
+            lan_ip:$lan_ip,
+            model:$model,
+            os:$os,
+            sdk:$sdk,
+            battery:{level:$lvl,status:"Normal",temp_c:$temp,voltage_mv:$volt},
+            cpu:{temp_c:$temp},
+            cellular:{has_sim:$has_sim,operator:$oper,network:$net,band:"--",frequency:"--",pci:0,arfcn:"--",rsrp_dbm:0,sinr_db:0,bars:0}
+          }' > "$TELEMETRY_FILE.tmp" && mv -f "$TELEMETRY_FILE.tmp" "$TELEMETRY_FILE"
     fi
 
     sleep 5

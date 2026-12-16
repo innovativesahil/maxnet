@@ -31,11 +31,11 @@ const (
 	meshConfigPath         = "/etc/config/maxnet_mesh"
 	meshModeScript         = "/usr/lib/maxnet/operation_mode.sh"
 	meshChallengeTTL       = 25 * time.Second
-	meshWorkerPoolSize     = 24
+	meshWorkerPoolSize     = 16
 	meshChallengeMax       = 16384
-	meshMaxFallbackProbes  = 128
+	meshMaxFallbackProbes  = 24
 	meshStalePeerAfterSec  = 25
-	meshMaxPollBatchPerRun = 128
+	meshMaxPollBatchPerRun = 64
 )
 
 var (
@@ -65,15 +65,40 @@ var (
 	macRe               = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
 	probeHelloFn        = probeHelloHTTP
 	meshTransport       = &http.Transport{
-		MaxIdleConns:        160,
+		DialContext:         (&net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 15 * time.Second}).DialContext,
+		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     25 * time.Second,
+		IdleConnTimeout:     20 * time.Second,
 		TLSHandshakeTimeout: 3 * time.Second,
 	}
-	meshHTTPClient  = &http.Client{Timeout: 5 * time.Second, Transport: meshTransport}
-	meshProbeClient = &http.Client{Timeout: 900 * time.Millisecond, Transport: meshTransport}
-	meshChClient    = &http.Client{Timeout: 3 * time.Second, Transport: meshTransport}
+	meshProbeTransport = &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 350 * time.Millisecond, KeepAlive: -1}).DialContext,
+		DisableKeepAlives:   true,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 2,
+		TLSHandshakeTimeout: 400 * time.Millisecond,
+	}
+	meshHTTPClient      = &http.Client{Timeout: 5 * time.Second, Transport: meshTransport}
+	meshProbeClient     = &http.Client{Timeout: 750 * time.Millisecond, Transport: meshProbeTransport}
+	meshChClient        = &http.Client{Timeout: 3 * time.Second, Transport: meshTransport}
+	lastFallbackProbeAt    time.Time
+	fallbackProbeMu        sync.Mutex
+	meshAutoJoinWindowMu   sync.Mutex
+	meshAutoJoinWindowUntil time.Time
 )
+
+func openMeshAutoJoinWindow(d time.Duration) {
+	meshAutoJoinWindowMu.Lock()
+	meshAutoJoinWindowUntil = time.Now().Add(d)
+	meshAutoJoinWindowMu.Unlock()
+}
+
+func isMeshAutoJoinWindowOpen() bool {
+	meshAutoJoinWindowMu.Lock()
+	until := meshAutoJoinWindowUntil
+	meshAutoJoinWindowMu.Unlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
 
 type MeshEnvelope struct {
 	Version      int    `json:"version"`
@@ -1217,7 +1242,7 @@ func readNeighborCandidateIPs(selfIP string, skipIPs map[string]bool) []string {
 				continue
 			}
 			f := strings.Fields(line)
-			if len(f) >= 6 && f[2] != "0x0" && f[5] == "br-lan" {
+			if len(f) >= 6 && f[2] != "0x0" && f[5] == "br-lan" && !strings.HasPrefix(f[0], "10.200.0.") {
 				addIP(f[0])
 				if len(ips) >= meshMaxFallbackProbes {
 					return ips
@@ -1225,17 +1250,7 @@ func readNeighborCandidateIPs(selfIP string, skipIPs map[string]bool) []string {
 			}
 		}
 	}
-	if d, err := os.ReadFile("/tmp/dhcp.leases"); err == nil {
-		for _, line := range strings.Split(string(d), "\n") {
-			f := strings.Fields(line)
-			if len(f) >= 3 {
-				addIP(f[2])
-				if len(ips) >= meshMaxFallbackProbes {
-					return ips
-				}
-			}
-		}
-	}
+	// Do not spam arbitrary DHCP leases with port-7682 SYNs when UDP discovery handles live peers
 	return ips
 }
 
@@ -1337,8 +1352,32 @@ func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
 		_ = pc6.Close()
 	}
 
-	// 2. Bounded concurrent TCP/HTTP fallback ONLY for un-responded peers/neighbors
-	ips := readNeighborCandidateIPs(selfIP, respondedIPs)
+	// 2. Bounded concurrent TCP/HTTP fallback ONLY for saved peers, gateway, or slow-throttled ARP neighbors
+	fallbackProbeMu.Lock()
+	allowNeighborScan := len(results) == 0 && time.Since(lastFallbackProbeAt) >= 45*time.Second
+	if allowNeighborScan {
+		lastFallbackProbeAt = time.Now()
+	}
+	fallbackProbeMu.Unlock()
+
+	var ips []string
+	if allowNeighborScan {
+		ips = readNeighborCandidateIPs(selfIP, respondedIPs)
+	} else {
+		seenFB := map[string]bool{selfIP: true, "127.0.0.1": true, "::1": true, "0.0.0.0": true}
+		for k := range respondedIPs {
+			seenFB[k] = true
+		}
+		for _, p := range loadMeshPeers() {
+			if p.IP != "" && !seenFB[p.IP] {
+				seenFB[p.IP] = true
+				ips = append(ips, p.IP)
+			}
+		}
+		if gw := readDefaultGatewayIP(); gw != "" && !seenFB[gw] {
+			ips = append(ips, gw)
+		}
+	}
 	if len(ips) > 0 {
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, meshWorkerPoolSize)
@@ -3559,6 +3598,16 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "caller is not in Mesh Node mode"})
 			return
 		}
+		_, alreadyPaired := findMeshPeer(verified.DeviceID)
+		if !alreadyPaired && !allowLoopbackAutoBondForTest && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
+			updatePeerCache(verified.DeviceID, true, nil)
+			writeJSON(w, http.StatusAccepted, map[string]interface{}{
+				"status":  "pending",
+				"bonded":  false,
+				"message": "Open Mesh Discovery in Main Router WebUI to authorize and pair this node.",
+			})
+			return
+		}
 		peer, err := autoBondAPNode(*verified, true)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"status": "error", "message": err.Error()})
@@ -4069,6 +4118,7 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusOK, buildInstantMeshListResponse(true))
 			return
 		}
+		openMeshAutoJoinWindow(10 * time.Minute)
 		writeJSON(w, http.StatusOK, buildDiscoveryResponse(false))
 	})
 
@@ -4077,8 +4127,23 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "loopback only"})
 			return
 		}
+		openMeshAutoJoinWindow(10 * time.Minute)
+		apID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ap_id")))
 		resp := buildDiscoveryResponse(true)
-		synced, syncErr := syncMainWifiToAllPeers()
+		var synced int
+		var syncErr error
+		if apID != "" {
+			if peer, ok := findMeshPeer(apID); ok {
+				syncErr = syncMainWifiToPeer(peer)
+				if syncErr == nil {
+					synced = 1
+				}
+			} else {
+				syncErr = errors.New("mesh peer not found")
+			}
+		} else {
+			synced, syncErr = syncMainWifiToAllPeers()
+		}
 		resp["synced_count"] = synced
 		if syncErr != nil {
 			resp["sync_warning"] = syncErr.Error()

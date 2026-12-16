@@ -64,6 +64,8 @@ if [ "$ACTION" = "disconnect" ]; then
     fi
     jq -n --arg lan_ip "$RESTORE_LAN_IP" '{"status": "ok", "lan_ip": $lan_ip, "message": "Disconnected Wi-Fi Uplink"}'
     (
+        for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+        touch /tmp/maxnet_manual_disconnect 2>/dev/null || true
         sleep 1
         uci -q set wireless.wwan.disabled='1'
         if [ "$FORGET_SAVED" = "1" ]; then
@@ -90,6 +92,7 @@ if [ "$ACTION" = "disconnect" ]; then
             sleep 2
             /etc/init.d/firewall reload >/dev/null 2>&1 || true
         fi
+        ( sleep 5; rm -f /tmp/maxnet_manual_disconnect 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
     ) </dev/null >/dev/null 2>&1 &
     exit 0
 fi
@@ -153,18 +156,9 @@ if [ "$DEVICE" != "auto" ] && [ -n "$DEVICE" ]; then
     printf "%s" "$DEVICE" | grep -Eq '^radio[0-9]+$' || send_error "Invalid radio device"
 fi
 
-# 7. Channel, MTU, Metric Validation
+# 7. Channel Validation
 if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
     printf "%s" "$CHANNEL" | grep -Eq '^[0-9]+$' || send_error "Invalid channel"
-fi
-if [ -n "$MTU" ]; then
-    printf "%s" "$MTU" | grep -Eq '^[0-9]+$' || send_error "Invalid MTU"
-    if [ "$MTU" -lt 576 ] || [ "$MTU" -gt 9000 ]; then
-        send_error "MTU must be between 576 and 9000"
-    fi
-fi
-if [ -n "$METRIC" ]; then
-    printf "%s" "$METRIC" | grep -Eq '^[0-9]+$' || send_error "Invalid metric"
 fi
 
 # Directed hidden-SSID / capability probe scan when connecting with auto band, channel, BSSID, or htmode
@@ -177,8 +171,16 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
         for ifn in $PROBE_IFACES; do
             if [ -n "$BAND" ] && [ "$BAND" != "auto" ]; then
                 if_freq=$(iw dev "$ifn" info 2>/dev/null | awk '/channel/{for(i=1;i<=NF;i++) if($i=="MHz"){gsub(/[^0-9]/,"",$(i-1)); print $(i-1); exit}}')
-                if { [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; } && [ "${if_freq:-0}" -lt 4900 ] 2>/dev/null; then continue; fi
-                if { [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; } && [ "${if_freq:-0}" -ge 4900 ] 2>/dev/null; then continue; fi
+                if [ "${if_freq:-0}" -gt 0 ] 2>/dev/null; then
+                    if { [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; } && [ "$if_freq" -lt 4900 ]; then continue; fi
+                    if { [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; } && [ "$if_freq" -ge 4900 ]; then continue; fi
+                else
+                    if_phy=$(iw dev "$ifn" info 2>/dev/null | awk '/wiphy /{print "phy"$2; exit}')
+                    if [ -n "$if_phy" ]; then
+                        if { [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; } && ! iw phy "$if_phy" info 2>/dev/null | grep -qE "5180(\.0)? MHz|5500(\.0)? MHz|Band 2:"; then continue; fi
+                        if { [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; } && ! iw phy "$if_phy" info 2>/dev/null | grep -qE "2412(\.0)? MHz|2462(\.0)? MHz"; then continue; fi
+                    fi
+                fi
             fi
             if [ "$HIDDEN" = "1" ]; then
                 SCAN_OUT=$(iw dev "$ifn" scan ssid "$SSID" 2>/dev/null || true)
@@ -266,27 +268,23 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
 fi
 
 # Auto-resolve target radio device based on actual UCI radio band
-R0_BAND=$(uci -q get wireless.radio0.band || echo "2g")
-R1_BAND=$(uci -q get wireless.radio1.band || echo "5g")
+R2G_DEV_RES=""
+R5G_DEV_RES=""
+for _rsec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+    _rb=$(uci -q get "wireless.${_rsec}.band" 2>/dev/null || true)
+    [ "$_rb" = "2g" ] && [ -z "$R2G_DEV_RES" ] && R2G_DEV_RES="$_rsec"
+    [ "$_rb" = "5g" ] && [ -z "$R5G_DEV_RES" ] && R5G_DEV_RES="$_rsec"
+done
 if [ "$DEVICE" = "auto" ] || [ -z "$DEVICE" ]; then
     if [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; then
-        if [ "$R1_BAND" = "5g" ] && uci -q get wireless.radio1 >/dev/null 2>&1; then
-            DEVICE="radio1"
-        elif [ "$R0_BAND" = "5g" ]; then
-            DEVICE="radio0"
-        elif [ -d /sys/class/ieee80211/phy1 ]; then
-            DEVICE="radio1"
-        else
-            DEVICE="radio0"
-        fi
+        DEVICE="${R5G_DEV_RES:-${R2G_DEV_RES:-radio0}}"
     elif [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; then
-        [ "$R0_BAND" = "2g" ] && DEVICE="radio0" || DEVICE="radio1"
+        DEVICE="${R2G_DEV_RES:-${R5G_DEV_RES:-radio0}}"
     else
-        # For hidden auto-band when probe missed beacons, default to 5 GHz dual-band capable radio if present else radio0
-        if [ "$HIDDEN" = "1" ] && [ "$R1_BAND" = "5g" ] && uci -q get wireless.radio1 >/dev/null 2>&1; then
-            DEVICE="radio1"
+        if [ "$HIDDEN" = "1" ] && [ -n "$R5G_DEV_RES" ]; then
+            DEVICE="$R5G_DEV_RES"
         else
-            [ "$R0_BAND" = "2g" ] && DEVICE="radio0" || DEVICE="radio1"
+            DEVICE="${R2G_DEV_RES:-${R5G_DEV_RES:-radio0}}"
         fi
     fi
 fi
@@ -322,9 +320,13 @@ fi
 PHY_NAME=$(iwinfo nl80211 phyname "$DEVICE" 2>/dev/null)
 [ -z "$PHY_NAME" ] && PHY_NAME="phy$(printf '%s' "$DEVICE" | sed 's/^radio//')"
 BASE_PHY_MAC=$(cat "/sys/class/ieee80211/${PHY_NAME}/macaddress" 2>/dev/null || cat "/sys/class/ieee80211/phy0/macaddress" 2>/dev/null)
-AP_IFACE="default_${DEVICE}"
-LOCAL_AP_MAC=$(uci -q get wireless."$AP_IFACE".macaddr || true)
-if [ -z "$LOCAL_AP_MAC" ] && [ -n "$BASE_PHY_MAC" ]; then
+AP_IFACE=$(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)\.device='${DEVICE}'$/\1/p" | while read -r _s; do
+    [ "$(uci -q get "wireless.${_s}.mode" 2>/dev/null || echo ap)" != "sta" ] && { echo "$_s"; break; }
+done)
+[ -n "$AP_IFACE" ] || AP_IFACE="default_${DEVICE}"
+LOCAL_AP_MAC=""
+uci -q get wireless."$AP_IFACE" >/dev/null 2>&1 && LOCAL_AP_MAC=$(uci -q get wireless."$AP_IFACE".macaddr || true)
+if [ -z "$LOCAL_AP_MAC" ] && [ -n "$BASE_PHY_MAC" ] && uci -q get wireless."$AP_IFACE" >/dev/null 2>&1; then
     LOCAL_AP_MAC=$(derive_local_mac "$BASE_PHY_MAC" 16)
     [ -n "$LOCAL_AP_MAC" ] && uci set wireless."$AP_IFACE".macaddr="$LOCAL_AP_MAC"
 fi
@@ -356,15 +358,18 @@ fi
 
 # Preserve regulatory country unless unset, and align channel/htmode with regulatory 160 MHz blocks & HE160 opt-in
 . /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
+type resolve_5g_radio >/dev/null 2>&1 && resolve_5g_radio >/dev/null 2>&1 || true
 
 CUR_CC=$(uci -q get wireless."$DEVICE".country)
-if [ -z "$CUR_CC" ]; then
+if [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ]; then
     CUR_CC="US"
     uci set wireless."$DEVICE".country="US"
 fi
 
 if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
     uci set wireless."$DEVICE".channel="$CHANNEL"
+elif [ "$TARGET_BAND" = "5g" ]; then
+    uci set wireless."$DEVICE".channel="auto"
 fi
 
 # Migrate missing he160_enabled cleanly without losing explicit user preference
@@ -412,8 +417,13 @@ resolve_shared_5g_htmode() {
             supp160=$(printf '%s' "$caps_json" | jq -r '.supports_160' 2>/dev/null || echo "false")
             ch_ok=$(printf '%s' "$caps_json" | jq -r '.channel_160_ok' 2>/dev/null || echo "false")
             if [ "$supp160" = "true" ] && { [ -z "$req_ch" ] || [ "$req_ch" = "auto" ] || [ "$ch_ok" = "true" ]; }; then
-                clear_5g_fallback_state
-                printf '%s' "$req_ht"
+                if type apsta_160_dfs_unsafe >/dev/null 2>&1 && apsta_160_dfs_unsafe "$caps_json" "${req_ch:-auto}"; then
+                    save_5g_fallback_state "APSTA_DFS_CAC_GUARD" "5 GHz backhaul STA connects at 160 MHz; local Repeater AP operates at ${down} to prevent shared-radio DFS CAC disconnects." "$req_ht" "$down" "$req_cc" "$req_ch"
+                    printf '%s' "$down"
+                else
+                    clear_5g_fallback_state
+                    printf '%s' "$req_ht"
+                fi
             else
                 r_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"' 2>/dev/null || echo "REG_NO_160_SUPPORT")
                 r_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // "Regulatory or channel rules disallow 160 MHz; shared AP+STA set to 80 MHz."' 2>/dev/null || true)
@@ -424,7 +434,9 @@ resolve_shared_5g_htmode() {
             ;;
         *)
             if [ "$he160_on" = "1" ] && [ -n "$req_ht" ]; then
-                save_5g_fallback_state "UPSTREAM_CAPPED_80" "Upstream 5 GHz network operates at $(htmode_to_width_mhz "$req_ht") MHz; shared AP+STA radio matched to ${req_ht}." "HE160" "$req_ht" "$req_cc" "$req_ch"
+                local _rw
+                _rw=$(htmode_to_width_mhz "$req_ht")
+                save_5g_fallback_state "UPSTREAM_CAPPED_${_rw}" "Upstream 5 GHz network operates at ${_rw} MHz; shared AP+STA radio matched to ${req_ht}." "HE160" "$req_ht" "$req_cc" "$req_ch"
             else
                 clear_5g_fallback_state
             fi
@@ -455,11 +467,7 @@ uci set wireless.wwan.mode="sta"
 uci set wireless.wwan.ssid="$SSID"
 uci set wireless.wwan.scan_ssid="$HIDDEN"
 uci set wireless.wwan.disabled="0"
-if tr '\0' '\n' < /usr/sbin/wpad 2>/dev/null | grep -Fxq "bss_transition" || tr '\0' '\n' < /usr/sbin/hostapd 2>/dev/null | grep -Fxq "bss_transition"; then
-    uci set wireless.wwan.bss_transition="1"
-else
-    uci -q delete wireless.wwan.bss_transition
-fi
+uci -q delete wireless.wwan.bss_transition
 uci set wireless.wwan.ieee80211k="1"
 uci set wireless.wwan.uapsd="0"
 if [ -n "$BSSID" ]; then
@@ -531,21 +539,45 @@ if [ "$MIRROR_SSID" = "1" ]; then
     done
 fi
 
+# Apply repeater AP radio tuning upfront so wwan ifup hotplug doesn't force a redundant second wifi reload
+if [ "$MESH_CUR_ROLE" = "repeater" ]; then
+    for _rap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${_rap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        uci -q set "wireless.${_rap}.disassoc_low_ack=0"
+        uci -q set "wireless.${_rap}.multicast_to_unicast=0"
+        uci -q set "wireless.${_rap}.isolate=0"
+    done
+    _r5_t="${R5G_DEV:-$DEVICE}"
+    if [ -n "$_r5_t" ] && uci -q get "wireless.${_r5_t}" >/dev/null 2>&1; then
+        uci -q set "wireless.${_r5_t}.he_mu_beamformer=0"
+        uci -q set "wireless.${_r5_t}.he_bss_color=42"
+    fi
+fi
+
 uci commit wireless
 
 # Mark pending interactive Wi-Fi connect so hotplug waits briefly for UI status poll to capture redirect IP
-rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip 2>/dev/null
-date +%s > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
-logger -t maxnet_wifi "CONNECT_START ssid=$SSID device=$DEVICE" 2>/dev/null || true
-touch /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip /tmp/maxnet_manual_disconnect 2>/dev/null
+_PEND_TOK="$(date +%s 2>/dev/null || echo 1)_$$"
+printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
+logger -t maxnet_wifi "CONNECT_START ssid=$SSID device=$DEVICE channel=${CHANNEL:-auto} ht=${APPLY_HT:-auto}" 2>/dev/null || true
+printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 
 (
+    for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
     /etc/init.d/network reload >/dev/null 2>&1
     /sbin/wifi reload >/dev/null 2>&1
-    sleep 3
-    /sbin/ifup wwan >/dev/null 2>&1 || true
-    type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
-    ( sleep 45; rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true ) &
+    sleep 5
+    _wstat=$(ubus -t 2 call network.interface.wwan status 2>/dev/null || true)
+    _wup=$(printf '%s' "$_wstat" | jq -r '.up // false' 2>/dev/null || echo "false")
+    _wpend=$(printf '%s' "$_wstat" | jq -r '.pending // false' 2>/dev/null || echo "false")
+    if [ "$_wup" != "true" ] && [ "$_wpend" != "true" ]; then
+        /sbin/ifup wwan >/dev/null 2>&1 || true
+    fi
+    if [ "$TARGET_BAND" = "5g" ] && type schedule_5g_post_apply_verify >/dev/null 2>&1; then
+        schedule_5g_post_apply_verify
+    fi
+    ( sleep 75; [ "$(cat /tmp/maxnet_wifi_connect_pending 2>/dev/null || true)" = "$_PEND_TOK" ] && rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
 ) </dev/null >/dev/null 2>&1 &
 
 jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg mirror "$MIRROR_SSID" --arg mode "$MESH_CUR_ROLE" '{

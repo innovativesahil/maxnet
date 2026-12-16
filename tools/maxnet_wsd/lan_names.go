@@ -20,8 +20,12 @@ import (
 const (
 	meshHostsFilePath    = "/tmp/hosts/mesh.hosts"
 	netbiosCacheJSONPath = "/tmp/netbios_cache.json"
-	lanNamesTSVPath      = "/tmp/lan_names.tsv"
-	lanNamesPersistPath  = "/etc/lan_names_cache.tsv"
+)
+
+var (
+	lanNamesTSVPath     = "/tmp/lan_names.tsv"
+	lanNamesPersistPath = "/etc/lan_names_cache.tsv"
+	dhcpLeasesPath      = "/tmp/dhcp.leases"
 )
 
 type lanNameRecord struct {
@@ -31,6 +35,7 @@ type lanNameRecord struct {
 	MDNS    string `json:"mdns,omitempty"`
 	NetBIOS string `json:"netbios,omitempty"`
 	Service string `json:"service,omitempty"`
+	Caps    string `json:"caps,omitempty"`
 	Source  string `json:"source,omitempty"`
 }
 
@@ -555,8 +560,8 @@ func probeMulticastMDNS(ips []string, wait time.Duration) map[string]lanNameReco
 	defer pc.Close()
 	mcastAddr := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 
-	// Browse HTTP/WebDAV/SMB services and query reverse PTRs for unknown neighbors
-	for _, svc := range []string{"_http._tcp.local", "_workstation._tcp.local", "_smb._tcp.local"} {
+	// Browse common Bonjour, HTTP/WebDAV/SMB services and query reverse PTRs for unknown neighbors
+	for _, svc := range []string{"_services._dns-sd._udp.local", "_http._tcp.local", "_workstation._tcp.local", "_smb._tcp.local"} {
 		_, _ = pc.WriteTo(buildDNSQuery(0, svc, 12), mcastAddr)
 	}
 	maxPtr := len(ips)
@@ -628,7 +633,7 @@ func readARPNeighborMap(excludeIPs map[string]bool) map[string]string {
 		}
 		ip := f[0]
 		mac := strings.ToLower(f[3])
-		if excludeIPs[ip] || mac == "" || mac == "00:00:00:00:00:00" || net.ParseIP(ip).To4() == nil {
+		if excludeIPs[ip] || strings.HasPrefix(ip, "10.200.0.") || mac == "" || mac == "00:00:00:00:00:00" || net.ParseIP(ip).To4() == nil {
 			continue
 		}
 		out[ip] = mac
@@ -656,37 +661,192 @@ func readSelfBrLanIPs() map[string]bool {
 	return self
 }
 
-func loadPersistedLANNames() map[string]lanNameRecord {
-	out := make(map[string]lanNameRecord)
+func readDHCPLeaseInfo(excludeIPs map[string]bool) (map[string]string, map[string]string) {
+	macByIP := make(map[string]string)
+	hostByIP := make(map[string]string)
+	data, err := os.ReadFile(dhcpLeasesPath)
+	if err != nil {
+		return macByIP, hostByIP
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		mac := strings.ToLower(strings.TrimSpace(f[1]))
+		ip := strings.TrimSpace(f[2])
+		if excludeIPs[ip] || strings.HasPrefix(ip, "10.200.0.") || net.ParseIP(ip).To4() == nil {
+			continue
+		}
+		if mac != "" && mac != "00:00:00:00:00:00" {
+			macByIP[ip] = mac
+		}
+		if len(f) >= 4 {
+			host := cleanDisplayName(f[3])
+			if host != "" && host != "*" {
+				hostByIP[ip] = host
+			}
+		}
+	}
+	return macByIP, hostByIP
+}
+
+func probeTCPWeb(ip string, timeout time.Duration) bool {
+	if net.ParseIP(ip).To4() == nil {
+		return false
+	}
+	ports := []string{"80", "443", "8080", "5000", "81", "8000", "8888", "8443"}
+	var found atomic.Bool
+	var wg sync.WaitGroup
+	for _, p := range ports {
+		wg.Add(1)
+		go func(port string) {
+			defer wg.Done()
+			if found.Load() {
+				return
+			}
+			conn, err := net.DialTimeout("tcp4", net.JoinHostPort(ip, port), timeout)
+			if err == nil {
+				_ = conn.Close()
+				found.Store(true)
+			}
+		}(p)
+	}
+	wg.Wait()
+	return found.Load()
+}
+
+func probePingReachable(ip string) bool {
+	if net.ParseIP(ip) == nil || strings.HasPrefix(ip, "-") {
+		return false
+	}
+	return exec.Command("ping", "-4", "-c", "1", "-W", "1", ip).Run() == nil
+}
+
+func probeMulticastSSDP(wait time.Duration) map[string]bool {
+	res := make(map[string]bool)
+	pc, err := net.ListenPacket("udp4", ":0")
+	if err != nil {
+		return res
+	}
+	defer pc.Close()
+	mcast := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
+	req := "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n"
+	_, _ = pc.WriteTo([]byte(req), mcast)
+	_ = pc.SetReadDeadline(time.Now().Add(wait))
+	buf := make([]byte, 2048)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		if n <= 0 {
+			continue
+		}
+		ua, ok := addr.(*net.UDPAddr)
+		if !ok || ua.IP == nil {
+			continue
+		}
+		if v4 := ua.IP.To4(); v4 != nil {
+			res[v4.String()] = true
+		}
+	}
+	return res
+}
+
+func probeUnicastSSDP(ip string, timeout time.Duration) bool {
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(ip, "1900"), timeout)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	req := "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		return false
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	return err == nil && n > 0
+}
+
+func formatClientCaps(web, mdns, upnp, ping bool) string {
+	var parts []string
+	if web {
+		parts = append(parts, "W")
+	}
+	if mdns {
+		parts = append(parts, "B")
+	}
+	if upnp {
+		parts = append(parts, "U")
+	}
+	if ping {
+		parts = append(parts, "P")
+	}
+	return strings.Join(parts, ",")
+}
+
+func loadPersistedLANNamesList() []lanNameRecord {
+	byIP := make(map[string]lanNameRecord)
 	for _, p := range []string{lanNamesPersistPath, lanNamesTSVPath} {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		for _, line := range strings.Split(string(data), "\n") {
-			f := strings.Split(strings.TrimSpace(line), "\t")
+			f := strings.Split(strings.TrimRight(line, "\r\n"), "\t")
 			if len(f) < 3 {
 				continue
 			}
-			mac, ip, name := strings.ToLower(f[0]), f[1], cleanDisplayName(f[2])
-			if ip == "" || name == "" {
+			mac, ip, name := strings.ToLower(strings.TrimSpace(f[0])), strings.TrimSpace(f[1]), cleanDisplayName(f[2])
+			if ip == "" {
 				continue
 			}
 			rec := lanNameRecord{MAC: mac, IP: ip, Name: name}
 			if len(f) > 3 {
-				rec.MDNS = f[3]
+				rec.MDNS = strings.TrimSpace(f[3])
 			}
 			if len(f) > 4 {
-				rec.NetBIOS = f[4]
+				rec.NetBIOS = strings.TrimSpace(f[4])
 			}
 			if len(f) > 5 {
-				rec.Service = f[5]
+				rec.Service = strings.TrimSpace(f[5])
 			}
-			key := mac
-			if key == "" {
-				key = ip
+			if len(f) > 6 {
+				rec.Caps = strings.TrimSpace(f[6])
 			}
-			out[key] = rec
+			if rec.Name == "" && rec.Caps == "" && rec.MDNS == "" && rec.NetBIOS == "" {
+				continue
+			}
+			byIP[ip] = rec
+		}
+	}
+	out := make([]lanNameRecord, 0, len(byIP))
+	for _, rec := range byIP {
+		out = append(out, rec)
+	}
+	return out
+}
+
+func loadPersistedLANNamesByIP() map[string]lanNameRecord {
+	out := make(map[string]lanNameRecord)
+	for _, rec := range loadPersistedLANNamesList() {
+		if rec.IP != "" {
+			out[rec.IP] = rec
+		}
+	}
+	return out
+}
+
+func loadPersistedLANNames() map[string]lanNameRecord {
+	out := make(map[string]lanNameRecord)
+	for _, rec := range loadPersistedLANNamesList() {
+		if rec.IP != "" {
+			out[rec.IP] = rec
+		}
+		if rec.MAC != "" {
+			out[rec.MAC] = rec
 		}
 	}
 	return out
@@ -699,17 +859,15 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 	now := time.Now().Unix()
 	if !forceProbe && now-lanLastProbeUnix.Load() < 20 {
 		if b, err := os.ReadFile(lanNamesTSVPath); err == nil && len(b) > 0 {
-			var recs []lanNameRecord
-			for _, rec := range loadPersistedLANNames() {
-				recs = append(recs, rec)
-			}
-			return recs
+			return loadPersistedLANNamesList()
 		}
 	}
 
 	selfIPs := readSelfBrLanIPs()
 	arpMap := readARPNeighborMap(selfIPs)
-	records := loadPersistedLANNames()
+	dhcpMACMap, dhcpHostMap := readDHCPLeaseInfo(selfIPs)
+	// Key records strictly by IP so downstream repeater/bridge clients sharing a proxy ARP MAC never clobber each other
+	records := loadPersistedLANNamesByIP()
 
 	// Seed active/known Mesh nodes into LAN name records too
 	peerCacheMu.RLock()
@@ -728,7 +886,7 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 		if ip == "" || host == "" || selfIPs[ip] {
 			continue
 		}
-		records[id] = lanNameRecord{
+		records[ip] = lanNameRecord{
 			MAC:    id,
 			IP:     ip,
 			Name:   host,
@@ -740,9 +898,19 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 
 	if forceProbe || now-lanLastProbeUnix.Load() >= 20 {
 		lanLastProbeUnix.Store(now)
+		ipSeen := make(map[string]bool)
 		var ipList []string
 		for ip := range arpMap {
-			ipList = append(ipList, ip)
+			if !ipSeen[ip] {
+				ipSeen[ip] = true
+				ipList = append(ipList, ip)
+			}
+		}
+		for ip := range dhcpMACMap {
+			if !ipSeen[ip] {
+				ipSeen[ip] = true
+				ipList = append(ipList, ip)
+			}
 		}
 		sort.Strings(ipList)
 		if len(ipList) > 64 {
@@ -752,12 +920,19 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 		var mu sync.Mutex
 		probed := make(map[string]lanNameRecord)
 		var mcastRes map[string]lanNameRecord
+		var ssdpRes map[string]bool
 		var wg sync.WaitGroup
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			mcastRes = probeMulticastMDNS(ipList, 320*time.Millisecond)
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ssdpRes = probeMulticastSSDP(350 * time.Millisecond)
 		}()
 
 		sem := make(chan struct{}, 16)
@@ -770,13 +945,13 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 				defer func() { <-sem }()
 				nb := probeNetBIOSName(targetIP, 260*time.Millisecond)
 				mdnsFQDN, svc := probeUnicastMDNS(targetIP, 260*time.Millisecond)
-				if nb == "" && mdnsFQDN == "" && svc == "" {
+				hasWeb := probeTCPWeb(targetIP, 180*time.Millisecond)
+				hasPing := probePingReachable(targetIP)
+				hasUPnP := probeUnicastSSDP(targetIP, 180*time.Millisecond)
+				if nb == "" && mdnsFQDN == "" && svc == "" && hasWeb {
 					if title := probeHTTPTitle(targetIP, 260*time.Millisecond); title != "" {
 						svc = title
 					}
-				}
-				if nb == "" && mdnsFQDN == "" && svc == "" {
-					return
 				}
 				mu.Lock()
 				r := probed[targetIP]
@@ -788,6 +963,7 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 				if svc != "" {
 					r.Service = svc
 				}
+				r.Caps = formatClientCaps(hasWeb, mdnsFQDN != "", hasUPnP, hasPing)
 				probed[targetIP] = r
 				mu.Unlock()
 			}()
@@ -795,19 +971,42 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 		wg.Wait()
 
 		for _, ip := range ipList {
-			mac := arpMap[ip]
-			rec := records[mac]
+			rec := records[ip]
+			mac := dhcpMACMap[ip]
+			if mac == "" {
+				mac = arpMap[ip]
+			}
+			if mac == "" {
+				mac = rec.MAC
+			}
 			rec.MAC = mac
 			rec.IP = ip
+			var hasWeb, hasMDNS, hasUPnP, hasPing bool
+			if rec.MDNS != "" {
+				hasMDNS = true
+			}
 			if r, ok := probed[ip]; ok {
 				if r.NetBIOS != "" {
 					rec.NetBIOS = r.NetBIOS
 				}
 				if r.MDNS != "" {
 					rec.MDNS = r.MDNS
+					hasMDNS = true
 				}
 				if r.Service != "" {
 					rec.Service = r.Service
+				}
+				if strings.Contains(r.Caps, "W") {
+					hasWeb = true
+				}
+				if strings.Contains(r.Caps, "B") {
+					hasMDNS = true
+				}
+				if strings.Contains(r.Caps, "U") {
+					hasUPnP = true
+				}
+				if strings.Contains(r.Caps, "P") {
+					hasPing = true
 				}
 			}
 			if mr, ok := mcastRes[ip]; ok {
@@ -817,7 +1016,14 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 				if rec.Service == "" && mr.Service != "" {
 					rec.Service = mr.Service
 				}
+				if mr.MDNS != "" || mr.Service != "" {
+					hasMDNS = true
+				}
 			}
+			if ssdpRes[ip] {
+				hasUPnP = true
+			}
+			rec.Caps = formatClientCaps(hasWeb, hasMDNS, hasUPnP, hasPing)
 			// Pick best friendly name without overwriting valid DHCP/mesh names with blanks
 			best := ""
 			switch {
@@ -840,7 +1046,11 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 			}
 			if best != "" {
 				rec.Name = best
-				records[mac] = rec
+			} else if rec.Name == "" && dhcpHostMap[ip] != "" {
+				rec.Name = dhcpHostMap[ip]
+			}
+			if rec.Name != "" || rec.Caps != "" {
+				records[ip] = rec
 			}
 		}
 	}
@@ -850,11 +1060,13 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 	nbMap := make(map[string]string)
 	var tsv strings.Builder
 	for _, r := range records {
-		if r.IP == "" || r.Name == "" || selfIPs[r.IP] {
+		if r.IP == "" || (r.Name == "" && r.Caps == "") || selfIPs[r.IP] {
 			continue
 		}
 		list = append(list, r)
-		nbMap[r.IP] = r.Name
+		if r.Name != "" {
+			nbMap[r.IP] = r.Name
+		}
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].IP != list[j].IP {
@@ -877,6 +1089,8 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 		tsv.WriteString(r.NetBIOS)
 		tsv.WriteByte('\t')
 		tsv.WriteString(r.Service)
+		tsv.WriteByte('\t')
+		tsv.WriteString(r.Caps)
 		tsv.WriteByte('\n')
 	}
 

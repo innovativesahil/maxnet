@@ -24,6 +24,26 @@ require_auth() {
         exit 0
     fi
 
+    # Enforce same-origin CSRF protection on browser state-changing requests
+    case "${REQUEST_METHOD:-}" in
+        POST|PUT|DELETE|PATCH)
+            if [ -n "${HTTP_ORIGIN:-}" ] && [ -n "${HTTP_HOST:-}" ]; then
+                _orig_host="${HTTP_ORIGIN#http://}"
+                _orig_host="${_orig_host#https://}"
+                _orig_host="${_orig_host%%/*}"
+                _orig_lc=$(printf '%s' "$_orig_host" | tr 'A-Z' 'a-z')
+                _host_lc=$(printf '%s' "$HTTP_HOST" | tr 'A-Z' 'a-z')
+                if [ "$_orig_lc" != "$_host_lc" ]; then
+                    printf "Status: 403 Forbidden\r\n"
+                    printf "Content-Type: application/json\r\n"
+                    printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+                    printf '{"error":"Forbidden","message":"Cross-origin request blocked by CSRF policy"}\n'
+                    exit 0
+                fi
+            fi
+            ;;
+    esac
+
     AUTH_TOKEN=""
 
     # 1. Check Authorization header (Bearer <token> or raw token)
@@ -48,18 +68,28 @@ require_auth() {
         [ -z "$AUTH_TOKEN" ] && AUTH_TOKEN=$(printf "%s" "$QUERY_STRING" | sed -n 's/.*token=\([a-f0-9]\{32\}\).*/\1/p')
     fi
 
-    # 5. Check JSON body for POST requests if token not yet found
-    if [ -z "$AUTH_TOKEN" ] && [ "${REQUEST_METHOD:-}" = "POST" ] && [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ]; then
-        if [ -z "${POST_DATA:-}" ]; then
-            POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
-            export POST_DATA
-        fi
-        if [ -n "$POST_DATA" ]; then
-            if command -v jq >/dev/null 2>&1; then
-                AUTH_TOKEN=$(printf "%s" "$POST_DATA" | jq -r '.token // empty' 2>/dev/null)
+    # 5. Check small JSON body for POST requests if token not yet found (skip binary/multipart uploads)
+    if [ -z "$AUTH_TOKEN" ] && [ "${REQUEST_METHOD:-}" = "POST" ]; then
+        _is_valid_cl=0
+        case "${CONTENT_LENGTH:-}" in
+            ''|*[!0-9]*) ;;
+            *) [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "${CONTENT_LENGTH:-0}" -le 65536 ] 2>/dev/null && _is_valid_cl=1 ;;
+        esac
+        case "${CONTENT_TYPE:-}" in
+            multipart/*|application/octet-stream*) _is_valid_cl=0 ;;
+        esac
+        if [ "$_is_valid_cl" -eq 1 ]; then
+            if [ -z "${POST_DATA:-}" ]; then
+                POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+                export POST_DATA
             fi
-            if [ -z "$AUTH_TOKEN" ]; then
-                AUTH_TOKEN=$(printf "%s" "$POST_DATA" | sed -n 's/.*"token"[ ]*:[ ]*"\([a-f0-9]*\)".*/\1/p')
+            if [ -n "$POST_DATA" ]; then
+                if command -v jq >/dev/null 2>&1; then
+                    AUTH_TOKEN=$(printf "%s" "$POST_DATA" | jq -r '.token // empty' 2>/dev/null)
+                fi
+                if [ -z "$AUTH_TOKEN" ]; then
+                    AUTH_TOKEN=$(printf "%s" "$POST_DATA" | sed -n 's/.*"token"[ ]*:[ ]*"\([a-f0-9]*\)".*/\1/p')
+                fi
             fi
         fi
     fi
@@ -101,6 +131,17 @@ require_auth() {
     return 0
 }
 
+# Reject GET requests on state-changing CGI actions to stop cross-site GET CSRF
+require_post_method() {
+    if [ "${REQUEST_METHOD:-}" != "POST" ]; then
+        printf "Status: 405 Method Not Allowed\r\n"
+        printf "Content-Type: application/json\r\n"
+        printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+        printf '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}\n'
+        exit 0
+    fi
+}
+
 # Read HTTP POST body once without losing payload already consumed by require_auth.
 read_post_body() {
     local max_len="${1:-65536}"
@@ -115,4 +156,38 @@ read_post_body() {
     POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
     export POST_DATA
     printf '%s' "$POST_DATA"
+}
+
+get_internal_webhook_key() {
+    local key_file="/tmp/.maxnet_internal_key"
+    if [ ! -s "$key_file" ]; then
+        local umask_old
+        umask_old=$(umask)
+        umask 077
+        head -c 24 /dev/urandom 2>/dev/null | hexdump -ve '1/1 "%02x"' > "${key_file}.tmp.$$" 2>/dev/null
+        [ -s "${key_file}.tmp.$$" ] && mv -f "${key_file}.tmp.$$" "$key_file" 2>/dev/null || rm -f "${key_file}.tmp.$$"
+        chmod 600 "$key_file" 2>/dev/null || true
+        umask "$umask_old"
+    fi
+    cat "$key_file" 2>/dev/null
+}
+
+is_trusted_internal_request() {
+    # Direct CLI execution from local root script (not via uhttpd CGI)
+    [ -z "${GATEWAY_INTERFACE:-}" ] && [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && return 0
+    # Loopback HTTP request carrying the root-only internal token and no proxy headers
+    case "${REMOTE_ADDR:-}" in
+        127.0.0.1|::1|::ffff:127.0.0.1) ;;
+        *) return 1 ;;
+    esac
+    [ -n "${HTTP_X_REAL_IP:-}" ] || [ -n "${HTTP_X_FORWARDED_FOR:-}" ] && return 1
+    local expected provided="${HTTP_X_MAXNET_INTERNAL:-}"
+    if [ -z "$provided" ] && [ -n "${HTTP_AUTHORIZATION:-}" ]; then
+        case "$HTTP_AUTHORIZATION" in
+            Internal\ *) provided="${HTTP_AUTHORIZATION#Internal }" ;;
+        esac
+    fi
+    [ -n "$provided" ] || return 1
+    expected=$(cat /tmp/.maxnet_internal_key 2>/dev/null || true)
+    [ -n "$expected" ] && [ "$provided" = "$expected" ]
 }

@@ -10,9 +10,14 @@ printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-st
 . /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
 
 BODY="${POST_DATA:-}"
-if [ -z "$BODY" ] && [ "$REQUEST_METHOD" = "POST" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
-    [ "$CONTENT_LENGTH" -le 32768 ] 2>/dev/null || { echo '{"status":"error","message":"Request payload too large"}'; exit 0; }
-    BODY=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+if [ -z "$BODY" ] && [ "$REQUEST_METHOD" = "POST" ]; then
+    BODY=$(read_post_body 32768 2>/dev/null || true)
+    if [ -z "$BODY" ] && [ -n "${CONTENT_LENGTH:-}" ]; then
+        case "$CONTENT_LENGTH" in
+            ''|*[!0-9]*) ;;
+            *) [ "$CONTENT_LENGTH" -gt 32768 ] 2>/dev/null && { echo '{"status":"error","message":"Request payload too large"}'; exit 0; } ;;
+        esac
+    fi
 fi
 
 ACTION=$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n 's/^action=//p' | head -n1)
@@ -325,6 +330,7 @@ EOF_HELLO
         ;;
 
     set_ap_ip|set_node_ip)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         IP_MODE=$(printf '%s' "$BODY" | jq -r '.ap_ip_mode // "dhcp"' 2>/dev/null)
         S_IP=$(printf '%s' "$BODY" | jq -r '.lan_ip // empty' 2>/dev/null | tr -d ' ')
         S_MASK=$(printf '%s' "$BODY" | jq -r '.netmask // "255.255.255.0"' 2>/dev/null | tr -d ' ')
@@ -434,6 +440,7 @@ EOF_HELLO
         ;;
 
     set_roaming)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         ROAM_EN=$(printf '%s' "$BODY" | jq -r 'if .roaming_enabled == false then "0" else "1" end' 2>/dev/null)
         ROAM_BOOL=$([ "$ROAM_EN" = "1" ] && echo true || echo false)
         RESP=$(curl -sS --max-time 6 -X POST -H 'Content-Type: application/json' -d "{\"roaming_enabled\":$ROAM_BOOL}" "${WSD_URL}/mesh/local/set_config" 2>/dev/null)
@@ -446,6 +453,7 @@ EOF_HELLO
         ;;
 
     set_bridge_vlan)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         STP_V=$(printf '%s' "$BODY" | jq -r 'if .stp == true or .stp == "1" then "1" else "0" end' 2>/dev/null)
         PORTS_V=$(printf '%s' "$BODY" | jq -r '.ports // "lan1 lan2 lan3 lan4 wan"' 2>/dev/null | tr ',' ' ')
         VLAN_EN=$(printf '%s' "$BODY" | jq -r 'if .vlan_enabled == true or .vlan_enabled == "1" then "1" else "0" end' 2>/dev/null)
@@ -463,6 +471,24 @@ EOF_HELLO
         CLEAN_PORTS=$(printf '%s' "$CLEAN_PORTS" | xargs)
         [ -n "$CLEAN_PORTS" ] || json_err "Select at least one bridge port"
 
+        CLEAN_TAGGED=""
+        for p in $TAGGED_V; do
+            case "$p" in
+                wan|lan[0-9]|lan[0-9][0-9]) CLEAN_TAGGED="$CLEAN_TAGGED $p" ;;
+                *) json_err "Invalid tagged switch port: $p" ;;
+            esac
+        done
+        CLEAN_TAGGED=$(printf '%s' "$CLEAN_TAGGED" | xargs)
+
+        CLEAN_UNTAGGED=""
+        for p in $UNTAGGED_V; do
+            case "$p" in
+                wan|lan[0-9]|lan[0-9][0-9]) CLEAN_UNTAGGED="$CLEAN_UNTAGGED $p" ;;
+                *) json_err "Invalid untagged switch port: $p" ;;
+            esac
+        done
+        CLEAN_UNTAGGED=$(printf '%s' "$CLEAN_UNTAGGED" | xargs)
+
         if [ "$VLAN_EN" = "1" ]; then
             printf '%s' "$VLAN_ID" | grep -Eq '^[0-9]+$' || json_err "VLAN ID must be between 1 and 4094"
             [ "$VLAN_ID" -ge 1 ] && [ "$VLAN_ID" -le 4094 ] || json_err "VLAN ID must be between 1 and 4094"
@@ -470,12 +496,13 @@ EOF_HELLO
             VLAN_ID="${VLAN_ID:-1}"
         fi
 
-        /usr/lib/maxnet/operation_mode.sh set_bridge_vlan "$STP_V" "$CLEAN_PORTS" "$VLAN_EN" "$VLAN_ID" "$TAGGED_V" "$UNTAGGED_V"
+        /usr/lib/maxnet/operation_mode.sh set_bridge_vlan "$STP_V" "$CLEAN_PORTS" "$VLAN_EN" "$VLAN_ID" "$CLEAN_TAGGED" "$CLEAN_UNTAGGED"
         jq -cn --arg ports "$CLEAN_PORTS" --arg vid "$VLAN_ID" --argjson ve "$([ "$VLAN_EN" = "1" ] && echo true || echo false)" \
             '{status:"ok",ports:$ports,vlan_enabled:$ve,vlan_id:$vid,message:"Bridge interface & VLAN configuration applied"}'
         ;;
 
     join_now)
+        require_post_method
         RESP=$(curl -sS --max-time 6 -X POST "${WSD_URL}/mesh/local/join_now" 2>/dev/null || echo "")
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
             printf '%s\n' "$RESP"
@@ -490,7 +517,11 @@ EOF_HELLO
         ;;
 
     resync)
-        RESP=$(curl -sS --max-time 12 "${WSD_URL}/mesh/local/resync" 2>/dev/null)
+        require_post_method
+        AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9:_-')
+        RESYNC_QS=""
+        [ -n "$AP_ID" ] && RESYNC_QS="?ap_id=${AP_ID}"
+        RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/resync${RESYNC_QS}" 2>/dev/null)
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
             printf '%s\n' "$RESP"
         else
@@ -499,6 +530,7 @@ EOF_HELLO
         ;;
 
     set_auto_sync)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         [ -n "$BODY" ] && printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid request payload"
         RESP=$(curl -sS --max-time 6 -X POST -H 'Content-Type: application/json' -d "$BODY" "${WSD_URL}/mesh/local/set_config" 2>/dev/null)
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
@@ -509,6 +541,7 @@ EOF_HELLO
         ;;
 
     ap_rpc|unpair|ap_status|ap_set_wifi|ap_set_system|ap_set_ap_ip|ap_reboot)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         [ -n "$BODY" ] && printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid RPC request body"
         RPC_ACT="${ACTION#ap_}"
         [ "$ACTION" = "ap_rpc" ] && RPC_ACT=$(printf '%s' "$BODY" | jq -r '.rpc_action // empty' 2>/dev/null)
@@ -529,6 +562,7 @@ EOF_HELLO
         ;;
 
     ap_sync_all|ap_sync_wifi)
+        [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
         RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/sync_all" 2>/dev/null)
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.status == "ok"' >/dev/null 2>&1; then
             CNT=$(printf '%s' "$RESP" | jq -r '.synced_count // 0' 2>/dev/null)

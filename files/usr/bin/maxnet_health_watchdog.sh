@@ -2,11 +2,10 @@
 # ==============================================================================
 # MAXNET OS 2-HOUR 5-MINUTE RECURRING HEALTH & KERNEL LOG WATCHDOG DAEMON
 # Engineered & Developed by Mahendra Mali - Max (c) 2026
-# Donation & Support via UPI: 9824584454@ybl
 # ==============================================================================
 
 AUDIT_LOG="/var/log/maxnet_health_audit.log"
-WEBHOOK_URL="http://127.0.0.1/cgi-bin/webhooks"
+WEBHOOK_URL="http://127.0.0.1:8080/cgi-bin/webhooks"
 CONF_FILE="/etc/maxnet_webhooks.json"
 PIDFILE="/var/run/maxnet_health_watchdog.pid"
 
@@ -32,24 +31,39 @@ dispatch_alert() {
     m_en=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
     [ "$m_en" != "true" ] && return
 
+    [ -r /www/cgi-bin/lib/auth_check.sh ] && . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || true
+    ikey=""
+    type get_internal_webhook_key >/dev/null 2>&1 && ikey=$(get_internal_webhook_key)
+
     payload=$(jq -c -n --arg t "$title" --arg m "$msg" --arg l "$level" --arg et "$ev_type" \
         '{action:"dispatch", title:$t, message:$m, level:$l, event_type:$et}')
     
     ( curl -s -m 6 -X POST "$WEBHOOK_URL" \
         -H "Content-Type: application/json" \
-        -d "$payload" >/dev/null 2>&1 ) &
+        -H "Authorization: Internal ${ikey}" \
+        -d "$payload" </dev/null >/dev/null 2>&1 ) &
 }
 
 CYCLE=0
-MAX_CYCLES=24  # 24 cycles of 5 minutes = 120 minutes (2 Hours)
+
+rotate_audit_log() {
+    [ -f "$AUDIT_LOG" ] || return 0
+    local sz
+    sz=$(wc -c < "$AUDIT_LOG" 2>/dev/null || echo 0)
+    if [ "${sz:-0}" -gt 65536 ] 2>/dev/null; then
+        tail -n 120 "$AUDIT_LOG" > "${AUDIT_LOG}.tmp" 2>/dev/null && mv -f "${AUDIT_LOG}.tmp" "$AUDIT_LOG" || true
+        rm -f "${AUDIT_LOG}.tmp"
+    fi
+}
 
 log_msg() {
+    rotate_audit_log
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$AUDIT_LOG"
 }
 
-log_msg "=== MAXNET 2-HOUR HEALTH & KERNEL MONITOR STARTED (5-Min Intervals) ==="
+log_msg "=== MAXNET CONTINUOUS HEALTH & KERNEL WATCHDOG STARTED (5-Min Intervals) ==="
 
-while [ "$CYCLE" -lt "$MAX_CYCLES" ]; do
+while true; do
     CYCLE=$((CYCLE + 1))
     TS=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -87,24 +101,28 @@ while [ "$CYCLE" -lt "$MAX_CYCLES" ]; do
 
     # 5. Core Services Health Check & Auto-Healing
     PROC_UHTTPD=$(pgrep uhttpd >/dev/null && echo "OK" || echo "DOWN")
+    PROC_WSD=$(pgrep -x maxnet_wsd >/dev/null && echo "OK" || echo "DOWN")
     PROC_MONITOR=$(pgrep -f maxnet_alert_monitor.sh >/dev/null && echo "OK" || echo "DOWN")
     PROC_DNSMASQ=$(pgrep dnsmasq >/dev/null && echo "OK" || echo "DOWN")
 
-    # Protect essential resident control-plane services including uhttpd, dropbear, and relayd
-    for p in procd ubusd netifd dnsmasq hostapd wpa_supplicant odhcpd uhttpd dropbear relayd; do
+    # Protect essential resident control-plane services including maxnet_wsd, uhttpd, dropbear, and relayd
+    for p in procd ubusd netifd dnsmasq hostapd wpa_supplicant odhcpd uhttpd maxnet_wsd dropbear relayd; do
         for pid in $(pidof "$p" 2>/dev/null); do
             echo -1000 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
         done
     done
     for p in tailscaled smbd dufs; do
         for pid in $(pidof "$p" 2>/dev/null); do
-            echo 200 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+            echo 50 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
         done
     done
 
     # Self-healing if any daemon was killed
     if [ "$PROC_UHTTPD" = "DOWN" ]; then
         /etc/init.d/uhttpd restart >/dev/null 2>&1
+    fi
+    if [ "$PROC_WSD" = "DOWN" ] && [ -x /etc/init.d/maxnet_wsd ]; then
+        /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     fi
     if [ "$PROC_DNSMASQ" = "DOWN" ]; then
         /etc/init.d/dnsmasq restart >/dev/null 2>&1
@@ -119,6 +137,24 @@ while [ "$CYCLE" -lt "$MAX_CYCLES" ]; do
                 /etc/init.d/relayd start >/dev/null 2>&1 || true
             fi
         fi
+        STA_DEV=$(ubus -t 2 call network.interface.wwan6 status 2>/dev/null | jq -r '.l3_device // .device // empty' 2>/dev/null)
+        if [ -n "$STA_DEV" ] && [ -d "/sys/class/net/$STA_DEV" ]; then
+            HAS_STALE_V6=$(ip -6 addr show dev "$STA_DEV" scope global 2>/dev/null | awk '
+                /inet6 [23][0-9a-fA-F:]+/ { got=1; next }
+                got && /valid_lft/ {
+                    if ($0 !~ /preferred_lft 0sec/) {
+                        vl=0; for(i=1;i<=NF;i++) if($i=="valid_lft") { v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?999999:v+0) }
+                        if (best == 0 || vl > best) best = vl
+                        if (minv == 0 || vl < minv) minv = vl
+                    }
+                    got=0
+                }
+                END { print (best > 0 && minv > 0 && best - minv >= 60) ? 1 : 0 }')
+            if [ "${HAS_STALE_V6:-0}" = "1" ]; then
+                logger -t maxnet_watchdog "Stale upstream IPv6 prefix detected on $STA_DEV; refreshing wwan6"
+                ifup wwan6 >/dev/null 2>&1 || true
+            fi
+        fi
     fi
 
     # 6. Physical Port Carriers
@@ -130,12 +166,13 @@ while [ "$CYCLE" -lt "$MAX_CYCLES" ]; do
         CARRIER_LAN="$CARRIER_LAN $pname:$cstate"
     done
 
-    # Write audit block
+    # Write audit block (bounded in RAM tmpfs)
+    rotate_audit_log
     cat << EOF >> "$AUDIT_LOG"
 --------------------------------------------------------------------------------
-[CYCLE $CYCLE / $MAX_CYCLES] - $TS
+[CYCLE $CYCLE] - $TS
 CPU Usage: ${CPU_USAGE}% | Load: $LOAD | RAM Used: ${MEM_USED}% (${MEM_AVAIL}kB free)
-Core Daemons: uhttpd=$PROC_UHTTPD, alert_monitor=$PROC_MONITOR, dnsmasq=$PROC_DNSMASQ
+Core Daemons: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD, alert_monitor=$PROC_MONITOR, dnsmasq=$PROC_DNSMASQ
 LAN Carriers: $CARRIER_LAN
 Kernel Errors: ${DMESG_ERRS:-None detected}
 Kernel Warnings: ${DMESG_WARNS:-None detected}
@@ -152,14 +189,10 @@ EOF
         dispatch_alert "Kernel Anomaly Detected" "Kernel log report: ${DMESG_ERRS}" "danger" "system_error"
     fi
 
-    if [ "$PROC_UHTTPD" = "DOWN" ] || [ "$PROC_MONITOR" = "DOWN" ]; then
-        dispatch_alert "Core Daemon Down" "Service failure detected: uhttpd=$PROC_UHTTPD, monitor=$PROC_MONITOR" "danger" "system_error"
+    if [ "$PROC_UHTTPD" = "DOWN" ] || [ "$PROC_WSD" = "DOWN" ] || [ "$PROC_MONITOR" = "DOWN" ]; then
+        dispatch_alert "Core Daemon Down" "Service failure detected: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD, monitor=$PROC_MONITOR" "danger" "system_error"
     fi
 
     # Wait 300s (5 minutes) for next cycle, minus the 1s sleep in CPU calculation
-    if [ "$CYCLE" -lt "$MAX_CYCLES" ]; then
-        sleep 299
-    fi
+    sleep 299
 done
-
-log_msg "=== 2-HOUR AUDIT COMPLETE: 24 CYCLES (100% SUCCESSFUL) ==="

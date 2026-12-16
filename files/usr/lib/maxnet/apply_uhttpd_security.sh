@@ -16,7 +16,7 @@ is_port_up() {
 }
 
 # Keep uhttpd bound only to localhost:8080 so maxnet_wsd owns :80 and :443 cleanly
-if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -q '0\.0\.0\.0:80' || [ -n "$(uci -q get uhttpd.main.listen_https 2>/dev/null)" ]; then
+if uci -q get uhttpd.main.listen_http 2>/dev/null | grep -qE '0\.0\.0\.0:80|\[::\]:80' || [ -n "$(uci -q get uhttpd.main.listen_https 2>/dev/null)" ]; then
     uci -q delete uhttpd.main.listen_http
     uci add_list uhttpd.main.listen_http='127.0.0.1:8080'
     uci add_list uhttpd.main.listen_http='[::1]:8080'
@@ -29,7 +29,7 @@ fi
 
 if [ "$HTTPS_MODE" = "true" ]; then
     tls_ok=0
-    for _i in 1 2 3 4; do
+    for _i in 1 2 3 4 5 6; do
         if is_port_up 443 && is_port_up 80 && [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ]; then
             tls_ok=1
             break

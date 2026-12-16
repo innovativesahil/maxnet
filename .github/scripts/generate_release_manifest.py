@@ -145,12 +145,13 @@ def calc_sha256(filepath):
 
 def main():
     if len(sys.argv) < 4:
-        print("Usage: generate_release_manifest.py <harvest_bin_dirs> <out_dir> <tag_name>")
+        print("Usage: generate_release_manifest.py <harvest_bin_dirs> <out_dir> <tag_name> [target_filter]")
         sys.exit(1)
 
     bin_dirs = [d.strip() for d in sys.argv[1].split(",") if d.strip()]
     out_dir = sys.argv[2]
     tag_name = sys.argv[3]
+    target_filter = (sys.argv[4].strip().lower() if len(sys.argv) > 4 else "all") or "all"
 
     os.makedirs(out_dir, exist_ok=True)
 
@@ -171,6 +172,8 @@ def main():
 
     # Process each registered device model
     for board_key, dev in DEVICE_REGISTRY.items():
+        if target_filter != "all" and not dev["target"].startswith(target_filter):
+            continue
         matched_bin = None
         matched_factory = None
         matched_initramfs = None

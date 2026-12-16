@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -73,5 +75,57 @@ func TestParseDNSResponsePTRAndA(t *testing.T) {
 	}
 	if clean := cleanDNSLabel(fqdn); clean != "AP-1" {
 		t.Fatalf("expected clean label AP-1, got %q", clean)
+	}
+}
+
+func TestFormatClientCapsAndTSVCol7(t *testing.T) {
+	if got := formatClientCaps(true, true, true, true); got != "W,B,U,P" {
+		t.Fatalf("expected W,B,U,P, got %q", got)
+	}
+	if got := formatClientCaps(true, false, false, true); got != "W,P" {
+		t.Fatalf("expected W,P, got %q", got)
+	}
+	if got := formatClientCaps(false, false, false, false); got != "" {
+		t.Fatalf("expected empty caps, got %q", got)
+	}
+
+	tmpDir := t.TempDir()
+	origPersist := lanNamesPersistPath
+	origTSV := lanNamesTSVPath
+	lanNamesPersistPath = filepath.Join(tmpDir, "lan_names_cache.tsv")
+	lanNamesTSVPath = filepath.Join(tmpDir, "lan_names.tsv")
+	defer func() {
+		lanNamesPersistPath = origPersist
+		lanNamesTSVPath = origTSV
+	}()
+
+	tsv := "aa:bb:cc:dd:ee:ff\t10.0.0.55\tMyLaptop\tMyLaptop.local\t\tHTTP Web UI\tW,B,P\n" +
+		"11:22:33:44:55:66\t10.0.0.99\tNAS\t\tNAS\tUPnP\tU\n"
+	if err := os.WriteFile(lanNamesTSVPath, []byte(tsv), 0644); err != nil {
+		t.Fatalf("write tsv: %v", err)
+	}
+
+	recs := loadPersistedLANNames()
+	r1, ok := recs["aa:bb:cc:dd:ee:ff"]
+	if !ok || r1.Caps != "W,B,P" || r1.IP != "10.0.0.55" {
+		t.Fatalf("unexpected record 1: %+v (ok=%v)", r1, ok)
+	}
+	r2, ok := recs["11:22:33:44:55:66"]
+	if !ok || r2.Caps != "U" || r2.NetBIOS != "NAS" {
+		t.Fatalf("unexpected record 2: %+v (ok=%v)", r2, ok)
+	}
+
+	// Verify shared proxy-ARP MAC across multiple downstream repeater IPs stays distinct
+	tsvShared := "fe:b0:de:49:aa:83\t10.0.0.228\tRepeater\tRepeater.local\t\t\tW,B,P\n" +
+		"fe:b0:de:49:aa:83\t10.0.0.195\tespled\t\t\tHTTP Web UI\tW,P\n"
+	if err := os.WriteFile(lanNamesTSVPath, []byte(tsvShared), 0644); err != nil {
+		t.Fatalf("write shared mac tsv: %v", err)
+	}
+	byIP := loadPersistedLANNamesByIP()
+	if got := byIP["10.0.0.195"]; got.Name != "espled" || got.Caps != "W,P" {
+		t.Fatalf("expected distinct espled record behind shared MAC, got %+v", got)
+	}
+	if got := byIP["10.0.0.228"]; got.Name != "Repeater" || got.Caps != "W,B,P" {
+		t.Fatalf("expected distinct Repeater record behind shared MAC, got %+v", got)
 	}
 }

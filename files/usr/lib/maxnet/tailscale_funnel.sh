@@ -160,55 +160,47 @@ apply_tailscale_funnel() {
 }
 
 emit_tailscale_funnel_json() {
-    local cfg en mode cport port clan thost tport rip st_json sc_json dns="" acl_ok=false active=false pub_url="" hp=""
-    local sub="" dom_suffix="" magic_suffix=""
+    local pre_st="${1:-}"
+    local cfg st_json="{}" sc_json="null"
     cfg=$(ts_funnel_read_conf)
-    en=$(printf '%s' "$cfg" | jq -r '.enabled')
-    mode=$(printf '%s' "$cfg" | jq -r '.mode')
-    cport=$(printf '%s' "$cfg" | jq -r '.custom_port')
-    port=$(printf '%s' "$cfg" | jq -r '.https_port')
-    clan=$(printf '%s' "$cfg" | jq -r '.custom_lan')
-    thost=$(printf '%s' "$cfg" | jq -r '.target_host')
-    tport=$(printf '%s' "$cfg" | jq -r '.target_port')
-    rip=$(printf '%s' "$cfg" | jq -r '.router_ip')
-    if [ -S "$TS_SOCK" ]; then
-        st_json=$(curl -s --max-time 2 --unix-socket "$TS_SOCK" http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
-        dns=$(printf '%s' "$st_json" | jq -r '.Self.DNSName // ""' 2>/dev/null | sed 's/\.$//')
-        magic_suffix=$(printf '%s' "$st_json" | jq -r '.CurrentTailnet.MagicDNSSuffix // ""' 2>/dev/null | sed 's/^\.//; s/\.$//')
-        case "$dns" in
-            *.*)
-                sub="${dns%%.*}"
-                dom_suffix=".${dns#*.}"
-                ;;
-            *)
-                sub=$(printf '%s' "$st_json" | jq -r '.Self.HostName // ""' 2>/dev/null)
-                [ -n "$magic_suffix" ] && dom_suffix=".${magic_suffix}"
-                ;;
-        esac
-        acl_ok=$(printf '%s' "$st_json" | jq -r '((.Self.CapMap // {}) | has("funnel"))' 2>/dev/null || echo false)
+    if [ -S "$TS_SOCK" ] && [ "$pre_st" != "__OFFLINE__" ]; then
+        st_json="$pre_st"
+        [ -n "$st_json" ] || st_json=$(curl -s --max-time 2 --unix-socket "$TS_SOCK" http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || echo '{}')
         sc_json=$(curl -s --max-time 2 --unix-socket "$TS_SOCK" http://local-tailscaled.sock/localapi/v0/serve-config 2>/dev/null || echo 'null')
-        if [ -n "$dns" ] && printf '%s' "$sc_json" | jq -e --arg hp "${dns}:${port}" '(.AllowFunnel // {})[$hp] == true' >/dev/null 2>&1; then
-            active=true
-            pub_url=$(ts_funnel_public_url "$dns" true "$mode" "$port")
-        fi
     fi
-    jq -cn \
-        --argjson enabled "$en" \
-        --argjson active "$active" \
-        --argjson acl_capable "$acl_ok" \
-        --arg mode "$mode" \
-        --argjson custom_port "$cport" \
-        --arg https_port "$port" \
-        --argjson custom_lan "$clan" \
-        --arg target_host "$thost" \
-        --argjson target_port "$tport" \
-        --arg router_ip "$rip" \
-        --arg dns_name "$dns" \
-        --arg subdomain "$sub" \
-        --arg domain_suffix "$dom_suffix" \
-        --arg public_url "$pub_url" \
-        --arg error "$TS_FUNNEL_ERR" \
-        '{enabled:$enabled, active:$active, acl_capable:$acl_capable, mode:$mode, custom_port:$custom_port, https_port:$https_port, custom_lan:$custom_lan, target_host:$target_host, target_port:$target_port, router_ip:$router_ip, dns_name:$dns_name, subdomain:$subdomain, domain_suffix:$domain_suffix, public_url:$public_url, error:$error}'
+    printf '%s' "$st_json" | jq -e 'type == "object"' >/dev/null 2>&1 || st_json="{}"
+    printf '%s' "$sc_json" | jq -e 'type == "object"' >/dev/null 2>&1 || sc_json="null"
+    jq -cn --argjson cfg "$cfg" --argjson st "$st_json" --argjson sc "$sc_json" --arg err "$TS_FUNNEL_ERR" '
+        (($st.Self.DNSName // "") | sub("\\.$"; "")) as $dns |
+        (($st.CurrentTailnet.MagicDNSSuffix // "") | sub("^\\."; "") | sub("\\.$"; "")) as $magic |
+        (if ($dns | contains(".")) then ($dns | split(".")[0]) else ($st.Self.HostName // "") end) as $sub |
+        (if ($dns | contains(".")) then ("." + ($dns | split(".")[1:] | join("."))) elif ($magic != "") then ("." + $magic) else "" end) as $dom_suffix |
+        ((($st.Self.CapMap // {}) | has("funnel"))) as $acl_ok |
+        ($cfg.https_port // "443") as $port |
+        ($cfg.mode // "https") as $mode |
+        (($dns != "") and ($sc != null) and (($sc.AllowFunnel // {})[($dns + ":" + $port)] == true)) as $active |
+        (if $active and $dns != "" then
+            (if ($mode == "tcp" or $mode == "custom_tcp") then ("tcp://" + $dns + ":" + $port)
+             elif $port == "443" then ("https://" + $dns + "/")
+             else ("https://" + $dns + ":" + $port + "/") end)
+         else "" end) as $pub_url |
+        {
+            enabled: ($cfg.enabled == true),
+            active: $active,
+            acl_capable: $acl_ok,
+            mode: $mode,
+            custom_port: ($cfg.custom_port == true),
+            https_port: $port,
+            custom_lan: ($cfg.custom_lan == true),
+            target_host: ($cfg.target_host // ""),
+            target_port: ($cfg.target_port // 443),
+            router_ip: ($cfg.router_ip // ""),
+            dns_name: $dns,
+            subdomain: $sub,
+            domain_suffix: $dom_suffix,
+            public_url: $pub_url,
+            error: $err
+        }'
 }
 
 emit_tailscale_funnel_active_only() {

@@ -38,8 +38,11 @@ start_service() {
     done
 
     if [ "$CUSTOM_PATH" = "true" ] && [ -n "$PATH_CFG" ]; then
+        PATH_MOUNTED=0
+        [ "$PATH_CFG" = "/mnt/storage" ] && PATH_MOUNTED=1
+        [ "$PATH_MOUNTED" -eq 0 ] && [ -d "$PATH_CFG" ] && awk -v p="$PATH_CFG" 'index($2, "/mnt/storage/") == 1 && (p == $2 || index(p, $2 "/") == 1) { found=1 } END { exit !found }' /proc/mounts 2>/dev/null && PATH_MOUNTED=1
+        [ "$PATH_MOUNTED" -eq 1 ] || return 0
         PATH_DIR="$PATH_CFG"
-        [ -d "$PATH_DIR" ] || mkdir -p "$PATH_DIR" 2>/dev/null || return 0
     else
         # Always expose unified /mnt/storage root (TP-Link/Asus style: /sda, /sdb1, ...)
         if { [ -n "$EXT_MOUNT" ] && [ -d "$EXT_MOUNT" ]; } || [ -n "$EJECTED_PRESENT" ]; then
@@ -48,10 +51,6 @@ start_service() {
             FORCE_LOCAL=$(jq -r '.force_local // false' "$CONF_FILE" 2>/dev/null)
             [ "$FORCE_LOCAL" = "true" ] || return 0
             PATH_DIR="/mnt/storage"
-        fi
-        if [ -n "$EXT_MOUNT" ] && [ "$ENABLED" != "true" ] && [ "$MANUAL_OFF" != "true" ]; then
-            ENABLED=true
-            jq '. + {enabled:true}' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
         fi
     fi
 
@@ -109,11 +108,10 @@ start_service() {
 stop_service() {
     if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
         . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-        local d_en="false" d_pt="5000"
+        local d_pt="5000"
         if [ -f "$CONF_FILE" ] && command -v jq >/dev/null 2>&1; then
-            d_en=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null || echo false)
             d_pt=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null || echo 5000)
         fi
-        [ "$d_en" != "true" ] && type sync_dufs_firewall_rule >/dev/null 2>&1 && sync_dufs_firewall_rule false "$d_pt" || true
+        type sync_dufs_firewall_rule >/dev/null 2>&1 && sync_dufs_firewall_rule false "$d_pt" || true
     fi
 }

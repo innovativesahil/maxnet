@@ -133,9 +133,9 @@ df -h 2>/dev/null | awk 'NR>1 && ($6=="/" || $6=="/overlay" || $6=="/tmp" || $6=
     printf "{\"fs\":\"%s\",\"size\":\"%s\",\"used\":\"%s\",\"avail\":\"%s\",\"use_pct\":\"%s\",\"mount\":\"%s\"}" \
         "$fs" "$size" "$used" "$avail" "$pct" "$mnt"
     FIRST_S=0
-done > /tmp/.dev_info_df.tmp
-STORAGE_JSON="[$(cat /tmp/.dev_info_df.tmp)]"
-rm -f /tmp/.dev_info_df.tmp
+done > "/tmp/.dev_info_df.tmp.$$"
+STORAGE_JSON="[$(cat "/tmp/.dev_info_df.tmp.$$" 2>/dev/null)]"
+rm -f "/tmp/.dev_info_df.tmp.$$"
 
 # 5. Network Interfaces & Physical Ports
 PORTS_JSON="["
@@ -155,7 +155,7 @@ for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
 
     if [ "$CARRIER" = "1" ]; then
         STATUS="UP"
-        [ "$SPEED_RAW" -gt 0 ] && SPEED="${SPEED_RAW} Mbps" || SPEED="Connected"
+        [ "$SPEED_RAW" -gt 0 ] 2>/dev/null && SPEED="${SPEED_RAW} Mbps" || SPEED="Connected"
     else
         STATUS="DOWN"
         SPEED="No Carrier"
@@ -307,28 +307,42 @@ UPTIME_STR="${UP_D}d ${UP_H}h ${UP_M}m"
 KERNEL=$(uname -s -r -v 2>/dev/null || echo "Linux 6.18")
 LOCAL_TIME=$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)
 HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+MAXNET_VER=""
+MAXNET_BUILD=""
+if [ -f /etc/maxnet_version ]; then
+    MAXNET_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+    MAXNET_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd '0-9')
+fi
+[ -z "$MAXNET_VER" ] && MAXNET_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+[ -z "$MAXNET_BUILD" ] && MAXNET_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -cd '0-9' | head -n 1)
+
+SYSTEM_JSON=$(jq -cn \
+    --arg host "${HOSTNAME:-MAXNET}" \
+    --arg model "${MODEL:-MAXNET AX6000 Gateway}" \
+    --arg kernel "${KERNEL:-Linux 6.18}" \
+    --arg mver "${MAXNET_VER:-}" \
+    --arg mbld "${MAXNET_BUILD:-}" \
+    --argjson upsec "${UPTIME_SEC:-0}" \
+    --arg upstr "${UPTIME_STR:-0d 0h 0m}" \
+    --arg ltime "${LOCAL_TIME:-}" \
+    '{hostname:$host, model:$model, kernel:$kernel, maxnet_version:$mver, maxnet_build:$mbld, uptime_seconds:$upsec, uptime_str:$upstr, local_time:$ltime}')
+
+CPU_JSON=$(jq -cn \
+    --arg model "${CPU_NAME:-ARMv8}" \
+    --arg arch "${ARCH:-aarch64}" \
+    --argjson cores "${CORES:-4}" \
+    --arg bogo "${BOGOMIPS:-0}" \
+    --argjson usage "${CPU_PCT:-0}" \
+    --arg l1 "${L1:-0.00}" \
+    --arg l5 "${L5:-0.00}" \
+    --arg l15 "${L15:-0.00}" \
+    '{model:$model, architecture:$arch, cores:$cores, bogomips:$bogo, usage_pct:$usage, load_1m:$l1, load_5m:$l5, load_15m:$l15}')
 
 cat << JSON_END
 {
   "status": "ok",
-  "system": {
-    "hostname": "${HOSTNAME}",
-    "model": "${MODEL}",
-    "kernel": "${KERNEL}",
-    "uptime_seconds": ${UPTIME_SEC},
-    "uptime_str": "${UPTIME_STR}",
-    "local_time": "${LOCAL_TIME}"
-  },
-  "cpu": {
-    "model": "${CPU_NAME}",
-    "architecture": "${ARCH}",
-    "cores": ${CORES},
-    "bogomips": "${BOGOMIPS}",
-    "usage_pct": ${CPU_PCT},
-    "load_1m": "${L1}",
-    "load_5m": "${L5}",
-    "load_15m": "${L15}"
-  },
+  "system": ${SYSTEM_JSON},
+  "cpu": ${CPU_JSON},
   "memory": {
     "total_mb": ${MEM_TOTAL},
     "used_mb": ${MEM_USED},

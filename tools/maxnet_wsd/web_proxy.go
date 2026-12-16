@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"mime"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -19,11 +21,15 @@ import (
 const (
 	securityPolicyFile  = "/etc/maxnet_security.json"
 	uhttpdBackendOrigin = "http://127.0.0.1:8080"
+	cgiScriptRootDir    = "/www/cgi-bin"
 	certServeFile       = "/etc/uhttpd.crt"
 	webStaticRootDir    = "/www"
 )
 
-var httpsListenerReady atomic.Bool
+var (
+	httpsListenerReady atomic.Bool
+	cgiConcurrencySem  = make(chan struct{}, 64)
+)
 
 func isHTTPSRedirectEnabledOnDisk() bool {
 	data, err := os.ReadFile(securityPolicyFile)
@@ -71,6 +77,29 @@ func hostWithoutPort(hostport string) string {
 		return host
 	}
 	return h
+}
+
+func sanitizeRedirectHost(hostport string) string {
+	h := strings.TrimSpace(hostport)
+	if i := strings.IndexAny(h, "\r\n\t "); i != -1 {
+		h = h[:i]
+	}
+	raw := strings.Trim(hostWithoutPort(h), "[]")
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	clean := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' {
+			clean = append(clean, c)
+		}
+	}
+	res := string(clean)
+	if res == "" {
+		return detectRouterLANIPv4()
+	}
+	return res
 }
 
 func isLoopbackClientOrHost(r *http.Request) bool {
@@ -183,7 +212,11 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func newUhttpdReverseProxy() http.Handler {
-	target, _ := url.Parse(uhttpdBackendOrigin)
+	return newUhttpdReverseProxyTo(uhttpdBackendOrigin)
+}
+
+func newUhttpdReverseProxyTo(backendOrigin string) http.Handler {
+	target, _ := url.Parse(backendOrigin)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.FlushInterval = 100 * time.Millisecond
 	proxy.Transport = &http.Transport{
@@ -193,7 +226,7 @@ func newUhttpdReverseProxy() http.Handler {
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       30 * time.Second,
-		ResponseHeaderTimeout: 25 * time.Second,
+		ResponseHeaderTimeout: 180 * time.Second,
 	}
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -207,18 +240,90 @@ func newUhttpdReverseProxy() http.Handler {
 		if origHost != "" {
 			req.Host = origHost
 		}
+		req.Header.Del("X-Real-IP")
+		req.Header.Del("X-Forwarded-For")
+		req.Header.Del("Forwarded")
 		if clientIP != "" {
 			req.Header.Set("X-Real-IP", clientIP)
-			req.Header.Set("X-Forwarded-For", clientIP)
 		}
 		req.Header.Set("X-Forwarded-Proto", proto)
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = fmt.Fprintf(w, "<!doctype html><html><body style=\"font-family:sans-serif;background:#0b0d12;color:#e5e7eb;padding:32px;\"><h2>MAXNET Web Service Starting</h2><p>Local CGI backend (%s) is starting up. Retrying automatically...</p><script>setTimeout(function(){location.reload();},1500);</script></body></html>", uhttpdBackendOrigin)
+		_, _ = fmt.Fprintf(w, "<!doctype html><html><body style=\"font-family:sans-serif;background:#0b0d12;color:#e5e7eb;padding:32px;\"><h2>MAXNET Web Service Starting</h2><p>Local CGI backend (%s) is starting up. Retrying automatically...</p><script>setTimeout(function(){location.reload();},1500);</script></body></html>", backendOrigin)
 	}
 	return proxy
+}
+
+func isSafeCGIScriptName(name string) bool {
+	if name == "" || name == "." || name == ".." || name == "index.html" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool {
+	if !strings.HasPrefix(r.URL.Path, "/cgi-bin/") {
+		return false
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/cgi-bin/")
+	if !isSafeCGIScriptName(name) {
+		return false
+	}
+	scriptPath := filepath.Join(cgiDir, name)
+	info, err := os.Stat(scriptPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return false
+	}
+
+	select {
+	case cgiConcurrencySem <- struct{}{}:
+		defer func() { <-cgiConcurrencySem }()
+	default:
+		http.Error(w, "Busy: too many concurrent CGI requests", http.StatusServiceUnavailable)
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+	r2 := r.Clone(ctx)
+	r2.Header.Del("X-Real-IP")
+	r2.Header.Del("X-Forwarded-For")
+	r2.Header.Del("Forwarded")
+	r2.Header.Del("X-Maxnet-Internal")
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r2.Header.Get("Authorization"))), "internal ") {
+		r2.Header.Del("Authorization")
+	}
+	clientIP := clientHostOnly(r.RemoteAddr)
+	if clientIP != "" {
+		r2.Header.Set("X-Real-IP", clientIP)
+		r2.RemoteAddr = net.JoinHostPort(clientIP, "0")
+	}
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
+	}
+	r2.Header.Set("X-Forwarded-Proto", proto)
+
+	handler := &cgi.Handler{
+		Path: scriptPath,
+		Root: "/cgi-bin/" + name,
+		Dir:  cgiDir,
+		Env: []string{
+			"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+			"SCRIPT_FILENAME=" + scriptPath,
+		},
+	}
+	handler.ServeHTTP(w, r2)
+	return true
 }
 
 func buildUnifiedWebMux() *http.ServeMux {
@@ -230,6 +335,12 @@ func buildUnifiedWebMux() *http.ServeMux {
 	registerStorageRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if serveStaticWebAsset(w, r) {
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/cgi-bin/") {
+			if !serveCGIRequest(w, r, cgiScriptRootDir) {
+				http.NotFound(w, r)
+			}
 			return
 		}
 		proxy.ServeHTTP(w, r)
@@ -271,7 +382,11 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	fmt.Printf("[MAXNET-WEB] HTTP entrypoint listening on :80\n")
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shouldRedirectHTTPToHTTPS(r) {
-			target := "https://" + hostWithoutPort(r.Host) + r.URL.RequestURI()
+			host := sanitizeRedirectHost(r.Host)
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			target := "https://" + host + r.URL.RequestURI()
 			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}

@@ -109,11 +109,16 @@ BEGIN {
     lname = lp[3];
     lmdns = (nl >= 4) ? lp[4] : "";
     lnb = (nl >= 5) ? lp[5] : "";
+    lcaps = (nl >= 7) ? lp[7] : "";
     lnip = norm_ip(lip);
     if (lip != "" && !is_ignored_ip(lnip) && !(lnip in self_ips)) {
       if (lname != "" && !(lip in ip_name)) ip_name[lip] = lname;
       if (lmdns != "") ip_mdns[lip] = lmdns;
       if (lnb != "") netbios_name[lip] = lnb;
+      if (lcaps != "") {
+        ip_caps[lip] = lcaps;
+        if (lm != "") mac_caps[lm] = lcaps;
+      }
       if (is_unicast_mac(lm) && lip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
         ip_to_mac[lnip] = lm;
         if (!(lm in mac_prio) || 15 > mac_prio[lm]) {
@@ -206,15 +211,21 @@ BEGIN {
   close(hist_file);
   while ((getline hline < hist_file) > 0) {
     if (hline ~ /"mac":/ && hline ~ /"ip":/) {
-      hmac = ""; hip = ""; hname = "";
+      hmac = ""; hip = ""; hname = ""; hlast = 0;
       nh = split(hline, hp, "\"");
       for (k = 1; k <= nh; k++) {
         if (hp[k] == "mac") hmac = tolower(hp[k+2]);
         if (hp[k] == "ip") hip = hp[k+2];
         if (hp[k] == "name") hname = hp[k+2];
       }
+      if (match(hline, /"last_seen":[ ]*[0-9]+/)) {
+        tmp_ls = substr(hline, RSTART, RLENGTH);
+        sub(/.*:[ ]*/, "", tmp_ls);
+        hlast = tmp_ls + 0;
+      }
       if (hmac != "") {
         hist_ip[hmac] = hip;
+        if (hlast > 0) hist_last_seen[hmac] = hlast;
         if (hname != "" && hname != "Device" && hname != "Network Client") hist_name[hmac] = hname;
       }
     }
@@ -370,7 +381,7 @@ BEGIN {
 
   self_name = (op_mode == "router") ? "MAXNET GATEWAY (Host)" : (router_host " (Node)");
   self_ip6 = (router_ip6 != "") ? router_ip6 : ((op_mode == "router") ? "fd00::1" : "");
-  printf "[{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LOCAL (Router)\",\"vendor\":\"MAXNET\",\"dns_name\":\"%s.lan\",\"domain\":\"lan\",\"mdns\":\"%s.local\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"is_self\":true,\"connected\":true,\"blocked\":false}",
+  printf "[{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LOCAL (Router)\",\"vendor\":\"MAXNET\",\"dns_name\":\"%s.lan\",\"domain\":\"lan\",\"mdns\":\"%s.local\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"is_self\":true,\"connected\":true,\"blocked\":false,\"last_seen\":0,\"cap_web\":true,\"cap_mdns\":true,\"cap_upnp\":false,\"cap_ping\":true}",
     esc_json(lan_ip), esc_json(self_ip6), esc_json(router_mac), esc_json(self_name), esc_json(tolower(router_host)), esc_json(tolower(router_host)), esc_json(toupper(router_host)), esc_json(toupper(router_host));
 
   for (mac in all_macs) {
@@ -439,9 +450,15 @@ BEGIN {
     m_nm = (ip in ip_mdns && ip_mdns[ip] != "") ? ip_mdns[ip] : ((h != "" && h != "Device") ? tolower(h) ".local" : "");
     ll_nm = (h != "" && h != "Device") ? toupper(h) : "";
     nb_nm = (ip in netbios_name && netbios_name[ip] != "") ? netbios_name[ip] : ll_nm;
+    c_last = (mac in hist_last_seen) ? hist_last_seen[mac] : 0;
+    c_caps = (ip in ip_caps && ip_caps[ip] != "") ? ip_caps[ip] : ((mac in mac_caps) ? mac_caps[mac] : "");
+    cap_w = (index(c_caps, "W") > 0) ? "true" : "false";
+    cap_b = (index(c_caps, "B") > 0 || (ip in ip_mdns && ip_mdns[ip] != "")) ? "true" : "false";
+    cap_u = (index(c_caps, "U") > 0) ? "true" : "false";
+    cap_p = (index(c_caps, "P") > 0) ? "true" : "false";
 
-    printf ",{\"ip\":\"%s\",\"ipv6\":\"%s\",\"ipv6_list\":%s,\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":%s,\"blocked\":%s,\"conn_type\":\"%s\",\"is_wifi\":%s,\"ap_id\":\"%s\",\"ap_name\":\"%s\",\"ap_ip\":\"%s\",\"ap_mode\":\"%s\",\"mesh_wifi\":%s,\"mesh_wired\":%s}",
-      esc_json(ip), esc_json(c_ip6), c_ip6_list, esc_json(mac), esc_json(h), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, c_rx, c_tx, c_tot, conn_str, blk, c_conn_type, (c_is_wifi ? "true" : "false"), esc_json(c_ap_id), esc_json(c_ap_name), esc_json(c_ap_ip), esc_json(c_ap_mode), (c_mesh_wifi ? "true" : "false"), (c_mesh_wired ? "true" : "false");
+    printf ",{\"ip\":\"%s\",\"ipv6\":\"%s\",\"ipv6_list\":%s,\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":%s,\"blocked\":%s,\"conn_type\":\"%s\",\"is_wifi\":%s,\"ap_id\":\"%s\",\"ap_name\":\"%s\",\"ap_ip\":\"%s\",\"ap_mode\":\"%s\",\"mesh_wifi\":%s,\"mesh_wired\":%s,\"last_seen\":%.0f,\"cap_web\":%s,\"cap_mdns\":%s,\"cap_upnp\":%s,\"cap_ping\":%s}",
+      esc_json(ip), esc_json(c_ip6), c_ip6_list, esc_json(mac), esc_json(h), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, c_rx, c_tx, c_tot, conn_str, blk, c_conn_type, (c_is_wifi ? "true" : "false"), esc_json(c_ap_id), esc_json(c_ap_name), esc_json(c_ap_ip), esc_json(c_ap_mode), (c_mesh_wifi ? "true" : "false"), (c_mesh_wired ? "true" : "false"), c_last, cap_w, cap_b, cap_u, cap_p;
   }
 
   if (op_mode == "router" || op_mode == "wisp") {
@@ -463,8 +480,14 @@ BEGIN {
         m_nm = (hip in ip_mdns && ip_mdns[hip] != "") ? ip_mdns[hip] : ((hname != "" && hname != "Device") ? tolower(hname) ".local" : "");
         ll_nm = (hname != "" && hname != "Device") ? toupper(hname) : "";
         nb_nm = (hip in netbios_name && netbios_name[hip] != "") ? netbios_name[hip] : ll_nm;
-        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":false,\"blocked\":%s,\"status\":\"disconnected\"}",
-          esc_json(hip), esc_json(hmac), esc_json(hname), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, h_rx, h_tx, h_tot, blk;
+        c_last = (hmac in hist_last_seen) ? hist_last_seen[hmac] : 0;
+        c_caps = (hip in ip_caps && ip_caps[hip] != "") ? ip_caps[hip] : ((hmac in mac_caps) ? mac_caps[hmac] : "");
+        cap_w = (index(c_caps, "W") > 0) ? "true" : "false";
+        cap_b = (index(c_caps, "B") > 0 || (hip in ip_mdns && ip_mdns[hip] != "")) ? "true" : "false";
+        cap_u = (index(c_caps, "U") > 0) ? "true" : "false";
+        cap_p = "false";
+        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":false,\"blocked\":%s,\"status\":\"disconnected\",\"last_seen\":%.0f,\"cap_web\":%s,\"cap_mdns\":%s,\"cap_upnp\":%s,\"cap_ping\":%s}",
+          esc_json(hip), esc_json(hmac), esc_json(hname), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, h_rx, h_tx, h_tot, blk, c_last, cap_w, cap_b, cap_u, cap_p;
       }
     }
   }
@@ -485,8 +508,9 @@ BEGIN {
         m_nm = (bip in ip_mdns && ip_mdns[bip] != "") ? ip_mdns[bip] : ((bname != "" && bname != "Device" && bname != "Blocked Device") ? tolower(bname) ".local" : "");
         ll_nm = (bname != "" && bname != "Device" && bname != "Blocked Device") ? toupper(bname) : "";
         nb_nm = (bip in netbios_name && netbios_name[bip] != "") ? netbios_name[bip] : ll_nm;
-        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LAN\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"connected\":false,\"blocked\":true,\"status\":\"blocked\"}",
-          esc_json(bip), esc_json(bmac), esc_json(bname), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm);
+        c_last = (bmac in hist_last_seen) ? hist_last_seen[bmac] : 0;
+        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"ipv6_list\":[],\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LAN\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"connected\":false,\"blocked\":true,\"status\":\"blocked\",\"last_seen\":%.0f,\"cap_web\":false,\"cap_mdns\":false,\"cap_upnp\":false,\"cap_ping\":false}",
+          esc_json(bip), esc_json(bmac), esc_json(bname), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), c_last;
       }
     }
   }

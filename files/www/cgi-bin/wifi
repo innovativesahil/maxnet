@@ -20,12 +20,7 @@ json_error() {
 }
 
 read_client_body() {
-    if [ -n "${POST_DATA:-}" ]; then
-        printf '%s' "$POST_DATA"
-        return 0
-    fi
-    [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le 4096 ] 2>/dev/null || return 1
-    head -c "$CONTENT_LENGTH" 2>/dev/null
+    read_post_body 4096
 }
 
 valid_client_mac() {
@@ -259,12 +254,6 @@ collect_wifi_clients_and_sources() {
         printf '[]'
     fi)
     printf '%s' "$blocked_macs" | jq -e 'type == "array"' >/dev/null 2>&1 || blocked_macs='[]'
-    while IFS= read -r blocked_mac; do
-        [ -n "$blocked_mac" ] || continue
-        set_station_ban "$blocked_mac" 4294967295 >/dev/null 2>&1 || :
-    done <<EOF_BLOCKED_MACS
-$(printf '%s' "$blocked_macs" | jq -r '.[]' 2>/dev/null)
-EOF_BLOCKED_MACS
 
     lease_file=$(uci -q get dhcp.@dnsmasq[0].leasefile || echo "/tmp/dhcp.leases")
     [ -n "$lease_file" ] || lease_file="/tmp/dhcp.leases"
@@ -369,6 +358,7 @@ if [ "$ACTION" = "clients" ]; then
 fi
 
 if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
+    require_post_method
     MAC=$(printf '%s' "$BODY" | jq -r '.mac // empty' | tr '[:upper:]' '[:lower:]')
     TARGET_AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' | tr '[:upper:]' '[:lower:]')
     TARGET_NAME=$(printf '%s' "$BODY" | jq -r '.name // "Wi-Fi station"' 2>/dev/null)
@@ -453,7 +443,7 @@ if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
         ) </dev/null >/dev/null 2>&1 &
     fi
     jq -cn --argjson blocked "$BLOCKED" --arg mac "$MAC" \
-        '{status:"ok",message:(if $blocked then "Wi-Fi station blocked" else "Wi-Fi station unblocked" end),mac:$mac,blocked:($blocked == 1)}'
+        '{status:"ok",message:(if ($blocked == 1) then "Wi-Fi station blocked" else "Wi-Fi station unblocked" end),mac:$mac,blocked:($blocked == 1)}'
     exit 0
 fi
 
@@ -465,6 +455,7 @@ fi
 
 # 1. HANDLE SETTINGS SAVE (POST / SET)
 if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
+    require_post_method
     resolve_5g_radio
     [ -z "$R2G_DEV" ] && R2G_DEV="radio0"
     [ -z "$R5G_DEV" ] && R5G_DEV="radio1"
@@ -474,6 +465,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     if [ -n "$BODY" ]; then
         eval "$(printf '%s' "$BODY" | jq -r '
           def val(k): if .[k] == false then "0" elif .[k] == true then "1" elif .[k] != null then (.[k]|tostring) else "" end;
+          def val2(k; fb): (val(k)) as $v | if $v != "" then $v else val(fb) end;
           "MASTER_EN=" + (val("master_enabled") | @sh) + "\n" +
           "EN_2G=" + (val("enable_2g") | @sh) + "\n" +
           "SSID_2G=" + (val("ssid_2g") | @sh) + "\n" +
@@ -482,7 +474,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
           "CH_2G=" + (val("channel_2g") | @sh) + "\n" +
           "HT_2G=" + (val("htmode_2g") | @sh) + "\n" +
           "HIDDEN_2G=" + (val("hidden_2g") | @sh) + "\n" +
-          "COUNTRY_2G=" + (val("country_2g") // val("country") // "" | @sh) + "\n" +
+          "COUNTRY_2G=" + (val2("country_2g"; "country") | @sh) + "\n" +
           "EN_5G=" + (val("enable_5g") | @sh) + "\n" +
           "SSID_5G=" + (val("ssid_5g") | @sh) + "\n" +
           "KEY_5G=" + (val("key_5g") | @sh) + "\n" +
@@ -494,7 +486,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
           "HE160_CONF_5G=" + (val("he160_confirmed") | @sh) + "\n" +
           "ALLOW_CH_SWITCH=" + (val("allow_channel_switch") | @sh) + "\n" +
           "HIDDEN_5G=" + (val("hidden_5g") | @sh) + "\n" +
-          "COUNTRY_5G=" + (val("country_5g") // val("country") // "" | @sh)
+          "COUNTRY_5G=" + (val2("country_5g"; "country") | @sh)
         ' 2>/dev/null)"
     fi
 
@@ -524,20 +516,25 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     [ -z "$COUNTRY_5G" ] && COUNTRY_5G=$(get_qs_val "country")
 
     read_uci_wifi_sig() {
-        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
             "$(uci -q get wireless.${R2G_DEV}.disabled)" \
             "$(uci -q get wireless.${R2G_DEV}.channel)" \
             "$(uci -q get wireless.${R2G_DEV}.htmode)" \
             "$(uci -q get wireless.${R2G_DEV}.country)" \
             "$(uci -q get wireless.${AP2G_SEC}.ssid)" \
             "$(uci -q get wireless.${AP2G_SEC}.encryption)" \
+            "$(uci -q get wireless.${AP2G_SEC}.key)" \
+            "$(uci -q get wireless.${AP2G_SEC}.hidden)" \
             "$(uci -q get wireless.${R5G_DEV}.disabled)" \
             "$(uci -q get wireless.${R5G_DEV}.channel)" \
             "$(uci -q get wireless.${R5G_DEV}.htmode)" \
             "$(uci -q get wireless.${R5G_DEV}.country)" \
             "$(uci -q get wireless.${R5G_DEV}.he160_enabled)" \
+            "$(uci -q get wireless.${R5G_DEV}.he160_confirmed)" \
             "$(uci -q get wireless.${R5G_DEV}.base_htmode)" \
             "$(uci -q get wireless.${AP5G_SEC}.ssid)" \
+            "$(uci -q get wireless.${AP5G_SEC}.encryption)" \
+            "$(uci -q get wireless.${AP5G_SEC}.key)" \
             "$(uci -q get wireless.${AP5G_SEC}.hidden)"
     }
     PREV_SIG=$(read_uci_wifi_sig)
@@ -706,26 +703,37 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                     save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$CUR_HT1" "$CUR_CC1" "$CUR_CH1"
                 elif [ "$CUR_CC1" = "$OLD_CC1" ] && [ "$STA_W" -gt 0 ] && [ "$STA_W" -lt 160 ]; then
                     uci set wireless."$R5G_DEV".he160_enabled="1" 2>/dev/null || true
+                    local _pfx5="HE"
+                    case "$TARGET_BASE" in VHT*) _pfx5="VHT" ;; esac
                     CAP_HT="$TARGET_BASE"
-                    [ "$STA_W" -eq 40 ] && CAP_HT="HE40"
-                    [ "$STA_W" -eq 20 ] && CAP_HT="HE20"
+                    [ "$STA_W" -eq 40 ] && CAP_HT="${_pfx5}40"
+                    [ "$STA_W" -eq 20 ] && CAP_HT="${_pfx5}20"
                     CUR_HT1="$CAP_HT"
                     REJ_FLAG="true"
-                    REJ_REASON="UPSTREAM_NOT_160"
+                    REJ_REASON="UPSTREAM_CAP_${STA_W}"
                     ADJUST_MSG="Upstream 5 GHz network operates at ${STA_W} MHz; HE160 preference saved and shared AP+STA radio matched to ${CUR_HT1}."
+                    save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$CUR_HT1" "$CUR_CC1" "$CUR_CH1"
+                elif type apsta_160_dfs_unsafe >/dev/null 2>&1 && apsta_160_dfs_unsafe "$CAPS_JSON" "$CUR_CH1"; then
+                    uci set wireless."$R5G_DEV".he160_enabled="1" 2>/dev/null || true
+                    CUR_HT1="$TARGET_BASE"
+                    REJ_FLAG="false"
+                    REJ_REASON="APSTA_DFS_CAC_GUARD"
+                    ADJUST_MSG="5 GHz backhaul connects at 160 MHz automatically; local Repeater AP operates at ${CUR_HT1} to prevent shared-radio DFS CAC disconnects."
                     save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$CUR_HT1" "$CUR_CC1" "$CUR_CH1"
                 else
                     uci set wireless."$R5G_DEV".he160_enabled="1" 2>/dev/null || true
-                    CUR_HT1=$( [ "$TARGET_BASE" = "VHT80" ] && echo "VHT160" || echo "HE160" )
+                    case "$TARGET_BASE" in VHT*) CUR_HT1="VHT160" ;; *) CUR_HT1="HE160" ;; esac
                     clear_5g_fallback_state
                 fi
             else
                 uci set wireless."$R5G_DEV".he160_enabled="0" 2>/dev/null || true
+                local _pfx5b="HE"
+                case "$TARGET_BASE" in VHT*) _pfx5b="VHT" ;; esac
                 CUR_HT1="$TARGET_BASE"
                 if [ "$STA_W" -eq 40 ] && [ "$(htmode_to_width_mhz "$CUR_HT1")" -gt 40 ]; then
-                    CUR_HT1="HE40"
+                    CUR_HT1="${_pfx5b}40"
                 elif [ "$STA_W" -eq 20 ] && [ "$(htmode_to_width_mhz "$CUR_HT1")" -gt 20 ]; then
-                    CUR_HT1="HE20"
+                    CUR_HT1="${_pfx5b}20"
                 fi
                 clear_5g_fallback_state
             fi
@@ -737,6 +745,8 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             clear_5g_fallback_state
 
             if [ "$TARGET_HE160" = "1" ]; then
+                local _pfx5c="HE"
+                case "$TARGET_BASE" in VHT*) _pfx5c="VHT" ;; esac
                 if [ "$CAPS_SUPP_160" != "1" ]; then
                     REJ_FLAG="true"
                     REJ_REASON="${CAPS_REASON_CODE:-REG_NO_160_SUPPORT}"
@@ -749,10 +759,10 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                     TARGET_HE160="0"
                     save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$TARGET_BASE" "$CUR_CC1" "$CUR_CH1"
                 elif [ "$CUR_CH1" != "auto" ] && [ "$CAPS_CH_160_OK" != "1" ]; then
-                    if [ "$ALLOW_CH_SWITCH" = "1" ] && [ -n "$CH_5G" ]; then
-                        CUR_CH1="$CH_5G"
+                    if [ "$ALLOW_CH_SWITCH" = "1" ] && [ "${REC_CH160:-0}" -gt 0 ] 2>/dev/null; then
+                        CUR_CH1="$REC_CH160"
                         uci set wireless."$R5G_DEV".channel="$CUR_CH1" 2>/dev/null || true
-                        CUR_HT1=$( [ "$TARGET_BASE" = "VHT80" ] && echo "VHT160" || echo "HE160" )
+                        CUR_HT1="${_pfx5c}160"
                     else
                         # Strict fixed-channel preservation: retain fixed channel and safe base bandwidth
                         REJ_FLAG="true"
@@ -763,7 +773,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                         save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$TARGET_BASE" "$CUR_CC1" "$CUR_CH1"
                     fi
                 else
-                    CUR_HT1=$( [ "$TARGET_BASE" = "VHT80" ] && echo "VHT160" || echo "HE160" )
+                    CUR_HT1="${_pfx5c}160"
                 fi
             else
                 CUR_HT1="$TARGET_BASE"
@@ -771,7 +781,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
 
             # Also ensure base bandwidth doesn't exceed 40MHz if country doesn't support 80MHz
             if [ "$(htmode_to_width_mhz "$CUR_HT1")" -eq 80 ] && [ "$CAPS_SUPP_80" != "1" ]; then
-                CUR_HT1=$( [ "$TARGET_BASE" = "VHT80" ] && echo "VHT40" || echo "HE40" )
+                case "$TARGET_BASE" in VHT*) CUR_HT1="VHT40" ;; *) CUR_HT1="HE40" ;; esac
                 [ -z "$ADJUST_MSG" ] && ADJUST_MSG="Country ${CUR_CC1} restricts 5 GHz to ${CUR_HT1}."
             fi
 
@@ -836,9 +846,15 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
 fi
 
 # 2. READ CURRENT CONFIGURATION & CLIENT STATUS (GET)
-if uci -q get wireless.radio0 >/dev/null 2>&1; then
-    R0_DIS=$(uci -q get wireless.radio0.disabled || echo "0")
-    IF0_DIS=$(uci -q get wireless.default_radio0.disabled || echo "0")
+type resolve_5g_radio >/dev/null 2>&1 && resolve_5g_radio >/dev/null 2>&1 || true
+R2G_READ="${R2G_DEV:-radio0}"
+R5G_READ="${R5G_DEV:-radio1}"
+AP2G_READ="default_${R2G_READ}"
+AP5G_READ="default_${R5G_READ}"
+
+if uci -q get "wireless.${R2G_READ}" >/dev/null 2>&1; then
+    R0_DIS=$(uci -q get "wireless.${R2G_READ}.disabled" || echo "0")
+    IF0_DIS=$(uci -q get "wireless.${AP2G_READ}.disabled" || echo "0")
 else
     R0_DIS="1"
     IF0_DIS="1"
@@ -846,17 +862,17 @@ fi
 EN_2G=1
 [ "$R0_DIS" = "1" ] || [ "$IF0_DIS" = "1" ] && EN_2G=0
 
-SSID_2G=$(uci get wireless.default_radio0.ssid 2>/dev/null || echo "MAXNET")
-KEY_2G=$(uci get wireless.default_radio0.key 2>/dev/null || echo "")
-ENC_2G=$(uci get wireless.default_radio0.encryption 2>/dev/null || echo "none")
-CH_2G=$(uci get wireless.radio0.channel 2>/dev/null || echo "1")
-HT_2G=$(uci get wireless.radio0.htmode 2>/dev/null || echo "HE20")
-HIDDEN_2G=$(uci get wireless.default_radio0.hidden 2>/dev/null || echo "0")
-CC_2G=$(uci get wireless.radio0.country 2>/dev/null || echo "US")
+SSID_2G=$(uci get "wireless.${AP2G_READ}.ssid" 2>/dev/null || echo "MAXNET")
+KEY_2G=$(uci get "wireless.${AP2G_READ}.key" 2>/dev/null || echo "")
+ENC_2G=$(uci get "wireless.${AP2G_READ}.encryption" 2>/dev/null || echo "none")
+CH_2G=$(uci get "wireless.${R2G_READ}.channel" 2>/dev/null || echo "1")
+HT_2G=$(uci get "wireless.${R2G_READ}.htmode" 2>/dev/null || echo "HE20")
+HIDDEN_2G=$(uci get "wireless.${AP2G_READ}.hidden" 2>/dev/null || echo "0")
+CC_2G=$(uci get "wireless.${R2G_READ}.country" 2>/dev/null || echo "US")
 
-if uci -q get wireless.radio1 >/dev/null 2>&1; then
-    R1_DIS=$(uci -q get wireless.radio1.disabled || echo "0")
-    IF1_DIS=$(uci -q get wireless.default_radio1.disabled || echo "0")
+if uci -q get "wireless.${R5G_READ}" >/dev/null 2>&1; then
+    R1_DIS=$(uci -q get "wireless.${R5G_READ}.disabled" || echo "0")
+    IF1_DIS=$(uci -q get "wireless.${AP5G_READ}.disabled" || echo "0")
 else
     R1_DIS="1"
     IF1_DIS="1"
@@ -864,16 +880,16 @@ fi
 EN_5G=1
 [ "$R1_DIS" = "1" ] || [ "$IF1_DIS" = "1" ] && EN_5G=0
 
-SSID_5G=$(uci get wireless.default_radio1.ssid 2>/dev/null || echo "MAXNET-5G")
-KEY_5G=$(uci get wireless.default_radio1.key 2>/dev/null || echo "")
-ENC_5G=$(uci get wireless.default_radio1.encryption 2>/dev/null || echo "none")
-CH_5G=$(uci get "wireless.${R5G_DEV:-radio1}.channel" 2>/dev/null || echo "36")
-HT_5G=$(uci get "wireless.${R5G_DEV:-radio1}.htmode" 2>/dev/null || echo "HE80")
-BASE_HT_5G=$(uci -q get "wireless.${R5G_DEV:-radio1}.base_htmode" || true)
-HE160_EN_5G=$(uci -q get "wireless.${R5G_DEV:-radio1}.he160_enabled" || true)
-HE160_CONF_5G=$(uci -q get "wireless.${R5G_DEV:-radio1}.he160_confirmed" || echo "0")
-HIDDEN_5G=$(uci get "wireless.default_${R5G_DEV:-radio1}.hidden" 2>/dev/null || echo "0")
-CC_5G=$(uci get "wireless.${R5G_DEV:-radio1}.country" 2>/dev/null || echo "US")
+SSID_5G=$(uci get "wireless.${AP5G_READ}.ssid" 2>/dev/null || echo "MAXNET-5G")
+KEY_5G=$(uci get "wireless.${AP5G_READ}.key" 2>/dev/null || echo "")
+ENC_5G=$(uci get "wireless.${AP5G_READ}.encryption" 2>/dev/null || echo "none")
+CH_5G=$(uci get "wireless.${R5G_READ}.channel" 2>/dev/null || echo "36")
+HT_5G=$(uci get "wireless.${R5G_READ}.htmode" 2>/dev/null || echo "HE80")
+BASE_HT_5G=$(uci -q get "wireless.${R5G_READ}.base_htmode" || true)
+HE160_EN_5G=$(uci -q get "wireless.${R5G_READ}.he160_enabled" || true)
+HE160_CONF_5G=$(uci -q get "wireless.${R5G_READ}.he160_confirmed" || echo "0")
+HIDDEN_5G=$(uci get "wireless.${AP5G_READ}.hidden" 2>/dev/null || echo "0")
+CC_5G=$(uci get "wireless.${R5G_READ}.country" 2>/dev/null || echo "US")
 
 # Preserve existing pre-upgrade HE160 configurations seamlessly without losing user intent
 if [ -z "$HE160_EN_5G" ]; then
@@ -940,8 +956,8 @@ HW_2G=0
 HW_5G=0
 for wpath in /sys/class/ieee80211/phy*; do
     [ -d "$wpath" ] || continue
-    iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "2412 MHz|Band 1:" && HW_2G=1
-    iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "5180 MHz|Band 2:" && HW_5G=1
+    iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "2412(\.0)? MHz|2462(\.0)? MHz" && HW_2G=1
+    iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "5180(\.0)? MHz|5500(\.0)? MHz|Band 2:" && HW_5G=1
 done
 [ -d /sys/class/net/phy0-ap0 ] || [ -d /sys/class/net/wlan0 ] || [ -d /sys/bus/platform/devices/c000000.wifi ] && HW_2G=1
 [ -d /sys/class/net/phy1-ap0 ] || [ -d /sys/class/net/wlan1 ] || [ -d /sys/bus/pci/devices/0001:01:00.0 ] && HW_5G=1

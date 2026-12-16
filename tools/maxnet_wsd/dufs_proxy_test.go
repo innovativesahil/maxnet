@@ -293,6 +293,26 @@ func TestShareDeduplicateDefaultExpiryAndPin(t *testing.T) {
 	if rrWithPin.Code != http.StatusOK || rrWithPin.Body.String() != "video-bytes-here" {
 		t.Fatalf("expected 200 with valid PIN, got %d (%q)", rrWithPin.Code, rrWithPin.Body.String())
 	}
+
+	// PIN brute-force rate limit: 5 bad attempts -> 6th blocked with 429 Too Many Requests
+	for i := 0; i < 5; i++ {
+		badReq := httptest.NewRequest(http.MethodPost, "/s/"+resp1.Share.Token+"/demo.mp4", strings.NewReader("pin=0000"))
+		badReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		badReq.RemoteAddr = "10.0.0.200:5555"
+		badRR := httptest.NewRecorder()
+		handlePublicShareDownload(badRR, badReq)
+		if badRR.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401 on bad PIN, got %d", i+1, badRR.Code)
+		}
+	}
+	lockedReq := httptest.NewRequest(http.MethodPost, "/s/"+resp1.Share.Token+"/demo.mp4", strings.NewReader("pin=4321"))
+	lockedReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	lockedReq.RemoteAddr = "10.0.0.200:5555"
+	lockedRR := httptest.NewRecorder()
+	handlePublicShareDownload(lockedRR, lockedReq)
+	if lockedRR.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 5 failed PIN attempts, got %d", lockedRR.Code)
+	}
 }
 
 func TestHandleFileThumbResize(t *testing.T) {

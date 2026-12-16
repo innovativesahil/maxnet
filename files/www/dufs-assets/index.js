@@ -1496,7 +1496,7 @@ function openQuickHtmlEditorPrompt() {
         const starter = /\.html?$/i.test(name)
           ? '<!doctype html>\n<html>\n<head>\n  <meta charset="utf-8">\n  <style>\n    body { font-family: sans-serif; padding: 24px; background: #0f172a; color: #f8fafc; }\n    .card { padding: 20px; border-radius: 14px; background: #1e293b; border: 1px solid #334155; }\n  </style>\n</head>\n<body>\n  <div class="card">\n    <h2>Live WebUI Preview</h2>\n    <p>Edit code on the left to see instant updates.</p>\n  </div>\n</body>\n</html>\n'
           : '';
-        const putRes = await fetch(itemUrlForRel(rel, false), { method: 'PUT', body: new Blob([starter], { type: 'text/plain' }) });
+        const putRes = await fetch(itemUrlForRel(rel, false), { method: 'PUT', credentials: 'same-origin', body: new Blob([starter], { type: 'text/plain' }) });
         if (!putRes.ok) {
           showToast(formatHttpErr(putRes.status, 'Unable to create file'), 'error');
           return false;
@@ -2838,7 +2838,7 @@ async function openItem(relPath, isDir) {
     let bodyHtml = '';
     if (isVideoExt(fname)) {
       bodyHtml = `
-        <video id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;max-height:60vh;border-radius:10px;background:#000;display:block;"></video>
+        <video id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" data-fallback-src="${escapeHtml(directUrl)}" controls controlsList="nodownload noplaybackrate" disablePictureInPicture autoplay playsinline preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=this.dataset.fallbackSrc||'';}" style="width:100%;max-height:60vh;border-radius:10px;background:#000;display:block;"></video>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
           <div id="dufsSpeedBar" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
             ${['0.75', '1', '1.25', '1.5', '2'].map(r => `<button type="button" class="dufs-speed-pill${r === '1' ? ' is-active' : ''}" data-rate="${r}">${r}x</button>`).join('')}
@@ -2848,7 +2848,7 @@ async function openItem(relPath, isDir) {
       `;
     } else {
       bodyHtml = `
-        <audio id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(directUrl)}';}" style="width:100%;"></audio>
+        <audio id="dufsModalMediaPlayer" src="${escapeHtml(streamUrl)}" data-fallback-src="${escapeHtml(directUrl)}" controls autoplay preload="metadata" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=this.dataset.fallbackSrc||'';}" style="width:100%;"></audio>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
           <a href="${escapeHtml(fastDlUrl)}" download="${escapeHtml(fname)}" class="dufs-btn dufs-btn-ghost" style="height:28px;padding:0 12px;font-size:11px;">Download</a>
         </div>
@@ -3014,7 +3014,7 @@ function promptNewFolder() {
         showToast('Folder name required', 'error');
         return false;
       }
-      const res = await fetch(itemUrlInCurrent(name, true), { method: 'MKCOL' });
+      const res = await fetch(itemUrlInCurrent(name, true), { method: 'MKCOL', credentials: 'same-origin' });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Failed to create folder (' + res.status + ')'), 'error');
         return false;
@@ -3052,7 +3052,7 @@ function promptNewFile() {
         return false;
       }
       const blob = new Blob([body], { type: 'text/plain' });
-      const res = await fetch(itemUrlInCurrent(name, false), { method: 'PUT', body: blob });
+      const res = await fetch(itemUrlInCurrent(name, false), { method: 'PUT', credentials: 'same-origin', body: blob });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Failed to create file (' + res.status + ')'), 'error');
         return false;
@@ -3086,7 +3086,7 @@ function promptRename(relPath) {
       if (!newName || newName === curName) return;
       const srcUrl = itemUrlForRel(relPath, isDir);
       const dstUrl = itemUrlForRel(joinRel(dir, newName), isDir);
-      const res = await fetch(srcUrl, { method: 'MOVE', headers: { Destination: dstUrl } });
+      const res = await fetch(srcUrl, { method: 'MOVE', credentials: 'same-origin', headers: { Destination: dstUrl } });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Rename failed (' + res.status + ')'), 'error');
         return false;
@@ -3190,21 +3190,36 @@ function promptDeleteItems(items) {
   document.getElementById('dufsDelPermBtn')?.addEventListener('click', async () => {
     closeModal(false);
     let okCnt = 0;
+    let lastErr = '';
+    const entryMap = new Map((Array.isArray(DATA?.paths) ? DATA.paths : []).map(p => [
+      joinRel(getRelDir(), p.name),
+      String(p.path_type || '').toLowerCase().includes('dir')
+    ]));
     for (const rel of items) {
+      const isDirHint = entryMap.get(rel) === true;
       try {
-        const res = await fetch(itemUrlForRel(rel, false), { method: 'DELETE' });
+        let res = await fetch(itemUrlForRel(rel, isDirHint), { method: 'DELETE', credentials: 'same-origin' });
+        if (!res.ok && (res.status === 404 || res.status === 405 || res.status === 409)) {
+          res = await fetch(itemUrlForRel(rel, !isDirHint), { method: 'DELETE', credentials: 'same-origin' });
+        }
         if (res.ok) {
           okCnt++;
           selectedItems.delete(rel);
+        } else {
+          const errTxt = await res.text().catch(() => '');
+          lastErr = formatHttpErr(res.status, errTxt.trim() || ('Permanent delete failed (' + res.status + ')'));
         }
-      } catch (e) {}
+      } catch (e) {
+        lastErr = e && e.message ? e.message : 'Permanent delete request failed';
+      }
     }
+    updateSelectionBar();
     if (okCnt > 0) {
       showToast('Permanently deleted ' + okCnt + ' item' + (okCnt === 1 ? '' : 's'));
       await reloadCurrentListing();
       fetchStorageInfoQuiet();
     } else {
-      showToast('Permanent delete failed', 'error');
+      showToast(lastErr || 'Permanent delete failed', 'error');
     }
   });
 }
@@ -3729,7 +3744,7 @@ async function createPickerFolder() {
   const name = (inp?.value || '').trim().replace(/[\\/]/g, '');
   if (!name) return;
   const target = joinRel(pickerState.path, name);
-  const res = await fetch(itemUrlForRel(target, true), { method: 'MKCOL' });
+  const res = await fetch(itemUrlForRel(target, true), { method: 'MKCOL', credentials: 'same-origin' });
   if (!res.ok) {
     showToast('Unable to create folder (' + res.status + ')', 'error');
     return;
@@ -4183,11 +4198,23 @@ async function ensureDirTree(relParent) {
   const clean = String(relParent || '').replace(/^\/+|\/+$/g, '');
   if (!clean) return;
   const parts = clean.split('/').filter(Boolean);
+  const base = String(getRelDir() || '').replace(/^\/+|\/+$/g, '');
+  const baseParts = base ? base.split('/').filter(Boolean) : [];
+  const isContainer = !!(cachedInfo && cachedInfo.is_container_root);
   let acc = '';
-  for (const part of parts) {
-    acc = joinRel(acc, part);
+  for (let i = 0; i < parts.length; i++) {
+    acc = joinRel(acc, parts[i]);
+    // Never MKCOL already-open ancestor directories or protected USB container drive roots (e.g. /sda)
+    if (i < baseParts.length && parts[i] === baseParts[i]) {
+      createdDirsCache.add(acc);
+      continue;
+    }
+    if (isContainer && i === 0) {
+      createdDirsCache.add(acc);
+      continue;
+    }
     if (createdDirsCache.has(acc)) continue;
-    const res = await fetch(itemUrlForRel(acc, true), { method: 'MKCOL' });
+    const res = await fetch(itemUrlForRel(acc, true), { method: 'MKCOL', credentials: 'same-origin' });
     if (res.ok || res.status === 405 || res.status === 301) {
       createdDirsCache.add(acc);
     } else {
@@ -4212,6 +4239,7 @@ async function uploadSingleRecord(rec) {
     activeXhrs.set(rec.id, xhr);
 
     xhr.open('PUT', targetUrl, true);
+    xhr.withCredentials = true;
     xhr.upload.onprogress = (ev) => {
       if (!ev.lengthComputable) return;
       rec.loaded = Math.min(rec.size || ev.total, ev.loaded);

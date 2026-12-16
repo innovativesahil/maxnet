@@ -28,10 +28,41 @@ if [ "$INTERFACE" = "wwan6" ]; then
                 [ -x /etc/hotplug.d/iface/35-repeater-opt ] && INTERFACE=wwan6 ACTION="$ACTION" DEVICE="$STA6" sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
                 w6=0
                 cur_pfx=""
+                pfx_cnt=0
+                stale_cnt=0
                 while [ "$w6" -lt 10 ]; do
                     [ "$(cat "$WWAN6_GEN_FILE" 2>/dev/null || echo 0)" = "$my6" ] || exit 0
                     if [ -n "$STA6" ] && [ -d "/sys/class/net/$STA6" ]; then
-                        cur_pfx=$(ip -6 addr show dev "$STA6" scope global 2>/dev/null | awk '/inet6 [23][0-9a-f:]+/ { split($2,a,"/"); n=split(a[1],h,":"); if (n>=4) { print h[1]":"h[2]":"h[3]":"h[4]"::/64"; exit } }')
+                        v6_meta=$(ip -6 addr show dev "$STA6" scope global 2>/dev/null | awk '
+                            /inet6 [23][0-9a-fA-F:]+/ { addr=$2; sub(/\/.*/, "", addr); next }
+                            addr != "" && /valid_lft/ {
+                                if ($0 ~ /preferred_lft 0sec/) { addr=""; next }
+                                vl=0; for(i=1;i<=NF;i++) if($i=="valid_lft") { v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?999999:v+0) }
+                                if (index(addr, "::") > 0) {
+                                    split(addr, lr, "::")
+                                    nl = (lr[1]==""?0:split(lr[1], l, ":")); nr = (lr[2]==""?0:split(lr[2], r, ":"))
+                                    z = 8 - nl - nr; k = 0
+                                    for (i=1; i<=nl; i++) h[++k] = l[i]
+                                    for (i=1; i<=z; i++) h[++k] = "0"
+                                    for (i=1; i<=nr; i++) h[++k] = r[i]
+                                } else { split(addr, h, ":") }
+                                p = h[1]":"h[2]":"h[3]":"h[4]"::/64"
+                                if (!(p in seen) || vl > seen[p]) seen[p] = vl
+                                if (vl > best_vl) { best_vl = vl; best_pfx = p }
+                                addr=""
+                            }
+                            END {
+                                cnt=0; stale=0
+                                for (p in seen) {
+                                    cnt++
+                                    if (best_vl - seen[p] >= 60) stale++
+                                }
+                                printf "%s %d %d\n", best_pfx, cnt, stale
+                            }')
+                        set -- $v6_meta
+                        cur_pfx="${1:-}"
+                        pfx_cnt="${2:-0}"
+                        stale_cnt="${3:-0}"
                         [ -n "$cur_pfx" ] && break
                     fi
                     sleep 1
@@ -41,9 +72,24 @@ if [ "$INTERFACE" = "wwan6" ]; then
                 prev_pfx=$(cat "$WWAN6_PFX_FILE" 2>/dev/null || true)
                 [ -x /etc/hotplug.d/iface/35-repeater-opt ] && INTERFACE=wwan6 ACTION="$ACTION" DEVICE="$STA6" sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
                 if [ "$MODE6" = "repeater" ] || [ "$MODE6" = "wisp" ]; then
+                    if [ -n "$cur_pfx" ] && { [ "${stale_cnt:-0}" -gt 0 ] || { [ -n "$prev_pfx" ] && [ "$cur_pfx" != "$prev_pfx" ] && [ "${pfx_cnt:-0}" -gt 1 ]; }; }; then
+                        now6=$(date +%s 2>/dev/null || echo 0)
+                        last_renew=$(cat /tmp/maxnet_wwan6_renew_ts 2>/dev/null || echo 0)
+                        if [ $((now6 - last_renew)) -ge 20 ]; then
+                            printf '%s' "$now6" > /tmp/maxnet_wwan6_renew_ts 2>/dev/null || true
+                            printf '%s' "$cur_pfx" > "$WWAN6_PFX_FILE" 2>/dev/null || true
+                            logger -t maxnet_wwan "Purging stale upstream IPv6 prefix on wwan6 (active: $cur_pfx, stale: $stale_cnt)"
+                            ifup wwan6 >/dev/null 2>&1 || true
+                            exit 0
+                        fi
+                    fi
                     if [ -n "$cur_pfx" ] && { [ "$cur_pfx" != "$prev_pfx" ] || [ "$ACTION" = "ifup" ] || ! pgrep -x odhcpd >/dev/null 2>&1; }; then
                         printf '%s' "$cur_pfx" > "$WWAN6_PFX_FILE" 2>/dev/null || true
-                        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+                        if pgrep -x odhcpd >/dev/null 2>&1; then
+                            /etc/init.d/odhcpd reload >/dev/null 2>&1 || /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+                        else
+                            /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+                        fi
                         ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
                         [ -n "$STA6" ] && ip -6 neigh flush dev "$STA6" nud failed 2>/dev/null || true
                     fi
@@ -94,54 +140,61 @@ release_lock() {
 
 case "$ACTION" in
     ifup|ifupdate)
-        bump_wwan_gen >/dev/null
-        acquire_lock || exit 0
-        MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-        WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
-        WWAN_IP=$(printf '%s' "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
-        WWAN_IF=$(printf '%s' "$WWAN_JSON" | jq -r '.l3_device // .device // empty' 2>/dev/null)
-        WWAN_MASK_LEN=$(printf '%s' "$WWAN_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null)
+        MY_GEN=$(bump_wwan_gen)
+        (
+            acquire_lock || exit 0
+            [ "$(cat "$GEN_FILE" 2>/dev/null || echo 0)" = "$MY_GEN" ] || { release_lock; exit 0; }
+            MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+            WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
+            WWAN_IP=$(printf '%s' "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+            WWAN_IF=$(printf '%s' "$WWAN_JSON" | jq -r '.l3_device // .device // empty' 2>/dev/null)
+            WWAN_MASK_LEN=$(printf '%s' "$WWAN_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null)
 
-        if [ -z "$WWAN_IP" ] || [ "$WWAN_IP" = "null" ]; then
-            release_lock
-            exit 0
-        fi
+            if [ -z "$WWAN_IP" ] || [ "$WWAN_IP" = "null" ]; then
+                release_lock
+                exit 0
+            fi
 
-        DELAY_SEC=0
-        if [ -f /tmp/maxnet_wifi_connect_pending ]; then
-            DELAY_SEC=3
-            rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
-        elif [ "$MODE" = "repeater" ] && [ ! -f /tmp/maxnet_repeater_boot_synced ]; then
-            DELAY_SEC=1
-        fi
+            DELAY_SEC=0
+            if [ -f /tmp/maxnet_wifi_connect_pending ]; then
+                DELAY_SEC=2
+            elif [ "$MODE" = "repeater" ] && [ ! -f /tmp/maxnet_repeater_boot_synced ]; then
+                DELAY_SEC=1
+            fi
 
-        if [ "$MODE" = "repeater" ]; then
-            (
+            if [ "$MODE" = "repeater" ]; then
                 apply_repeater_bridge_live "$DELAY_SEC" "$ACTION" >/dev/null 2>&1
                 type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
+                rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
                 if command -v relayd >/dev/null 2>&1 && [ -x /etc/init.d/relayd ] && ! relayd_sockets_healthy "$WWAN_IF" "$WWAN_IP"; then
                     /etc/init.d/relayd restart >/dev/null 2>&1 || true
                 fi
                 release_lock
-            ) >/dev/null 2>&1 </dev/null &
-            exit 0
-        elif [ "$MODE" = "wisp" ] || [ "$MODE" = "router" ]; then
-            set_wwan_firewall_zone 'wan' '1'
-            [ "$MODE" = "wisp" ] && type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'wisp'
-            LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-            LAN_MASK=$(uci -q get network.lan.netmask || echo "255.255.255.0")
-            WWAN_MASK=$(prefix_to_mask "$WWAN_MASK_LEN")
-            if ipv4_subnets_overlap "${LAN_IP:-10.0.0.1}" "$LAN_MASK" "$WWAN_IP" "$WWAN_MASK"; then
-                NEW_IP=$(pick_noncolliding_lan_ip "$WWAN_IP" "$WWAN_MASK" "$LAN_IP" "$LAN_MASK")
-                printf '%s' "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
-                (
+                exit 0
+            elif [ "$MODE" = "wisp" ] || [ "$MODE" = "router" ]; then
+                set_wwan_firewall_zone 'wan' '1'
+                [ "$MODE" = "wisp" ] && type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'wisp'
+                LAN_RAW_IP=$(uci -q get network.lan.ipaddr || true)
+                LAN_IP=$(printf '%s' "$LAN_RAW_IP" | awk '{print $1}' | cut -d/ -f1)
+                LAN_MASK=$(uci -q get network.lan.netmask || true)
+                if [ -z "$LAN_MASK" ]; then
+                    case "$LAN_RAW_IP" in
+                        */*) LAN_MASK=$(prefix_to_mask "${LAN_RAW_IP#*/}") ;;
+                        *) LAN_MASK="255.255.255.0" ;;
+                    esac
+                fi
+                WWAN_MASK=$(prefix_to_mask "$WWAN_MASK_LEN")
+                if ipv4_subnets_overlap "${LAN_IP:-10.0.0.1}" "$LAN_MASK" "$WWAN_IP" "$WWAN_MASK"; then
+                    NEW_IP=$(pick_noncolliding_lan_ip "$WWAN_IP" "$WWAN_MASK" "$LAN_IP" "$LAN_MASK")
+                    printf '%s' "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
                     [ "$DELAY_SEC" -gt 0 ] && sleep "$DELAY_SEC"
                     uci -q delete network.lan.ipaddr
                     uci -q set network.lan.ipaddr="$NEW_IP"
                     uci -q set network.lan.netmask="255.255.255.0"
                     uci commit network
-                    sync_lan_dhcp_options "$NEW_IP"
+                    [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ] && sync_lan_dhcp_options "$NEW_IP"
                     sync_router_identity_hosts "$NEW_IP" >/dev/null 2>&1 || true
+                    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$NEW_IP" "255.255.255.0" >/dev/null 2>&1 || true
                     /etc/init.d/network reload >/dev/null 2>&1 || true
                     /etc/init.d/firewall reload >/dev/null 2>&1 || true
                     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
@@ -149,17 +202,25 @@ case "$ACTION" in
                     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
                     type kick_lan_wifi_clients_renew >/dev/null 2>&1 && kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
                     type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
+                    rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
                     release_lock
-                ) >/dev/null 2>&1 </dev/null &
-                exit 0
+                    exit 0
+                fi
+                # Even without subnet shift, guarantee dhcp_option and fw4 NAT match active LAN IP on initial up
+                if [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; then
+                    sync_lan_dhcp_options "${LAN_IP:-10.0.0.1}"
+                fi
+                if [ "$ACTION" = "ifup" ] || [ -f /tmp/maxnet_wifi_connect_pending ]; then
+                    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+                    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+                fi
+                type reconcile_apsta_radio_width >/dev/null 2>&1 && {
+                    reconcile_apsta_radio_width >/dev/null 2>&1 || true
+                    rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+                }
             fi
-            # Even without subnet shift, guarantee dhcp_option and fw4 NAT match active LAN IP
-            sync_lan_dhcp_options "${LAN_IP:-10.0.0.1}"
-            /etc/init.d/firewall reload >/dev/null 2>&1 || true
-            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-            type reconcile_apsta_radio_width >/dev/null 2>&1 && ( reconcile_apsta_radio_width >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-        fi
-        release_lock
+            release_lock
+        ) </dev/null >/dev/null 2>&1 &
         ;;
     ifdown)
         MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
@@ -170,7 +231,9 @@ case "$ACTION" in
                     sleep 2
                 else
                     w_sec=0
-                    while [ "$w_sec" -lt 18 ]; do
+                    max_wait=24
+                    [ -f /tmp/maxnet_wifi_connect_pending ] && max_wait=68
+                    while [ "$w_sec" -lt "$max_wait" ]; do
                         sleep 3
                         w_sec=$((w_sec + 3))
                         [ "$(cat "$GEN_FILE" 2>/dev/null || echo 0)" = "$DOWN_GEN" ] || exit 0
@@ -180,6 +243,7 @@ case "$ACTION" in
                     done
                 fi
                 [ "$(cat "$GEN_FILE" 2>/dev/null || echo 0)" = "$DOWN_GEN" ] || exit 0
+                [ -f /tmp/maxnet_manual_disconnect ] && exit 0
                 CUR_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
                 [ "$CUR_MODE" = "repeater" ] || exit 0
                 W_UP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.up // false' 2>/dev/null)

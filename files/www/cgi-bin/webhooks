@@ -2,23 +2,27 @@
 # ==============================================================================
 # MAXNET OS CENTRALIZED WEBHOOK NOTIFICATION ENGINE
 # Engineered & Developed by Mahendra Mali - Max (c) 2026
-# Donation & Support via UPI: 9824584454@ybl
 # ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
-require_auth
-
+if ! is_trusted_internal_request; then
+    require_auth
+fi
 
 CONF_FILE="/etc/maxnet_webhooks.json"
 LOCAL_CONF_FILE="/etc/maxnet_notification_rules.json"
 NOTIF_FILE="/etc/maxnet_notifications.json"
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+POST_DATA=$(read_post_body 65536 2>/dev/null || printf '%s' "${POST_DATA:-}")
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | sed -n 's/.*"action"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
 [ -z "$ACTION" ] && ACTION="get"
+# Trusted internal IPC requests without an authenticated user session may only dispatch alerts
+if is_trusted_internal_request && [ "$ACTION" != "dispatch" ]; then
+    require_auth
+fi
 
 # Dynamic Gzip Compression Helper for Maximum Throughput & Zero CPU Waste
 send_json_str() {
@@ -247,11 +251,44 @@ if [ "$ACTION" = "get" ]; then
     exit 0
 fi
 
+is_safe_webhook_url() {
+    case "$1" in
+        http://*|https://*) ;;
+        *) return 1 ;;
+    esac
+    local _host="${1#http://}"
+    _host="${_host#https://}"
+    _host="${_host%%/*}"
+    _host="${_host##*@}"
+    case "$_host" in
+        \[*\]:*) _host="${_host%%]:*}]"; _host="${_host#[}"; _host="${_host%]}" ;;
+        \[*\]) _host="${_host#[}"; _host="${_host%]}" ;;
+        *:*) _host="${_host%:*}" ;;
+    esac
+    _host=$(printf '%s' "$_host" | tr 'A-Z' 'a-z')
+    case "$_host" in
+        ""|localhost|*.localhost|127.*|0.0.0.0|::1|::|0:0:0:0:0:0:0:1|169.254.*|fe80:*)
+            return 1 ;;
+    esac
+    return 0
+}
+
 # ==================== ACTION: SET ====================
 if [ "$ACTION" = "set" ]; then
+    require_post_method
     init_config
     if [ -n "$POST_DATA" ]; then
         if echo "$POST_DATA" | jq . >/dev/null 2>&1; then
+            _dc_u=$(echo "$POST_DATA" | jq -r '.discord.webhook_url // empty' 2>/dev/null)
+            _nt_u=$(echo "$POST_DATA" | jq -r '.ntfy.topic_url // empty' 2>/dev/null)
+            if [ -n "$_dc_u" ] && ! is_safe_webhook_url "$_dc_u"; then
+                send_json_str '{"status":"error","message":"Blocked unsafe or loopback Discord webhook URL."}'
+                exit 0
+            fi
+            if [ -n "$_nt_u" ] && ! is_safe_webhook_url "$_nt_u"; then
+                send_json_str '{"status":"error","message":"Blocked unsafe or loopback ntfy topic URL."}'
+                exit 0
+            fi
             echo "$POST_DATA" | jq . > "$CONF_FILE"
             send_json_str '{"status":"ok","message":"Webhook configuration saved successfully."}'
             exit 0
@@ -263,6 +300,7 @@ fi
 
 # ==================== ACTION: TEST ====================
 if [ "$ACTION" = "test" ]; then
+    require_post_method
     init_config
     PROVIDER=$(echo "$QUERY_STRING" | sed -n 's/^.*provider=\([^&]*\).*$/\1/p')
     [ -z "$PROVIDER" ] && PROVIDER=$(echo "$POST_DATA" | sed -n 's/.*"provider"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
@@ -293,7 +331,7 @@ if [ "$ACTION" = "test" ]; then
         else
             ERR=$(echo "$RESP" | jq -r '.description // "Failed to send message"' 2>/dev/null)
             [ -z "$ERR" ] && ERR="$RESP"
-            send_json_str "{\"status\":\"error\",\"message\":\"Telegram error: $ERR\"}"
+            send_json_str "$(jq -cn --arg msg "Telegram error: $ERR" '{status:"error",message:$msg}')"
         fi
         exit 0
     elif [ "$PROVIDER" = "discord" ]; then
@@ -304,17 +342,23 @@ if [ "$ACTION" = "test" ]; then
             send_json_str '{"status":"error","message":"Discord Webhook URL is required."}'
             exit 0
         fi
+        if ! is_safe_webhook_url "$URL"; then
+            send_json_str '{"status":"error","message":"Blocked unsafe or loopback webhook URL."}'
+            exit 0
+        fi
 
+        DISC_TMP="/tmp/discord_resp_$$.txt"
         PAYLOAD=$(jq -cn --arg content "**[MAXNET GATEWAY]** Discord webhook test notification verified successfully from router (${LAN_IP})!" '{username:"MAXNET Gateway",avatar_url:"https://raw.githubusercontent.com/ohhmax/maxnet/main/files/www/favicon.svg",content:$content}')
-        HTTP_CODE=$(curl -s -m 8 -o /tmp/discord_resp.txt -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$URL" 2>&1)
+        HTTP_CODE=$(curl -s -m 8 -o "$DISC_TMP" -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$URL" 2>&1)
 
         if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "204" ]; then
+            rm -f "$DISC_TMP"
             send_json_str '{"status":"ok","message":"Discord test alert delivered successfully!"}'
         else
-            RESP=$(cat /tmp/discord_resp.txt 2>/dev/null)
-            send_json_str "{\"status\":\"error\",\"message\":\"Discord error (HTTP $HTTP_CODE): $RESP\"}"
+            RESP=$(cat "$DISC_TMP" 2>/dev/null)
+            rm -f "$DISC_TMP"
+            send_json_str "$(jq -cn --arg msg "Discord error (HTTP $HTTP_CODE): $RESP" '{status:"error",message:$msg}')"
         fi
-        rm -f /tmp/discord_resp.txt
         exit 0
     elif [ "$PROVIDER" = "ntfy" ]; then
         TOPIC_URL=$(echo "$POST_DATA" | jq -r '.topic_url // empty' 2>/dev/null)
@@ -324,12 +368,16 @@ if [ "$ACTION" = "test" ]; then
             send_json_str '{"status":"error","message":"ntfy Topic URL is required."}'
             exit 0
         fi
+        if ! is_safe_webhook_url "$TOPIC_URL"; then
+            send_json_str '{"status":"error","message":"Blocked unsafe or loopback topic URL."}'
+            exit 0
+        fi
 
         RESP=$(curl -s -m 8 -H "Title: MAXNET Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" "$TOPIC_URL" 2>&1)
         if echo "$RESP" | grep -q '"id":'; then
             send_json_str '{"status":"ok","message":"ntfy.sh test alert published successfully!"}'
         else
-            send_json_str "{\"status\":\"ok\",\"message\":\"ntfy test sent to $TOPIC_URL\"}"
+            send_json_str "$(jq -cn --arg msg "ntfy test sent to $TOPIC_URL" '{status:"ok",message:$msg}')"
         fi
         exit 0
     fi
@@ -340,6 +388,7 @@ fi
 
 # ==================== ACTION: TEST_EVENT ====================
 if [ "$ACTION" = "test_event" ]; then
+    require_post_method
     EV_TYPE=$(echo "$QUERY_STRING" | sed -n 's/^.*type=\([^&]*\).*$/\1/p')
     [ -z "$EV_TYPE" ] && EV_TYPE=$(echo "$POST_DATA" | jq -r '.type // "system"' 2>/dev/null)
     [ -z "$EV_TYPE" ] && EV_TYPE="system"
@@ -400,6 +449,7 @@ fi
 
 # ==================== ACTION: DISPATCH (SEND NOTIFICATION & SAVE) ====================
 if [ "$ACTION" = "dispatch" ]; then
+    [ -z "${GATEWAY_INTERFACE:-}" ] || require_post_method
     init_config
     init_notif
 
@@ -452,7 +502,7 @@ if [ "$ACTION" = "dispatch" ]; then
     # Cooldown window (15 min) for new_device / data_usage alerts to curb randomized MAC churn
     COOLDOWN_FILE="/tmp/maxnet_notif_cooldown.tsv"
     if [ "$EV_TYPE" = "new_device" ] || [ "$EV_TYPE" = "data_usage" ]; then
-        DEV_IDENTITY=$(printf '%s' "$TITLE" | sed -E 's/^(New Device Connected:|Data Quota Alert:)[[:space:]]*//I' | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_.:-')
+        DEV_IDENTITY=$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/^(new device connected:|data quota alert:)[[:space:]]*//' | tr -cd 'a-z0-9_.:-')
         if [ -z "$DEV_IDENTITY" ] || [ "$DEV_IDENTITY" = "device" ] || [ "$DEV_IDENTITY" = "unknown" ]; then
             DEV_IDENTITY=$(printf '%s' "$MSG" | sed -n 's/.*MAC: \([0-9a-fA-F:]*\).*/\1/p' | tr '[:upper:]' '[:lower:]')
         fi
@@ -536,7 +586,7 @@ if [ "$ACTION" = "dispatch" ]; then
     MASTER_EN=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
     if [ "$MASTER_EN" = "true" ]; then
         EV_EN="true"
-        [ -n "$EV_TYPE" ] && EV_EN=$(jq -r ".events.${EV_TYPE} // true" "$CONF_FILE" 2>/dev/null)
+        [ -n "$EV_TYPE" ] && EV_EN=$(jq -r --arg et "$EV_TYPE" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
 
         if [ "$EV_EN" = "true" ]; then
             TG_TEXT=$(format_telegram_msg "$TITLE" "$MSG" "$LEVEL" "$EV_TYPE")
@@ -554,7 +604,7 @@ if [ "$ACTION" = "dispatch" ]; then
             # 2. Discord
             DC_EN=$(jq -r '.discord.enabled // false' "$CONF_FILE" 2>/dev/null)
             DC_URL=$(jq -r '.discord.webhook_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ]; then
+            if [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ] && is_safe_webhook_url "$DC_URL"; then
                 DC_PAYLOAD=$(jq -n \
                     --arg content "$TG_TEXT" \
                     '{username: "MAXNET Gateway", content: $content}')
@@ -564,14 +614,14 @@ if [ "$ACTION" = "dispatch" ]; then
             # 3. ntfy.sh
             NT_EN=$(jq -r '.ntfy.enabled // false' "$CONF_FILE" 2>/dev/null)
             NT_URL=$(jq -r '.ntfy.topic_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ]; then
+            if [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ] && is_safe_webhook_url "$NT_URL"; then
                 ( curl -s -m 8 -d "$TG_TEXT" "$NT_URL" >/dev/null 2>&1 ) &
             fi
         fi
     fi
 
     REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-    send_json_str "{\"status\":\"ok\",\"id\":\"${ID}\",\"count\":${REM_COUNT:-0},\"message\":\"Alert dispatched successfully.\"}"
+    send_json_str "$(jq -cn --arg id "$ID" --argjson cnt "${REM_COUNT:-0}" '{status:"ok",id:$id,count:$cnt,message:"Alert dispatched successfully."}')"
     exit 0
 fi
 
@@ -584,6 +634,7 @@ fi
 
 # ==================== ACTION: DELETE_NOTIFICATION ====================
 if [ "$ACTION" = "delete_notification" ]; then
+    require_post_method
     DEL_ID=$(echo "$QUERY_STRING" | sed -n 's/^.*id=\([^&]*\).*$/\1/p')
     [ -z "$DEL_ID" ] && DEL_ID=$(echo "$POST_DATA" | sed -n 's/.*"id"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
 
@@ -596,16 +647,19 @@ if [ "$ACTION" = "delete_notification" ]; then
         }
         with_notif_lock del_notif_entry
         REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-        send_json_str "{\"status\":\"ok\",\"count\":${REM_COUNT:-0},\"message\":\"Notification deleted.\"}"
+        case "$REM_COUNT" in ''|*[!0-9]*) REM_COUNT=0 ;; esac
+        send_json_str "$(jq -cn --argjson cnt "$REM_COUNT" '{status:"ok",count:$cnt,message:"Notification deleted."}')"
     else
         REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-        send_json_str "{\"status\":\"error\",\"count\":${REM_COUNT:-0},\"message\":\"No notification ID specified.\"}"
+        case "$REM_COUNT" in ''|*[!0-9]*) REM_COUNT=0 ;; esac
+        send_json_str "$(jq -cn --argjson cnt "$REM_COUNT" '{status:"error",count:$cnt,message:"No notification ID specified."}')"
     fi
     exit 0
 fi
 
 # ==================== ACTION: CLEAR_NOTIFICATIONS ====================
 if [ "$ACTION" = "clear_notifications" ]; then
+    require_post_method
     clear_notif_file() {
         NOTIF_TMP="${NOTIF_FILE}.tmp.$$"
         echo "[]" > "$NOTIF_TMP" && mv -f "$NOTIF_TMP" "$NOTIF_FILE"
@@ -635,6 +689,7 @@ fi
 
 # ==================== ACTION: SET_LOCAL_CONFIG ====================
 if [ "$ACTION" = "set_local_config" ]; then
+    require_post_method
     init_local_config
     if [ -n "$POST_DATA" ] && echo "$POST_DATA" | jq . >/dev/null 2>&1; then
         TMP_LCFG="${LOCAL_CONF_FILE}.tmp.$$"
@@ -664,21 +719,36 @@ if [ "$ACTION" = "get_retention" ]; then
     COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
     MAX=$(jq -r '.retention_max_count // 50' "$LOCAL_CONF_FILE" 2>/dev/null)
     DAYS=$(jq -r '.retention_days // 30' "$LOCAL_CONF_FILE" 2>/dev/null)
+    case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
+    case "$MAX" in ''|*[!0-9]*) MAX=50 ;; esac
+    case "$DAYS" in ''|*[!0-9]*) DAYS=30 ;; esac
     SIZE=$(ls -lh "$NOTIF_FILE" 2>/dev/null | awk '{print $5}')
-    send_json_str "{\"status\":\"ok\",\"count\":${COUNT:-0},\"max_count\":${MAX:-50},\"retention_days\":${DAYS:-30},\"file_size\":\"${SIZE:-0B}\"}"
+    send_json_str "$(jq -cn --argjson cnt "$COUNT" --argjson max "$MAX" --argjson days "$DAYS" --arg sz "${SIZE:-0B}" '{status:"ok",count:$cnt,max_count:$max,retention_days:$days,file_size:$sz}')"
     exit 0
 fi
 
 # ==================== ACTION: SET_RETENTION ====================
 if [ "$ACTION" = "set_retention" ]; then
+    require_post_method
     init_local_config
     NEW_MAX=$(echo "$POST_DATA" | jq -r '.max_count // empty' 2>/dev/null)
     NEW_DAYS=$(echo "$POST_DATA" | jq -r '.retention_days // empty' 2>/dev/null)
     [ -z "$NEW_MAX" ] && NEW_MAX=$(echo "$QUERY_STRING" | sed -n 's/^.*max_count=\([^&]*\).*$/\1/p')
     [ -z "$NEW_DAYS" ] && NEW_DAYS=$(echo "$QUERY_STRING" | sed -n 's/^.*retention_days=\([^&]*\).*$/\1/p')
-
-    [ -n "$NEW_MAX" ] && jq --argjson m "$NEW_MAX" '.retention_max_count = $m' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
-    [ -n "$NEW_DAYS" ] && jq --argjson d "$NEW_DAYS" '.retention_days = $d' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
+    case "$NEW_MAX" in ''|*[!0-9]*) NEW_MAX="" ;; esac
+    case "$NEW_DAYS" in ''|*[!0-9]*) NEW_DAYS="" ;; esac
+    if [ -n "$NEW_MAX" ]; then
+        [ "$NEW_MAX" -lt 1 ] && NEW_MAX=1
+        [ "$NEW_MAX" -gt 1000 ] && NEW_MAX=1000
+        jq --argjson m "$NEW_MAX" '.retention_max_count = $m' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" 2>/dev/null && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
+        rm -f "${LOCAL_CONF_FILE}.tmp.$$"
+    fi
+    if [ -n "$NEW_DAYS" ]; then
+        [ "$NEW_DAYS" -lt 1 ] && NEW_DAYS=1
+        [ "$NEW_DAYS" -gt 3650 ] && NEW_DAYS=3650
+        jq --argjson d "$NEW_DAYS" '.retention_days = $d' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" 2>/dev/null && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
+        rm -f "${LOCAL_CONF_FILE}.tmp.$$"
+    fi
 
     # Prune notifications if current count exceeds new max
     if [ -n "$NEW_MAX" ] && [ -f "$NOTIF_FILE" ]; then

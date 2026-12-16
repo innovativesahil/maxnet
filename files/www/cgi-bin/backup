@@ -8,7 +8,7 @@ echo "Content-Disposition: attachment; filename=\"maxnet-config-$(date +%Y%m%d-%
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-ARCHIVE="/tmp/maxnet_config_backup.tar.gz"
+ARCHIVE="/tmp/maxnet_config_backup_$$.tar.gz"
 # Exclude /etc/shadow and /etc/passwd to prevent credential leakage
 tar -czf "$ARCHIVE" -C / \
     etc/config \

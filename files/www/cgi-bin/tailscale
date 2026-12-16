@@ -51,7 +51,28 @@ default_ts_hostname() {
 }
 
 save_ts_prefs_atomic() {
-    printf '%s\n' "$1" > "${PREFS_FILE}.tmp" && mv -f "${PREFS_FILE}.tmp" "$PREFS_FILE"
+    [ -n "$1" ] || return 1
+    printf '%s\n' "$1" > "${PREFS_FILE}.tmp.$$" && mv -f "${PREFS_FILE}.tmp.$$" "$PREFS_FILE"
+}
+
+kill_stale_ts_up() {
+    local old_pid p
+    if [ -f /tmp/ts_up.pid ]; then
+        old_pid=$(cat /tmp/ts_up.pid 2>/dev/null || true)
+        if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            kill "$old_pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$old_pid" 2>/dev/null || true
+        fi
+        rm -f /tmp/ts_up.pid 2>/dev/null || true
+    fi
+    for p in $(pgrep -f 'tailscale up' 2>/dev/null); do
+        kill "$p" 2>/dev/null || true
+    done
+    sleep 1
+    for p in $(pgrep -f 'tailscale up' 2>/dev/null); do
+        kill -9 "$p" 2>/dev/null || true
+    done
 }
 
 ensure_tailscale_daemon() {
@@ -78,6 +99,7 @@ if [ "$ACTION" = "funnel_get" ]; then
 fi
 
 if [ "$ACTION" = "funnel_set" ]; then
+    require_post_method
     CUR_F=$(ts_funnel_read_conf)
     F_EN=$(printf '%s' "$POST_DATA" | jq -r 'if has("enabled") then (.enabled | tostring) else "__KEEP__" end' 2>/dev/null)
     [ "$F_EN" = "__KEEP__" ] && F_EN=$(printf '%s' "$CUR_F" | jq -r '.enabled')
@@ -110,6 +132,8 @@ if [ "$ACTION" = "funnel_set" ]; then
     fi
     F_TPORT=$(printf '%s' "$POST_DATA" | jq -r '.target_port // empty' 2>/dev/null)
     [ -n "$F_TPORT" ] || F_TPORT=$(printf '%s' "$CUR_F" | jq -r '.target_port')
+    F_TPORT=$(printf '%s' "$F_TPORT" | sed 's/^0*//')
+    [ -n "$F_TPORT" ] || F_TPORT="0"
     case "$F_PORT" in
         443|8443|10000) ;;
         *) echo '{"status":"error","message":"Funnel public port must be 443, 8443, or 10000."}'; exit 0 ;;
@@ -176,7 +200,11 @@ if [ "$ACTION" = "funnel_set" ]; then
         --arg target_host "$F_HOST" \
         --argjson target_port "$F_TPORT" \
         '{enabled:$enabled, mode:$mode, custom_port:$custom_port, https_port:$https_port, custom_lan:$custom_lan, target_host:$target_host, target_port:$target_port}')
-    printf '%s\n' "$F_OUT" > "${TS_FUNNEL_CONF}.tmp" && chmod 600 "${TS_FUNNEL_CONF}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF}.tmp" "$TS_FUNNEL_CONF"
+    if [ -n "$F_OUT" ]; then
+        printf '%s\n' "$F_OUT" > "${TS_FUNNEL_CONF}.tmp.$$" && chmod 600 "${TS_FUNNEL_CONF}.tmp.$$" 2>/dev/null && mv -f "${TS_FUNNEL_CONF}.tmp.$$" "$TS_FUNNEL_CONF"
+    else
+        echo '{"status":"error","message":"Failed to encode Tailscale Funnel config."}'; exit 0
+    fi
     if apply_tailscale_funnel; then
         FJSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{}')
         MSG=$([ "$F_EN" = "true" ] && echo "Tailscale Funnel published online." || echo "Tailscale Funnel disabled.")
@@ -254,6 +282,7 @@ if [ "$ACTION" = "ping" ]; then
 fi
 
 if [ "$ACTION" = "sync_routes" ]; then
+    require_post_method
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$LAN_IP" "$LAN_NETMASK"
     NEW_ROUTE=$(type resolve_tailscale_routes >/dev/null 2>&1 && resolve_tailscale_routes "$SAVED_PREFIX" "$SAVED_CUSTOM_ROUTES" "$LAN_IP" "$LAN_PREFIX" || printf '%s' "$LAN_CIDR")
     jq -cn --arg cr "$NEW_ROUTE" '{status:"ok", computed_route:$cr, message:("Synchronized subnet route: " + $cr)}'
@@ -261,19 +290,27 @@ if [ "$ACTION" = "sync_routes" ]; then
 fi
 
 if [ "$ACTION" = "reauth" ]; then
+    require_post_method
     if ! ensure_tailscale_daemon; then
         echo '{"status":"error","message":"Tailscale daemon could not be started."}'
         exit 0
     fi
+    kill_stale_ts_up
     : > /tmp/ts_up.log
     rm -f /tmp/ts_up.exit
-    tailscale up --force-reauth > /tmp/ts_up.log 2>&1 </dev/null &
+    (
+        timeout 180 tailscale up --force-reauth > /tmp/ts_up.log 2>&1
+        rc=$?
+        printf '%s' "$rc" > /tmp/ts_up.exit 2>/dev/null || true
+        rm -f /tmp/ts_up.pid 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 &
     echo $! > /tmp/ts_up.pid
     echo '{"status":"ok","message":"Re-authentication requested. Generating login link..."}'
     exit 0
 fi
 
 if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
+    require_post_method
     LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || true)
     printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
 
@@ -399,8 +436,6 @@ if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
         --arg netfilter_mode "$NETFILTER_MODE" \
         --arg hostname "$HOSTNAME" \
         '{share_lan:$share_lan,subnet_prefix:$subnet_prefix,custom_routes:$custom_routes,computed_route:$computed_route,snat_subnet_routes:$snat_subnet_routes,stateful_filtering:$stateful_filtering,exit_node:$exit_node,exit_node_ip:$exit_node_ip,exit_node_allow_lan:$exit_node_allow_lan,accept_routes:$accept_routes,accept_dns:$accept_dns,ssh:$ssh,shields_up:$shields_up,advertise_connector:$advertise_connector,webclient:$webclient,netfilter_mode:$netfilter_mode,hostname:$hostname}')
-    save_ts_prefs_atomic "$PREFS_OUT"
-
     if [ -S /var/run/tailscale/tailscaled.sock ]; then
         ADV_ARG=""
         [ "$SHARE_LAN" = "true" ] && ADV_ARG="$COMPUTED_ROUTE"
@@ -427,14 +462,17 @@ if [ "$ACTION" = "set_prefs" ] || [ "$ACTION" = "apply" ]; then
             jq -cn --arg msg "$TS_SET_OUT" '{status:"error", message:("Tailscale rejected preference change: " + $msg)}'
             exit 0
         fi
+        save_ts_prefs_atomic "$PREFS_OUT"
         jq -cn --arg cr "$COMPUTED_ROUTE" '{status:"ok", deferred:false, computed_route:$cr, message:"Tailscale preferences applied."}'
     else
+        save_ts_prefs_atomic "$PREFS_OUT"
         jq -cn --arg cr "$COMPUTED_ROUTE" '{status:"ok", deferred:true, computed_route:$cr, message:"Preferences saved (will apply when Tailscale service starts)."}'
     fi
     exit 0
 fi
 
 if [ "$ACTION" = "up" ]; then
+    require_post_method
     if ! ensure_tailscale_daemon; then
         echo '{"status":"error","message":"Tailscale daemon could not be started. Check that the package and init service are installed."}'
         exit 0
@@ -462,6 +500,7 @@ if [ "$ACTION" = "up" ]; then
 
     CUR_URL=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.AuthURL // empty' 2>/dev/null)
     if [ -z "$CUR_URL" ]; then
+        kill_stale_ts_up
         : > /tmp/ts_up.log
         rm -f /tmp/ts_up.exit
         if [ -n "$KEY" ]; then
@@ -471,14 +510,21 @@ if [ "$ACTION" = "up" ]; then
             [ "$ACCEPT_DNS" = "false" ] && DNS_FLAG=false || DNS_FLAG=true
             [ "$SSH_MODE" = "true" ] && SSH_FLAG=true || SSH_FLAG=false
             set -- up "--authkey=$KEY" "--hostname=$HOSTNAME" "--advertise-routes=$ROUTES" "--advertise-exit-node=$EXIT_FLAG" "--accept-routes=$ACCEPT_FLAG" "--accept-dns=$DNS_FLAG" "--ssh=$SSH_FLAG"
-            tailscale "$@" > /tmp/ts_up.log 2>&1 </dev/null &
+            (
+                timeout 180 tailscale "$@" > /tmp/ts_up.log 2>&1
+                printf '%s' "$?" > /tmp/ts_up.exit 2>/dev/null || true
+                rm -f /tmp/ts_up.pid 2>/dev/null || true
+            ) </dev/null >/dev/null 2>&1 &
             echo $! > /tmp/ts_up.pid
         else
             (
-                tailscale up > /tmp/ts_up.log 2>&1
+                timeout 180 tailscale up > /tmp/ts_up.log 2>&1
+                printf '%s' "$?" > /tmp/ts_up.exit 2>/dev/null || true
                 if [ -f "$PREFS_FILE" ] && [ -S /var/run/tailscale/tailscaled.sock ]; then
+                    type apply_saved_tailscale_prefs >/dev/null 2>&1 && apply_saved_tailscale_prefs >/dev/null 2>&1 || true
                     sync_tailscale_lan_routes "$LAN_IP" "$LAN_NETMASK" >/dev/null 2>&1 || true
                 fi
+                rm -f /tmp/ts_up.pid 2>/dev/null || true
             ) </dev/null >/dev/null 2>&1 &
             echo $! > /tmp/ts_up.pid
         fi
@@ -492,6 +538,8 @@ if [ "$ACTION" = "up" ]; then
 fi
 
 if [ "$ACTION" = "down" ]; then
+    require_post_method
+    kill_stale_ts_up
     timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
     [ -s "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" ] && jq '.enabled = false' "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" > "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" 2>/dev/null || true
     timeout 8 tailscale down >/dev/null 2>&1 || true
@@ -501,6 +549,8 @@ if [ "$ACTION" = "down" ]; then
 fi
 
 if [ "$ACTION" = "logout" ]; then
+    require_post_method
+    kill_stale_ts_up
     timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
     [ -s "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" ] && jq '.enabled = false' "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" > "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" 2>/dev/null || true
     timeout 8 tailscale logout >/dev/null 2>&1 || true
@@ -512,6 +562,7 @@ if [ "$ACTION" = "logout" ]; then
 fi
 
 if [ "$ACTION" = "restart" ]; then
+    require_post_method
     /etc/init.d/tailscale restart >/dev/null 2>&1
     echo '{"status": "ok", "message": "Tailscale daemon restarted"}'
     exit 0
@@ -536,10 +587,14 @@ else
 fi
 
 TS_STATUS=""
-if [ -S /var/run/tailscale/tailscaled.sock ] || pgrep -x tailscaled >/dev/null 2>&1; then
-    TS_STATUS=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
-    if [ -z "$TS_STATUS" ] && command -v tailscale >/dev/null 2>&1; then
-        TS_STATUS=$(timeout 2 tailscale status --json </dev/null 2>/dev/null || true)
+LIVE_PREFS="{}"
+if [ -S /var/run/tailscale/tailscaled.sock ]; then
+    TS_STATUS=$(curl -s --max-time 3 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
+    if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || echo "{}")
+        printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
+    else
+        TS_STATUS=""
     fi
 fi
 
@@ -548,10 +603,8 @@ if [ -f "/tmp/ts_up.log" ]; then
     AUTH_URL=$(grep -o 'https://login\.tailscale\.com/a/[^ "]*' /tmp/ts_up.log | head -n1)
 fi
 
-LIVE_PREFS=$(tailscale_local_prefs 2>/dev/null || true)
-printf '%s' "$LIVE_PREFS" | jq -e 'type == "object"' >/dev/null 2>&1 || LIVE_PREFS="{}"
 DEF_HOST=$(default_ts_hostname)
-FUNNEL_JSON=$(emit_tailscale_funnel_json 2>/dev/null || echo '{"enabled":false,"active":false}')
+FUNNEL_JSON=$(emit_tailscale_funnel_json "${TS_STATUS:-__OFFLINE__}" 2>/dev/null || echo '{"enabled":false,"active":false}')
 
 if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1; then
   jq -cn \

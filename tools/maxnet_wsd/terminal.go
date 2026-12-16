@@ -271,6 +271,8 @@ func writeWSBinaryFrame(conn net.Conn, mu *sync.Mutex, payload []byte) error {
 
 	mu.Lock()
 	defer mu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	if _, err := conn.Write(header); err != nil {
 		return err
 	}
@@ -407,6 +409,10 @@ func hasRequestedSubprotocol(headerVal, wanted string) bool {
 }
 
 func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isTrustedStorageOrigin(r, origin) {
+		http.Error(w, "Cross-origin WebSocket blocked", http.StatusForbidden)
+		return
+	}
 	if strings.ToLower(r.Header.Get("Upgrade")) != "websocket" {
 		http.Error(w, "Expected WebSocket", http.StatusBadRequest)
 		return
@@ -471,7 +477,9 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			if op == 0x09 {
 				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				_, _ = conn.Write([]byte{0x8A, 0x00})
+				_ = conn.SetWriteDeadline(time.Time{})
 				writeMu.Unlock()
 				continue
 			}
@@ -589,7 +597,9 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		if op == 0x09 {
 			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_, _ = conn.Write([]byte{0x8A, 0x00})
+			_ = conn.SetWriteDeadline(time.Time{})
 			writeMu.Unlock()
 			continue
 		}
@@ -624,7 +634,11 @@ func startTerminalServer(tlsCfg *tls.Config) {
 		return
 	}
 	fmt.Printf("[MAXNET-WSD] Pure-Go PTY Terminal listening on %s (WS + WSS)\n", termWSPort)
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server stopped: %v\n", err)
 	}

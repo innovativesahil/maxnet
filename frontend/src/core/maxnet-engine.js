@@ -1,6 +1,7 @@
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { sha256 } from 'js-sha256';
 import { generateQrSvg } from './qr.js';
+import { SUPPORT_URL } from './config.js';
 
 let timer = null;
     let blockedIps = new Set();
@@ -134,6 +135,7 @@ let timer = null;
       try {
         const checkRes = await apiFetch('/cgi-bin/clients?action=check');
         const checkData = await checkRes.json();
+        if (checkData && checkData.ip) window._viewerClientIp = String(checkData.ip).trim();
         if (checkData.blocked) {
           window.location.href = '/blocked.html';
           return;
@@ -274,6 +276,7 @@ let timer = null;
       if (typeof initWebUiSettingsPage === 'function') initWebUiSettingsPage();
       if (typeof loadNotificationsPage === 'function') loadNotificationsPage();
       if (typeof checkForSystemFirmwareUpdates === 'function') checkForSystemFirmwareUpdates();
+      if (typeof fetchDiscoveredIntegrations === 'function') setTimeout(() => fetchDiscoveredIntegrations(false), 1200);
       if (window.location.hash && window.location.hash.startsWith('#setting=')) {
         const sId = decodeURIComponent(window.location.hash.replace('#setting=', '')).split('&')[0];
         if (sId) {
@@ -378,7 +381,7 @@ let timer = null;
         const data = await res.json();
         if (data.status === 'ok') {
           localStorage.setItem('maxnet_token', data.token);
-          document.cookie = 'maxnet_token=' + encodeURIComponent(data.token) + '; path=/; SameSite=Lax; max-age=604800';
+          document.cookie = 'maxnet_token=' + encodeURIComponent(data.token) + '; path=/; SameSite=Strict; max-age=604800';
           showDashboard();
         } else {
           errMsg.innerText = data.message || 'Invalid username or password';
@@ -397,23 +400,27 @@ let timer = null;
     }
 
     function showLogoutConfirm() {
-      const m = document.getElementById('logoutConfirmModal');
-      if (m) m.style.display = 'flex';
+      openModalOverlay(document.getElementById('logoutConfirmModal'));
     }
 
     function hideLogoutConfirm() {
-      const m = document.getElementById('logoutConfirmModal');
-      if (m) m.style.display = 'none';
+      closeModalOverlay(document.getElementById('logoutConfirmModal'));
     }
 
     async function logoutSession() {
       hideLogoutConfirm();
+      if (typeof stopDiagExecution === 'function') stopDiagExecution();
+      if (typeof stopRepeaterStatusPolling === 'function') stopRepeaterStatusPolling();
+      if (typeof window._maxnetWs !== 'undefined' && window._maxnetWs) {
+        try { window._maxnetWs.close(1000, 'logout'); } catch (e) {}
+        window._maxnetWs = null;
+      }
       const token = localStorage.getItem('maxnet_token');
       if (token) {
-        fetch('/cgi-bin/auth?action=logout&token=' + token).catch(() => {});
+        fetch('/cgi-bin/auth?action=logout&token=' + token, { method: 'POST' }).catch(() => {});
       }
       localStorage.removeItem('maxnet_token');
-      document.cookie = 'maxnet_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax';
+      document.cookie = 'maxnet_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Strict';
       showLogin();
     }
 
@@ -502,8 +509,8 @@ let timer = null;
         badgeColor: '#ec4899'
       },
       'acc-device-info': {
-        title: 'About Developer',
-        badge: 'HARDWARE & USB',
+        title: 'Help & Support',
+        badge: 'SUPPORT',
         badgeColor: '#a78bfa'
       },
       'acc-tailscale': {
@@ -511,13 +518,23 @@ let timer = null;
         badge: 'ENCRYPTED MESH',
         badgeColor: '#06b6d4'
       },
+      'acc-vpn': {
+        title: 'VPN Integrations',
+        badge: 'AUTO-DISCOVERED',
+        badgeColor: '#10b981'
+      },
+      'acc-services': {
+        title: 'Service Manager',
+        badge: 'DYNAMIC SERVICES',
+        badgeColor: '#8b5cf6'
+      },
       'acc-adb-device': {
         title: 'ADB Devices',
         badge: 'ANDROID & HARDWARE',
         badgeColor: '#38bdf8'
       },
       'acc-smb-storage': {
-        title: 'Network Storage',
+        title: 'Storage Manager',
         badge: 'NAS STORAGE',
         badgeColor: '#c084fc'
       },
@@ -547,7 +564,7 @@ let timer = null;
         badgeColor: '#38bdf8'
       },
       'acc-led-hardware': {
-        title: 'LED & Hardware',
+        title: 'LED & Controls',
         badge: 'HARDWARE GESTURES',
         badgeColor: '#ec4899'
       },
@@ -572,7 +589,7 @@ let timer = null;
         badgeColor: '#ef4444'
       },
       'acc-packages': {
-        title: 'Packages',
+        title: 'Package Manager',
         badge: 'SOFTWARE & PLUGINS',
         badgeColor: '#38bdf8'
       },
@@ -587,8 +604,8 @@ let timer = null;
         badgeColor: '#06b6d4'
       },
       'acc-webui': {
-        title: 'Web UI',
-        badge: 'INTERFACE',
+        title: 'Interface & Notifications',
+        badge: 'PREFERENCES',
         badgeColor: '#c084fc'
       },
       'acc-diag-output': {
@@ -608,8 +625,12 @@ let timer = null;
         pppoeSubscriberAddAction: id === 'acc-pppoe-users',
         topoResetAction: id === 'acc-topo-layers',
         topoExportAction: id === 'acc-topo-layers',
-        topoImportAction: id === 'acc-topo-layers'
+        topoImportAction: id === 'acc-topo-layers',
+        dhcpIndicatorInfoAction: id === 'acc-lan-clients'
       };
+      if (id !== 'acc-lan-clients' && typeof closeDhcpIndicatorTooltip === 'function') {
+        closeDhcpIndicatorTooltip();
+      }
       Object.entries(visibleActions).forEach(([actionId, visible]) => {
         const button = document.getElementById(actionId);
         if (button) button.style.display = visible ? 'inline-flex' : 'none';
@@ -782,13 +803,40 @@ let timer = null;
         switchTab('settings', true, false);
       }
 
+      if (id !== 'acc-diag-output' && typeof stopDiagExecution === 'function') {
+        stopDiagExecution();
+      }
+
       window._currentSettingPage = id;
       updateSettingsPageActions(id);
       if (typeof setupTimer === 'function') setupTimer();
 
+      if (typeof stopServicesLivePoll === 'function') {
+        stopServicesLivePoll();
+      }
       if (id === 'acc-packages') {
         document.body.classList.remove('terminal-active');
+        if (typeof fetchDiscoveredIntegrations === 'function') fetchDiscoveredIntegrations(false);
+        const curPkgHash = window.location.hash || '';
+        if (typeof syncPkgViewFromHash === 'function') {
+          syncPkgViewFromHash(curPkgHash);
+        } else if (typeof openPkgSubView === 'function') {
+          openPkgSubView('home', { pushHistory: false });
+        }
         if (typeof fetchPackages === 'function') fetchPackages();
+      } else if (id === 'acc-vpn' || id === 'acc-services') {
+        document.body.classList.remove('terminal-active');
+        if (typeof fetchDiscoveredIntegrations === 'function') fetchDiscoveredIntegrations(true);
+        if (id === 'acc-services') {
+          if (typeof startServicesLivePoll === 'function') startServicesLivePoll();
+          const curSvcHash = window.location.hash || '';
+          if (curSvcHash.includes('&svc=')) {
+            const svcId = decodeURIComponent(curSvcHash.split('&svc=')[1].split('&')[0]);
+            if (svcId && typeof openServiceDetail === 'function') openServiceDetail(svcId, false);
+          } else if (typeof closeServiceDetail === 'function') {
+            closeServiceDetail(false);
+          }
+        }
       } else if (id === 'acc-smb-storage') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchSmbConfig === 'function') fetchSmbConfig();
@@ -805,8 +853,9 @@ let timer = null;
       } else if (id === 'acc-webhooks') {
         document.body.classList.remove('terminal-active');
         if (typeof loadWebhooksConfig === 'function') loadWebhooksConfig();
-      } else if (id === 'acc-sys-info') {
+      } else if (id === 'acc-sys-info' || id === 'acc-device-info') {
         document.body.classList.remove('terminal-active');
+        if (typeof initAboutSupportLink === 'function') initAboutSupportLink();
         if (typeof fetchDeviceInfo === 'function') fetchDeviceInfo();
       } else if (id === 'acc-terminal-cli') {
         document.body.classList.add('terminal-active');
@@ -830,6 +879,7 @@ let timer = null;
         document.body.classList.remove('terminal-active');
         if (typeof loadSystemSettings === 'function') loadSystemSettings();
         if (typeof fetchLogs === 'function') fetchLogs();
+        if (typeof loadUsbVbusStatus === 'function') loadUsbVbusStatus();
       } else if (id === 'acc-operation-mode') {
         document.body.classList.remove('terminal-active');
         if (typeof loadOperationModePage === 'function') {
@@ -867,6 +917,14 @@ let timer = null;
       } else if (id === 'acc-lan-clients') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchBlockedList === 'function') fetchBlockedList();
+        if (!window._viewerClientIp) {
+          apiFetch('/cgi-bin/clients?action=check').then(r => r.json()).then(d => {
+            if (d && d.ip) {
+              window._viewerClientIp = String(d.ip).trim();
+              if (window._currentSettingPage === 'acc-lan-clients' && typeof renderClientsCards === 'function') renderClientsCards(cachedClients);
+            }
+          }).catch(() => {});
+        }
         if (typeof renderClientsCards === 'function') renderClientsCards(cachedClients);
         const curHash = window.location.hash || '';
         if (curHash.includes('&client=')) {
@@ -921,7 +979,6 @@ let timer = null;
     
     /* ========================================================================
        MAXNET REAL-TIME LIVE INPUT VALIDATION & USB WAN ENGINE
-       Engineered by Mahendra Mali - Max | UPI Support: 9824584454@ybl
        ======================================================================== */
 
     function getValidationTypeForKey(key) {
@@ -931,7 +988,7 @@ let timer = null;
       if (['net_gateway', 'iface_static_gw', 'node_static_gateway', 'rem_node_static_gw'].includes(key)) {
         return 'optional_gateway_ipv4';
       }
-      if (['custom_dns', 'net_dns1', 'net_dns2', 'iface_static_dns', 'node_static_dns', 'rem_node_static_dns'].includes(key)) {
+      if (['custom_dns', 'wan_custom_dns', 'net_dns1', 'net_dns2', 'iface_static_dns', 'node_static_dns', 'rem_node_static_dns'].includes(key)) {
         return 'dns_list';
       }
       if (['custom_mac', 'pppoe_mac_clone'].includes(key)) {
@@ -1134,14 +1191,14 @@ let timer = null;
           successText = 'Valid Gateway IPv4 address';
         }
       } else if (vType === 'dns_list') {
-        const dnsRes = parseAndValidateDnsList(val, { required: key !== 'custom_dns', allowIpv6: true });
+        const dnsRes = parseAndValidateDnsList(val, { required: key !== 'custom_dns' && key !== 'wan_custom_dns', allowIpv6: true });
         if (!dnsRes.valid) {
           isValid = false;
           errorText = dnsRes.error || 'Enter valid IPv4/IPv6 DNS server(s)';
         } else {
           successText = dnsRes.normalized
             ? `Valid DNS server${dnsRes.servers.length > 1 ? 's' : ''}: ${dnsRes.normalized}`
-            : 'Default DNS (1.1.1.1 8.8.8.8)';
+            : 'Automatic ISP / WAN DNS';
         }
       } else if (vType === 'mac') {
         if (val && !/^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/.test(val)) {
@@ -1516,7 +1573,7 @@ let timer = null;
           : 'Disconnected / Standby';
 
         return `
-          <div class="setting-row-item setting-clickable-row" onclick="openEditUsbDeviceModal('${escapeHtml(d.id)}')">
+          <div class="setting-row-item setting-clickable-row" data-usb-id="${escapeHtml(d.id)}" onclick="openEditUsbDeviceModal(this.dataset.usbId)">
             <div class="setting-label-col">
               <span class="setting-label-bold">${escapeHtml(d.name)} (${escapeHtml(d.interface)})</span>
               <span class="setting-label-sub">${subInfo}</span>
@@ -1579,12 +1636,22 @@ let timer = null;
 
 
 function handleSettingsBack() {
+      if (typeof stopRepeaterStatusPolling === 'function') stopRepeaterStatusPolling();
+      if (window._currentSettingPage === 'acc-diag-output' && typeof stopDiagExecution === 'function') stopDiagExecution();
       if (window._currentApDetail) {
         closeApDetailPage(true);
         return;
       }
       if (window._currentDhcpClientDetail) {
         closeDhcpClientDetail(true);
+        return;
+      }
+      if (window._currentServiceDetail && typeof closeServiceDetail === 'function') {
+        closeServiceDetail(true);
+        return;
+      }
+      if (window._currentSettingPage === 'acc-packages' && window._pkgSubView && window._pkgSubView !== 'home' && typeof closePkgSubView === 'function') {
+        closePkgSubView(true);
         return;
       }
       if (window._currentAdbDeviceDetail && window._currentAdbSubView && window._currentAdbSubView !== 'controls') {
@@ -1599,6 +1666,9 @@ function handleSettingsBack() {
     }
 
     function closeSettingPage(triggerHistoryBack = true) {
+      if (window._currentSettingPage === 'acc-diag-output' && typeof stopDiagExecution === 'function') {
+        stopDiagExecution();
+      }
       if (window._currentApDetail) {
         closeApDetailPage(triggerHistoryBack);
         return;
@@ -1607,12 +1677,23 @@ function handleSettingsBack() {
         closeDhcpClientDetail(triggerHistoryBack);
         return;
       }
+      if (window._currentServiceDetail && typeof closeServiceDetail === 'function') {
+        closeServiceDetail(triggerHistoryBack);
+        return;
+      }
+      if (window._currentSettingPage === 'acc-packages' && window._pkgSubView && window._pkgSubView !== 'home' && typeof closePkgSubView === 'function') {
+        closePkgSubView(triggerHistoryBack);
+        return;
+      }
       if (window._currentAdbDeviceDetail) {
         closeAdbDeviceDetail(triggerHistoryBack);
         return;
       }
       if (typeof stopLogAutoRefresh === 'function') {
         stopLogAutoRefresh();
+      }
+      if (typeof stopServicesLivePoll === 'function') {
+        stopServicesLivePoll();
       }
 
       if (triggerHistoryBack && window.location.hash.startsWith('#setting=')) {
@@ -1730,6 +1811,15 @@ function handleSettingsBack() {
             } else {
               closeDhcpClientDetail(false);
             }
+          } else if (newId === 'acc-services') {
+            if (rawId.includes('&svc=')) {
+              const svcId = decodeURIComponent(rawId.split('&svc=')[1].split('&')[0]);
+              if (svcId && typeof openServiceDetail === 'function') openServiceDetail(svcId, false);
+            } else if (typeof closeServiceDetail === 'function') {
+              closeServiceDetail(false);
+            }
+          } else if (newId === 'acc-packages') {
+            if (typeof syncPkgViewFromHash === 'function') syncPkgViewFromHash(hash);
           } else if (newId === 'acc-adb-device') {
             if (rawId.includes('&dev=')) {
               const devSer = decodeURIComponent(rawId.split('&dev=')[1].split('&')[0]);
@@ -1862,6 +1952,28 @@ function handleSettingsBack() {
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (typeof closeDhcpIndicatorTooltip === 'function') closeDhcpIndicatorTooltip();
+        const openBackdrops = Array.from(document.querySelectorAll('.android-modal-overlay.active, .logout-modal-backdrop.active'));
+        if (openBackdrops.length > 0) {
+          const topModal = openBackdrops[openBackdrops.length - 1];
+          if (topModal.id === 'settingEditModalOverlay') { closeSettingModal(); return; }
+          if (topModal.id === 'topoNodeDetailOverlay') { closeTopoNodeDetail(); return; }
+          if (topModal.id === 'topoEvidenceModalOverlay') { closeTopoEvidenceModal(); return; }
+          if (topModal.id === 'topoJsonModalOverlay') { closeTopoJsonModal(); return; }
+          if (topModal.id === 'adbKeysModalOverlay') { closeImportAdbKeysModal(); return; }
+          if (topModal.id === 'adbScreenshotModalOverlay') { closeAdbScreenshotModal(); return; }
+          if (topModal.id === 'repeaterConnectModalOverlay') { closeRepeaterConnectModal(); return; }
+          if (topModal.id === 'dhcpHistoryModalOverlay') { closeDhcpHistoryModal(); return; }
+          if (topModal.id === 'sslHelpModalOverlay') { closeSslHelpModal(); return; }
+          if (topModal.id === 'factoryResetModalOverlay') { closeFactoryResetModal(); return; }
+          if (topModal.id === 'betaWarningModalOverlay') { closeBetaWarningModal(); return; }
+          if (topModal.id === 'firmwareFlashModalOverlay') { closeFirmwareFlashModal(); return; }
+          if (topModal.id === 'ramBootModalOverlay') { closeRamBootModal(); return; }
+          if (topModal.id === 'rebootRequiredModalOverlay') { closeRebootRequiredModal(false); return; }
+          if (topModal.id === 'logoutConfirmModal') { hideLogoutConfirm(); return; }
+          closeModalOverlay(topModal);
+          return;
+        }
         const modal = document.getElementById('logoutConfirmModal');
         if (modal && modal.style.display !== 'none') {
           hideLogoutConfirm();
@@ -1879,6 +1991,10 @@ function handleSettingsBack() {
     });
 
     function switchTab(tabId, keepSubpage = false, pushHistory = true) {
+      if (tabId !== 'settings') {
+        if (typeof stopRepeaterStatusPolling === 'function') stopRepeaterStatusPolling();
+        if (typeof stopDiagExecution === 'function') stopDiagExecution();
+      }
       const isDesktop = window.innerWidth >= 900;
       const dashContainer = document.getElementById('dashboardContainer');
       const tabOv = document.getElementById('tabOverview');
@@ -2476,7 +2592,7 @@ function handleSettingsBack() {
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">USB Port & Standard</span>
-                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">Port ${dev.port || slotNum} · ${escapeHtml(dev.standard || 'USB 2.0')}</strong>
+                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">Port ${escapeHtml(String(dev.port || slotNum))} · ${escapeHtml(dev.standard || 'USB 2.0')}</strong>
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Link Standard</span>
@@ -2569,7 +2685,7 @@ function handleSettingsBack() {
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">USB Port & Standard</span>
-                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">Port ${dev.port || slotNum} · ${escapeHtml(dev.standard || 'USB 2.0')}</strong>
+                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">Port ${escapeHtml(String(dev.port || slotNum))} · ${escapeHtml(dev.standard || 'USB 2.0')}</strong>
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">USB Modes</span>
@@ -2581,7 +2697,7 @@ function handleSettingsBack() {
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Battery & SIM</span>
-                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">${battLabel} · ${netLabel}</strong>
+                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">${escapeHtml(battLabel)} · ${escapeHtml(netLabel)}</strong>
                 </div>
               </div>
             `;
@@ -3130,7 +3246,7 @@ function handleSettingsBack() {
         target.textContent = '...';
       }
       try {
-        const res = await apiFetch('/cgi-bin/smb_config?action=toggle');
+        const res = await apiFetch('/cgi-bin/smb_config?action=toggle', { method: 'POST' });
         const data = await res.json();
         const isUp = !!(data && (data.running !== undefined ? data.running : data.smb_running));
         if (badge) {
@@ -3181,7 +3297,7 @@ function handleSettingsBack() {
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') hideBadaTooltip(e);
+      if (e.key === 'Escape') hideBadaTooltip();
     });
 
     // ==========================================================================
@@ -3819,7 +3935,7 @@ function handleSettingsBack() {
             rows += renderInfoRow(iconSpeed, 'Firmware', t.firmware || target.firmware || matchedMeshAp?.firmware);
           }
           if (matchedMeshAp?.paired_to_self && matchedMeshAp?.device_id) {
-            rows += `<div style="margin-top:8px;"><button type="button" class="mh-btn" onclick="closeTopoNodeDetail(); openApDetailPage('${escapeHtml(matchedMeshAp.device_id)}')" style="width:100%; justify-content:center; padding:8px;">OPEN MESH NODE SETTINGS</button></div>`;
+            rows += `<div style="margin-top:8px;"><button type="button" class="mh-btn" data-ap-id="${escapeHtml(matchedMeshAp.device_id)}" onclick="closeTopoNodeDetail(); openApDetailPage(this.dataset.apId)" style="width:100%; justify-content:center; padding:8px;">OPEN MESH NODE SETTINGS</button></div>`;
           }
         } else {
           const speed = target.wan_speed ? `${target.wan_speed} Mbps` : '1000 Mbps';
@@ -3990,32 +4106,68 @@ function handleSettingsBack() {
         }
       }
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => {
-        overlay.classList.add('active');
-      });
+      openModalOverlay(overlay);
     }
 
     function closeTopoNodeDetail() {
       const overlay = document.getElementById('topoNodeDetailOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        clearTimeout(window._topoNodeDetailCloseTimer);
-        window._topoNodeDetailCloseTimer = setTimeout(() => {
-          if (!overlay.classList.contains('active')) overlay.style.display = 'none';
-        }, 190);
-      }
+      closeModalOverlay(overlay);
       _activeDetailTarget = null;
       if (typeof highlightPathToRoot === 'function') {
         highlightPathToRoot(null);
       }
     }
 
-function syncMobileModalViewport() {
+    function openModalOverlay(overlay) {
+      if (!overlay) return;
+      if (overlay.parentElement !== document.body) {
+        document.body.appendChild(overlay);
+      }
+      clearTimeout(overlay._closeTimer);
+      overlay.classList.remove('closing', 'active');
+      overlay.style.display = 'flex';
+      void overlay.offsetWidth;
+      requestAnimationFrame(() => {
+        overlay.classList.add('active');
+        const card = overlay.querySelector('.android-modal-card, .logout-modal-card');
+        if (card && !overlay.contains(document.activeElement)) {
+          if (!card.hasAttribute('tabindex')) card.setAttribute('tabindex', '-1');
+          try { card.focus({ preventScroll: true }); } catch (e) {}
+        }
+      });
+    }
+
+    function closeModalOverlay(overlay, onAfterClose) {
+      if (!overlay) {
+        if (typeof onAfterClose === 'function') onAfterClose();
+        return;
+      }
+      clearTimeout(overlay._closeTimer);
+      overlay.classList.remove('active');
+      overlay.classList.add('closing');
+      const animOff = document.body.classList.contains('no-anim') || document.body.classList.contains('lite-mode');
+      if (animOff) {
+        overlay.style.display = 'none';
+        overlay.classList.remove('closing');
+        if (typeof onAfterClose === 'function') onAfterClose();
+        return;
+      }
+      overlay._closeTimer = setTimeout(() => {
+        if (!overlay.classList.contains('active')) {
+          overlay.style.display = 'none';
+          overlay.classList.remove('closing');
+          if (typeof onAfterClose === 'function') onAfterClose();
+        }
+      }, 270);
+    }
+
+    function syncMobileModalViewport() {
       const viewport = window.visualViewport;
       if (!viewport) return;
       document.documentElement.style.setProperty('--maxnet-modal-vh', `${Math.round(viewport.height)}px`);
       document.documentElement.style.setProperty('--maxnet-modal-top', `${Math.round(viewport.offsetTop)}px`);
+      const kbdOpen = viewport.height < (window.innerHeight - 130);
+      document.body.classList.toggle('kbd-open', kbdOpen);
     }
 
     syncMobileModalViewport();
@@ -4094,16 +4246,11 @@ function syncMobileModalViewport() {
         `;
       }
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
     }
 
     function closeTopoEvidenceModal() {
-      const overlay = document.getElementById('topoEvidenceModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        overlay.style.display = 'none';
-      }
+      closeModalOverlay(document.getElementById('topoEvidenceModalOverlay'));
     }
 
     function fitTopologyToScreen() {
@@ -5021,7 +5168,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       if (ms > 0) {
         window._topoRefreshTimer = setInterval(() => {
-          if (document.hidden) return;
+          if (document.hidden || localStorage.getItem('maxnet_lite_mode') === '1') return;
           if (window._lastDataCache && window._lastDataCache.topology_layers && (window._wsConnected || (typeof timer !== 'undefined' && !!timer))) {
             return;
           }
@@ -8009,6 +8156,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       // 10. Clients caching & rendering
+      if (d && d.epoch) window._statusEpoch = Number(d.epoch);
       cachedClients = d.clients || [];
       if (window._currentSettingPage === 'acc-lan-clients') {
         renderClientsCards(cachedClients);
@@ -8054,13 +8202,109 @@ function drawStorageIconSmall(x, y, color, parent) {
       fetchData();
     }
 
+    let dhcpStatusFilter = 'all';
+
+    function formatLastSeen(epochSec, refEpochSec) {
+      const ts = Number(epochSec || 0);
+      if (!ts || ts <= 0) return 'Last seen: Unknown';
+      const now = Number(refEpochSec || window._statusEpoch || Math.floor(Date.now() / 1000));
+      const diff = Math.max(0, Math.floor(now - ts));
+      if (diff < 60) return 'Last seen: just now';
+      if (diff < 3600) return `Last seen: ${Math.floor(diff / 60)}m ago`;
+      if (diff < 86400) return `Last seen: ${Math.floor(diff / 3600)}h ago`;
+      if (diff < 2592000) return `Last seen: ${Math.floor(diff / 86400)}d ago`;
+      try {
+        return 'Last seen: ' + new Date(ts * 1000).toLocaleDateString();
+      } catch (e) {
+        return 'Last seen: Older';
+      }
+    }
+
     function setClientSort(mode) {
-      clientSortMode = mode;
+      clientSortMode = mode || 'ip';
       document.querySelectorAll('#btnSortIp, #btnSortData, #btnSortName, .btn-sort').forEach(b => b.classList.remove('active'));
-      if (mode === 'ip') document.getElementById('btnSortIp')?.classList.add('active');
-      if (mode === 'data') document.getElementById('btnSortData')?.classList.add('active');
-      if (mode === 'name') document.getElementById('btnSortName')?.classList.add('active');
+      if (clientSortMode === 'ip') document.getElementById('btnSortIp')?.classList.add('active');
+      if (clientSortMode === 'data') document.getElementById('btnSortData')?.classList.add('active');
+      if (clientSortMode === 'name') document.getElementById('btnSortName')?.classList.add('active');
+      updateDhcpSortIndicator();
       renderClientsCards(cachedClients);
+    }
+
+    function setDhcpFilterMode(filterMode) {
+      dhcpStatusFilter = filterMode || 'all';
+      updateDhcpSortIndicator();
+      renderClientsCards(cachedClients);
+    }
+
+    function updateDhcpSortIndicator() {
+      const btn = document.getElementById('dhcpClientSortBtn');
+      if (!btn) return;
+      const active = (dhcpStatusFilter !== 'all' || clientSortMode !== 'ip');
+      btn.classList.toggle('active-filter', active);
+    }
+
+    function showCustomBodyModal(titleText, descText, bodyHtml, modalKey = 'custom_action') {
+      currentModalKey = modalKey;
+      const overlay = document.getElementById('settingEditModalOverlay');
+      const titleEl = document.getElementById('settingModalTitle');
+      const descEl = document.getElementById('settingModalDesc');
+      const bodyEl = document.getElementById('settingModalBody');
+      const saveBtn = document.getElementById('btnModalSave');
+      const cancelBtn = document.getElementById('btnModalCancel');
+      if (!overlay || !bodyEl) return;
+      if (titleEl) titleEl.textContent = titleText || '';
+      if (descEl) descEl.textContent = descText || '';
+      if (cancelBtn) cancelBtn.style.display = 'none';
+      if (saveBtn) saveBtn.style.display = 'none';
+      bodyEl.innerHTML = bodyHtml;
+
+      openModalOverlay(overlay);
+      window._isSettingModalOpen = true;
+      try {
+        history.pushState({ modalOpen: true, modalKey }, '', window.location.hash);
+        _settingModalPushed = true;
+      } catch (e) {}
+    }
+
+    function openDhcpSortModal() {
+      const filters = [
+        { k: 'all', lbl: 'All Devices' },
+        { k: 'online', lbl: 'Online Only' },
+        { k: 'offline', lbl: 'Offline Only' }
+      ];
+      const sorts = [
+        { k: 'ip', lbl: 'Default' },
+        { k: 'data', lbl: 'Data Consumption' },
+        { k: 'name', lbl: 'Name (A - Z)' },
+        { k: 'last_seen', lbl: 'Last Seen (Recent)' }
+      ];
+      const bodyHtml = `
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div>
+            <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:8px;">Show Devices</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${filters.map(f => `
+                <button type="button" class="mn-sort-opt ${dhcpStatusFilter === f.k ? 'active' : ''}" onclick="setDhcpFilterMode('${f.k}'); closeSettingModal();">
+                  <span>${escapeHtml(f.lbl)}</span>
+                  <span>${dhcpStatusFilter === f.k ? '&#10003;' : ''}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          <div>
+            <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:8px;">Sort Order</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${sorts.map(s => `
+                <button type="button" class="mn-sort-opt ${clientSortMode === s.k ? 'active' : ''}" onclick="setClientSort('${s.k}'); closeSettingModal();">
+                  <span>${escapeHtml(s.lbl)}</span>
+                  <span>${clientSortMode === s.k ? '&#10003;' : ''}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      showCustomBodyModal('Filter & Sort Devices', 'Filter connected/offline clients and change list order.', bodyHtml, 'dhcp_sort_filter');
     }
 
     let clientSearchQuery = '';
@@ -8086,18 +8330,17 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (!container) return;
 
       const totalCount = (clients || []).length;
+      const activeCount = (clients || []).filter(c => c.connected !== false).length;
+      const offCount = (clients || []).filter(c => c.connected === false).length;
       const searchInp = document.getElementById('dhcpClientsSearchInput');
       if (searchInp) {
-        searchInp.placeholder = `Search from ${totalCount} connected devices...`;
+        searchInp.placeholder = `Search (${activeCount} online / ${totalCount} total)...`;
       }
 
       if (!clients || clients.length === 0) {
         container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:30px; font-size:12px;">No clients currently online or cached.</div>';
         return;
       }
-
-      const activeCount = clients.filter(c => c.connected !== false).length;
-      const offCount = clients.filter(c => c.connected === false).length;
       const actEl = document.getElementById('clientActiveCount');
       if (actEl) actEl.innerText = `${activeCount} ACTIVE`;
       const offEl = document.getElementById('clientOfflineCount');
@@ -8106,6 +8349,11 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (blkEl) blkEl.innerText = `${blockedIps.size} BLOCKED`;
 
       let filtered = [...clients];
+      if (dhcpStatusFilter === 'online') {
+        filtered = filtered.filter(c => c.connected !== false && c.status !== 'offline' && c.status !== 'disconnected');
+      } else if (dhcpStatusFilter === 'offline') {
+        filtered = filtered.filter(c => c.connected === false || c.status === 'offline' || c.status === 'disconnected');
+      }
       if (clientSearchQuery) {
         filtered = filtered.filter(c => {
           const ip = (c.ip || '').toLowerCase();
@@ -8117,7 +8365,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       if (filtered.length === 0) {
-        container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">No matching clients found for "' + escapeHtml(clientSearchQuery) + '".</div>';
+        container.innerHTML = `<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">No matching clients${clientSearchQuery ? ' found for "' + escapeHtml(clientSearchQuery) + '"' : ''}.</div>`;
         return;
       }
 
@@ -8125,7 +8373,14 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (clientSortMode === 'data') {
         sorted.sort((a, b) => (b.total_bytes || 0) - (a.total_bytes || 0));
       } else if (clientSortMode === 'name') {
-        sorted.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        sorted.sort((a, b) => (getClientHostOrDnsName(a) || a.name || a.ip || '').localeCompare(getClientHostOrDnsName(b) || b.name || b.ip || ''));
+      } else if (clientSortMode === 'last_seen') {
+        sorted.sort((a, b) => {
+          const aConn = a.connected !== false ? 1 : 0;
+          const bConn = b.connected !== false ? 1 : 0;
+          if (aConn !== bConn) return bConn - aConn;
+          return Number(b.last_seen || 0) - Number(a.last_seen || 0);
+        });
       } else if (clientSortMode === 'ip') {
         sorted.sort((a, b) => {
           const pa = (a.ip || '').split('.').map(n => parseInt(n, 10) || 0);
@@ -8136,7 +8391,6 @@ function drawStorageIconSmall(x, y, color, parent) {
           return 0;
         });
       } else {
-        // Default: Latest connected device first (active first, newest lease/seen first)
         sorted.sort((a, b) => {
           const aConn = a.connected !== false ? 1 : 0;
           const bConn = b.connected !== false ? 1 : 0;
@@ -8150,11 +8404,13 @@ function drawStorageIconSmall(x, y, color, parent) {
         });
       }
 
-      // Update detail view if currently open
       if (window._currentDhcpClientDetail) {
         const curDev = sorted.find(c => c.ip === window._currentDhcpClientDetail);
         if (curDev) renderDhcpClientDetail(curDev);
       }
+
+      const refEpoch = window._statusEpoch || Math.floor(Date.now() / 1000);
+      const viewerIp = String(window._viewerClientIp || '').trim();
 
       container.innerHTML = sorted.map(c => {
         const statusInfo = getClientStatusInfo(c);
@@ -8165,37 +8421,50 @@ function drawStorageIconSmall(x, y, color, parent) {
         }
 
         const isClientBlocked = statusInfo.status === 'Blocked';
+        const isOffline = (c.connected === false || c.status === 'offline' || c.status === 'disconnected');
         const hostNameHtml = hostName
           ? `<div class="setting-label-bold" style="font-size:13.5px; line-height:1.3; display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><span>${escapeHtml(hostName)}</span>${isClientBlocked ? '<span class="card-badge ruby" style="font-size:9px; font-weight:800; padding:2px 6px;">BLOCKED</span>' : ''}</div>`
           : (isClientBlocked ? '<div style="margin-bottom:2px;"><span class="card-badge ruby" style="font-size:9px; font-weight:800; padding:2px 6px;">BLOCKED</span></div>' : '');
 
         const portLabelDisplay = (c.port && c.port.toUpperCase() === 'LOCAL (ROUTER)') ? 'Local (Router)' : c.port;
         const v6List = Array.isArray(c.ipv6_list) && c.ipv6_list.length ? c.ipv6_list : (c.ipv6 ? [c.ipv6] : []);
-        const primaryV6 = c.ipv6 || v6List[0] || '';
-        const extraV6Count = Math.max(0, v6List.length - 1);
-        const isV6Public = /^[23][0-9a-f:]+$/i.test(primaryV6);
-        const v6Html = primaryV6
-          ? `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:1px;">
-               <span data-copy="${escapeHtml(primaryV6)}" onclick="event.stopPropagation(); copyTextToClipboard(this.getAttribute('data-copy'), 'IPv6 address copied');" title="Tap to copy IPv6 address" style="font-size:11px; font-family:var(--font-mono); color:${isV6Public ? '#10b981' : 'var(--text-dim)'}; line-height:1.3; word-break:break-all; cursor:pointer; display:inline-flex; align-items:center; gap:4px;">
-                 <span>${escapeHtml(primaryV6)}</span>${extraV6Count > 0 ? `<span style="font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:999px; background:rgba(16,185,129,0.12); color:#10b981;">+${extraV6Count}</span>` : ''}
-               </span>
-             </div>`
-          : '';
+        const hasV6 = Boolean(c.ipv6 || v6List.length > 0);
+        const isGateway = (typeof isGatewayDevice === 'function') ? isGatewayDevice(c) : Boolean(c.is_self);
+        const isScanner = Boolean(viewerIp && c.ip === viewerIp);
+        const hasWeb = Boolean(c.cap_web);
+        const hasBonjour = Boolean(c.cap_mdns);
+        const hasUpnp = Boolean(c.cap_upnp);
+        const hasPing = Boolean(c.cap_ping);
+
+        const capPills = [];
+        if (isGateway) capPills.push('<span class="client-cap-pill client-cap-g" title="Gateway">G</span>');
+        if (isScanner) capPills.push('<span class="client-cap-pill client-cap-s" title="This Device (Scanner)">S</span>');
+        if (hasWeb) capPills.push('<span class="client-cap-pill client-cap-w" title="Website Available">W</span>');
+        if (hasBonjour) capPills.push('<span class="client-cap-pill client-cap-b" title="Bonjour / mDNS Available">B</span>');
+        if (hasUpnp) capPills.push('<span class="client-cap-pill client-cap-u" title="UPnP Available">U</span>');
+        if (hasV6) capPills.push('<span class="client-cap-pill client-cap-6" title="IPv6 Available">6</span>');
+        if (hasPing) capPills.push('<span class="client-cap-pill client-cap-p" title="Pingable">P</span>');
+
+        const offlineSub = isOffline ? `<span style="font-size:10.5px; color:var(--text-dim); font-family:var(--font-mono);">${escapeHtml(formatLastSeen(c.last_seen, refEpoch))}</span>` : '';
+        const capsRowHtml = isOffline
+          ? `<div class="client-row-bottom">${offlineSub}</div>`
+          : (capPills.length > 0 ? `<div class="client-row-bottom"><div class="client-caps-row">${capPills.join('')}</div></div>` : '');
+
         return `
-          <div class="setting-row-item setting-clickable-row" onclick="openDhcpClientDetail('${escapeHtml(c.ip)}')" style="cursor:pointer; display:flex; align-items:center; gap:12px; padding:11px 14px;">
+          <div class="setting-row-item setting-clickable-row" data-ip="${escapeHtml(c.ip)}" onclick="openDhcpClientDetail(this.dataset.ip)" style="cursor:pointer; display:flex; align-items:center; gap:12px; padding:11px 14px;">
             <div style="display:flex; align-items:center; justify-content:center; width:18px; min-width:18px;">
-              <span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${statusInfo.color}; box-shadow:0 0 7px ${statusInfo.glow};" title="${statusInfo.status}"></span>
+              <span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${statusInfo.color}; box-shadow:0 0 7px ${statusInfo.glow};" title="${escapeHtml(statusInfo.status)}"></span>
             </div>
             <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
               ${hostNameHtml}
               <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted); line-height:1.3;">${escapeHtml(c.ip || '--')}</div>
-              ${v6Html}
               <div style="font-size:11px; color:var(--text-dim); line-height:1.3;">
                 <span>${escapeHtml(vendor)}</span>${portLabelDisplay ? ` &bull; <span style="${c.mesh_wifi ? 'color:#10b981;font-weight:700;' : (c.mesh_wired ? 'color:#38bdf8;font-weight:700;' : 'color:var(--text-muted);font-weight:600;')}">${escapeHtml(portLabelDisplay)}</span>` : ''}
               </div>
+              ${capsRowHtml}
             </div>
             <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
-              ${isClientBlocked ? `<button type="button" class="mh-btn btn-sm" onclick="event.stopPropagation(); unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}');" style="background:#ef4444; color:#fff; font-weight:700; font-size:11px; padding:4px 10px; border-radius:999px;">Unblock</button>` : ''}
+              ${isClientBlocked ? `<button type="button" class="mh-btn btn-sm" data-ip="${escapeHtml(c.ip)}" data-mac="${escapeHtml(c.mac)}" onclick="event.stopPropagation(); unblockDevice(this.dataset.ip, this.dataset.mac);" style="background:#ef4444; color:#fff; font-weight:700; font-size:11px; padding:4px 10px; border-radius:999px;">Unblock</button>` : ''}
               <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
@@ -8260,9 +8529,63 @@ function drawStorageIconSmall(x, y, color, parent) {
       return false;
     }
 
+    const DHCP_INDICATOR_LEGEND = [
+      { key: 'g', code: 'G', cls: 'client-cap-g', short: 'Gateway',  name: 'Gateway', desc: 'Router or main gateway device on your network.' },
+      { key: 's', code: 'S', cls: 'client-cap-s', short: 'Scanner',  name: 'Scanner (This Device)', desc: 'Device currently viewing this WebUI dashboard.' },
+      { key: 'w', code: 'W', cls: 'client-cap-w', short: 'Web',      name: 'Website Available', desc: 'HTTP/HTTPS web page or service detected (ports 80/443/5000/8080).' },
+      { key: 'b', code: 'B', cls: 'client-cap-b', short: 'Bonjour',  name: 'Bonjour / mDNS', desc: 'Responds to multicast .local service discovery.' },
+      { key: 'u', code: 'U', cls: 'client-cap-u', short: 'UPnP',     name: 'UPnP Available', desc: 'Advertises UPnP / SSDP device services on LAN.' },
+      { key: '6', code: '6', cls: 'client-cap-6', short: 'IPv6',     name: 'IPv6 Active', desc: 'Device has an assigned IPv6 address.' },
+      { key: 'p', code: 'P', cls: 'client-cap-p', short: 'Pingable', name: 'Pingable', desc: 'Responds to ICMP ping reachability probes.' }
+    ];
+
+    function closeDhcpIndicatorTooltip() {
+      const tip = document.getElementById('dhcpIndicatorTooltip');
+      if (tip) {
+        tip.classList.remove('is-open');
+        clearTimeout(tip._closeTimer);
+        tip._closeTimer = setTimeout(() => {
+          if (!tip.classList.contains('is-open')) tip.style.display = 'none';
+        }, 210);
+      }
+    }
+
+    function toggleDhcpIndicatorTooltip(ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      const tip = document.getElementById('dhcpIndicatorTooltip');
+      if (!tip) return;
+      const isOpen = tip.classList.contains('is-open');
+      if (isOpen) {
+        closeDhcpIndicatorTooltip();
+        return;
+      }
+      clearTimeout(tip._closeTimer);
+      tip.innerHTML = `
+        <div class="dhcp-ind-tooltip-title">Client Indicators</div>
+        ${DHCP_INDICATOR_LEGEND.map(item => `
+          <div class="dhcp-ind-tooltip-row">
+            <span class="client-cap-pill ${item.cls}" style="margin-top:2px; flex-shrink:0;">${item.code}</span>
+            <span><strong>${escapeHtml(item.name)}:</strong> ${escapeHtml(item.desc)}</span>
+          </div>
+        `).join('')}
+      `;
+      tip.style.display = 'flex';
+      void tip.offsetWidth;
+      requestAnimationFrame(() => tip.classList.add('is-open'));
+    }
+
+    document.addEventListener('click', (e) => {
+      const tip = document.getElementById('dhcpIndicatorTooltip');
+      const btn = document.getElementById('dhcpIndicatorInfoAction');
+      if (!tip || tip.style.display === 'none' || tip.style.display === '') return;
+      if (tip.contains(e.target) || (btn && btn.contains(e.target))) return;
+      tip.style.display = 'none';
+    });
+
     function openDhcpClientDetail(ip, pushHistory = true) {
       if (!ip) return;
       window._currentDhcpClientDetail = ip;
+      closeDhcpIndicatorTooltip();
 
       const listView = document.getElementById('dhcpClientsListView');
       const detailView = document.getElementById('dhcpClientDetailView');
@@ -8279,6 +8602,16 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       renderDhcpClientDetail(client);
 
+      const resetScroll = () => {
+        const tabSet = document.getElementById('tabSettings');
+        const pageView = document.getElementById('settingsDetailPageView');
+        if (tabSet) tabSet.scrollTop = 0;
+        if (pageView) pageView.scrollTop = 0;
+        window.scrollTo(0, 0);
+      };
+      resetScroll();
+      requestAnimationFrame(resetScroll);
+
       if (pushHistory) {
         try {
           history.pushState({ tab: 'settings', page: 'dhcp-client-detail', clientIp: ip }, '', '#setting=acc-lan-clients&client=' + encodeURIComponent(ip));
@@ -8289,6 +8622,7 @@ function drawStorageIconSmall(x, y, color, parent) {
     function closeDhcpClientDetail(triggerHistoryBack = true) {
       if (!window._currentDhcpClientDetail) return;
       window._currentDhcpClientDetail = null;
+      closeDhcpIndicatorTooltip();
 
       const listView = document.getElementById('dhcpClientsListView');
       const detailView = document.getElementById('dhcpClientDetailView');
@@ -8297,6 +8631,10 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       const navTitle = document.getElementById('settingsDetailNavTitle');
       if (navTitle) navTitle.textContent = 'DHCP Clients';
+
+      const tabSet = document.getElementById('tabSettings');
+      if (tabSet) tabSet.scrollTop = 0;
+      window.scrollTo(0, 0);
 
       if (triggerHistoryBack && window.location.hash.includes('&client=')) {
         try {
@@ -8325,7 +8663,36 @@ function drawStorageIconSmall(x, y, color, parent) {
       const isBlocked = blockedIps.has(c.ip) || c.blocked;
 
       const detailPortLabel = (c.port && c.port.toUpperCase() === 'LOCAL (ROUTER)') ? 'Local (Router)' : (c.port || 'LAN Interface');
+      const viewerIp = String(window._viewerClientIp || '').trim();
+      const v6List = Array.isArray(c.ipv6_list) && c.ipv6_list.length ? c.ipv6_list : (c.ipv6 ? [c.ipv6] : []);
+      const isOfflineDev = (c.connected === false || c.status === 'offline' || c.status === 'disconnected');
+      const activeInds = [];
+      if (!isOfflineDev) {
+        if (isGateway) activeInds.push(DHCP_INDICATOR_LEGEND[0]);
+        if (viewerIp && c.ip === viewerIp) activeInds.push(DHCP_INDICATOR_LEGEND[1]);
+        if (c.cap_web) activeInds.push(DHCP_INDICATOR_LEGEND[2]);
+        if (c.cap_mdns) activeInds.push(DHCP_INDICATOR_LEGEND[3]);
+        if (c.cap_upnp) activeInds.push(DHCP_INDICATOR_LEGEND[4]);
+        if (c.ipv6 || v6List.length > 0) activeInds.push(DHCP_INDICATOR_LEGEND[5]);
+        if (c.cap_ping) activeInds.push(DHCP_INDICATOR_LEGEND[6]);
+      }
+
       container.innerHTML = `
+        <!-- ACTIVE INDICATORS AT TOP (ICON + SHORT LABEL ONLY) -->
+        <div class="setting-section-header" style="margin-top:0;">Indicators</div>
+        <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:6px; margin-bottom:10px;">
+          ${activeInds.length > 0 ? `
+            <div class="dhcp-detail-ind-list">
+              ${activeInds.map(ind => `
+                <div class="dhcp-ind-chip-row">
+                  <span class="client-cap-pill ${ind.cls}" style="flex-shrink:0;">${ind.code}</span>
+                  <span class="dhcp-ind-chip-label">${escapeHtml(ind.short || ind.name)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : `<span class="setting-label-sub">${isOfflineDev ? 'Device is currently offline' : 'No active indicators'}</span>`}
+        </div>
+
         <!-- SUMMARY STRIP (MATCHING SYSTEM INFO SINGLE ROW TELEMETRY) -->
         <div class="setting-row-item" style="padding:10px 14px;">
           <div class="setting-label-col">
@@ -8383,7 +8750,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             <span class="setting-label-sub">${escapeHtml(c.ip)} &bull; Subnet mask: ${escapeHtml((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.netmask) || (document.getElementById('netMask') && document.getElementById('netMask').value) || '255.255.255.0')}</span>
           </div>
           <div class="setting-control-col">
-            <button type="button" class="round-action-btn" title="Copy IPv4 Address" onclick="copyClientText('${escapeHtml(c.ip)}')">
+            <button type="button" class="round-action-btn" title="Copy IPv4 Address" data-copy="${escapeHtml(c.ip)}" onclick="copyClientText(this.dataset.copy)">
               <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
           </div>
@@ -8421,7 +8788,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             <span class="setting-label-sub">${escapeHtml(c.mac || '--')} &bull; Vendor: ${escapeHtml(vendor)}</span>
           </div>
           <div class="setting-control-col">
-            <button type="button" class="round-action-btn" title="Copy MAC Address" onclick="copyClientText('${escapeHtml(c.mac || '')}')">
+            <button type="button" class="round-action-btn" title="Copy MAC Address" data-copy="${escapeHtml(c.mac || '')}" onclick="copyClientText(this.dataset.copy)">
               <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
           </div>
@@ -8447,8 +8814,8 @@ function drawStorageIconSmall(x, y, color, parent) {
             ${isGateway
               ? ''
               : (isBlocked
-                ? `<button type="button" class="mn-btn" onclick="unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">Unblock</button>`
-                : `<button type="button" class="mn-btn mn-btn-danger" onclick="blockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}', '${escapeHtml(hostName || c.ip)}'); setTimeout(() => openDhcpClientDetail('${escapeHtml(c.ip)}', false), 600);">Block</button>`
+                ? `<button type="button" class="mn-btn" data-ip="${escapeHtml(c.ip)}" data-mac="${escapeHtml(c.mac)}" onclick="unblockDevice(this.dataset.ip, this.dataset.mac); setTimeout(() => openDhcpClientDetail(this.dataset.ip, false), 600);">Unblock</button>`
+                : `<button type="button" class="mn-btn mn-btn-danger" data-ip="${escapeHtml(c.ip)}" data-mac="${escapeHtml(c.mac)}" data-name="${escapeHtml(hostName || c.ip)}" onclick="blockDevice(this.dataset.ip, this.dataset.mac, this.dataset.name); setTimeout(() => openDhcpClientDetail(this.dataset.ip, false), 600);">Block</button>`
               )
             }
           </div>
@@ -8462,7 +8829,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           <div class="setting-control-col">
             ${isGateway
               ? ''
-              : `<button type="button" class="round-action-btn" title="Reserve Static Lease" onclick="reserveClientStaticLease('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}', '${escapeHtml(hostName || '')}')">
+              : `<button type="button" class="round-action-btn" title="Reserve Static Lease" data-ip="${escapeHtml(c.ip)}" data-mac="${escapeHtml(c.mac)}" data-name="${escapeHtml(hostName || '')}" onclick="reserveClientStaticLease(this.dataset.ip, this.dataset.mac, this.dataset.name)">
                    <svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                  </button>`
             }
@@ -9631,19 +9998,117 @@ function drawStorageIconSmall(x, y, color, parent) {
       }).join('');
     }
 
-    function onWanModeChange(newMode) {
-      if (!window._topoTree) return;
-      window._topoTree.wan_mode = newMode;
-      triggerTopologyAutoSave();
-      renderTopologyLayersUI(window._topoTree);
-      if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
+    let _wanModeInflight = false;
+    async function onWanModeChange(newMode, forceApply = false) {
+      if (_wanModeInflight && !forceApply) return;
+      _wanModeInflight = true;
+      const selEl = document.getElementById('topoWanModeSelect');
+      if (selEl) selEl.disabled = true;
+      const prevMode = (window._topoTree && window._topoTree.wan_mode) || 'standard';
+      const restoreWanSelect = () => {
+        if (selEl) selEl.value = prevMode;
+        if (window._topoTree) {
+          window._topoTree.wan_mode = prevMode;
+          renderTopologyLayersUI(window._topoTree);
+        }
+      };
       const modeLabels = {
         'standard': 'Standard WAN Uplink',
         'wan_as_lan': 'WAN as LAN (5th LAN port)',
-        'lan_as_wan_1': 'LAN 1 as WAN Failover',
-        'lan_as_wan_4': 'LAN 4 as WAN Failover'
+        'lan_as_wan_1': 'LAN 1 as Secondary WAN Failover',
+        'lan_as_wan_4': 'LAN 4 as Secondary WAN Failover'
       };
-      markRebootRequired(`WAN architecture remapped to ${modeLabels[newMode] || newMode}. Gateway restart required to reconfigure Ethernet switch VLANs.`);
+      if (typeof showToast === 'function') {
+        showToast(`Applying ${modeLabels[newMode] || newMode}...`, 'info');
+      }
+      try {
+        const res = await apiFetch('/cgi-bin/network', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'set_wan_mode',
+            mode: newMode,
+            force: forceApply,
+            auto_rollback: true
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const resp = await res.json();
+        if (resp.confirm_required) {
+          const proceed = await customConfirm(
+            resp.message || `Confirm remapping ${resp.port || 'port'}?`,
+            'Active Port Disconnect Warning',
+            'Apply Anyway',
+            true
+          );
+          if (proceed) {
+            return await onWanModeChange(newMode, true);
+          }
+          restoreWanSelect();
+          return;
+        }
+        if (resp.status !== 'ok') {
+          if (typeof showToast === 'function') {
+            showToast(resp.message || 'Failed to remap WAN/LAN port.', 'error');
+          }
+          restoreWanSelect();
+          return;
+        }
+
+        const appliedMode = resp.wan_mode || newMode;
+        if (window._topoTree) {
+          window._topoTree.wan_mode = appliedMode;
+          renderTopologyLayersUI(window._topoTree);
+        }
+        updateWanAsLanUI(appliedMode === 'wan_as_lan');
+        const wanToggle = document.getElementById('netWanAsLanToggle');
+        if (wanToggle) wanToggle.checked = (appliedMode === 'wan_as_lan');
+        if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
+
+        if (resp.rollback_pending) {
+          const keep = await customConfirm(
+            `Port mapping switched to ${modeLabels[appliedMode] || appliedMode}. Keep this configuration? (Auto-reverts in 45s if unconfirmed.)`,
+            'Confirm Port Mapping',
+            'Keep Mapping'
+          );
+          const cbAction = keep ? 'confirm_wan_mode' : 'rollback_wan_mode';
+          const cbHttp = await apiFetch('/cgi-bin/network', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: cbAction })
+          });
+          if (!cbHttp.ok) throw new Error(`HTTP ${cbHttp.status}`);
+          const cbRes = await cbHttp.json();
+          const finalMode = cbRes.wan_mode || (keep ? appliedMode : prevMode);
+          const keptActual = keep && finalMode === appliedMode;
+          if (window._topoTree) {
+            window._topoTree.wan_mode = finalMode;
+            renderTopologyLayersUI(window._topoTree);
+          }
+          if (selEl) selEl.value = finalMode;
+          updateWanAsLanUI(finalMode === 'wan_as_lan');
+          if (wanToggle) wanToggle.checked = (finalMode === 'wan_as_lan');
+          if (typeof showToast === 'function') {
+            if (keep && !keptActual) {
+              showToast(`Confirmation timed out; hardware remained at ${modeLabels[finalMode] || finalMode}.`, 'warning');
+            } else {
+              showToast(cbRes.message || (keptActual ? 'Port mapping confirmed!' : 'Reverted port mapping.'), keptActual ? 'success' : 'info');
+            }
+          }
+        } else if (typeof showToast === 'function') {
+          showToast(resp.message || 'WAN/LAN port mode applied!', 'success');
+        }
+
+        if (typeof loadWanInterfaceConfig === 'function') loadWanInterfaceConfig();
+        if (typeof fetchNetworkConfig === 'function') fetchNetworkConfig();
+        if (typeof fetchTopologyLayers === 'function') fetchTopologyLayers();
+      } catch (err) {
+        if (typeof showToast === 'function') showToast('Error applying WAN port mode: ' + err.message, 'error');
+        restoreWanSelect();
+      } finally {
+        if (!forceApply) _wanModeInflight = false;
+        if (selEl && !forceApply) selEl.disabled = false;
+      }
     }
 
     function onWanSpeedChange(newSpeed) {
@@ -10225,7 +10690,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 LAYER ${depth} &bull; ${isRoot ? 'ROOT ROUTER' : (node.type || 'AP').toUpperCase()}${uplinkDesc}
               </span>
               ${!isRoot ? `
-                <button type="button" class="topo-remove-btn" onclick="onRemoveTopologyNode('${escapeHtml(node.id)}')" title="Delete this subordinate node from tree" style="padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; color:#ef4444; border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); cursor:pointer;">
+                <button type="button" class="topo-remove-btn" data-node-id="${escapeHtml(node.id)}" onclick="onRemoveTopologyNode(this.dataset.nodeId)" title="Delete this subordinate node from tree" style="padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; color:#ef4444; border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); cursor:pointer;">
                   <svg viewBox="0 0 24 24" style="width:12px; height:12px; stroke:currentColor; fill:none; stroke-width:2;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                   <span>Delete</span>
                 </button>
@@ -10240,7 +10705,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               <span class="setting-label-sub">Network host identifier label for Layer ${depth} node</span>
             </div>
             <div>
-              <input type="text" class="mh-input" value="${escapeHtml(node.name || '')}" oninput="onNodeFieldChange('${escapeHtml(node.id)}', 'name', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+              <input type="text" class="mh-input" value="${escapeHtml(node.name || '')}" data-node-id="${escapeHtml(node.id)}" oninput="onNodeFieldChange(this.dataset.nodeId, 'name', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
             </div>
           </div>
 
@@ -10252,7 +10717,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 <span class="setting-label-sub">Infrastructure hardware tier</span>
               </div>
               <div>
-                <select class="mh-input" onchange="onNodeFieldChange('${escapeHtml(node.id)}', 'type', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                <select class="mh-input" data-node-id="${escapeHtml(node.id)}" onchange="onNodeFieldChange(this.dataset.nodeId, 'type', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
                   <option value="mesh_node" ${node.type === 'mesh_node' ? 'selected' : ''}>Mesh Node</option>
                   <option value="ap" ${node.type === 'ap' ? 'selected' : ''}>Access Point (AP)</option>
                   <option value="router" ${node.type === 'router' ? 'selected' : ''}>Router</option>
@@ -10268,7 +10733,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 <span class="setting-label-sub">Static or DHCP assigned IPv4 address for Layer ${depth} hardware</span>
               </div>
               <div>
-                <input type="text" class="mh-input" placeholder="e.g. 10.0.0.2" value="${escapeHtml(node.ip || '')}" oninput="onNodeFieldChange('${escapeHtml(node.id)}', 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
+                <input type="text" class="mh-input" placeholder="e.g. 10.0.0.2" value="${escapeHtml(node.ip || '')}" data-node-id="${escapeHtml(node.id)}" oninput="onNodeFieldChange(this.dataset.nodeId, 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
               </div>
             </div>
 
@@ -10279,7 +10744,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 <span class="setting-label-sub">Physical Ethernet / BSSID hardware identifier</span>
               </div>
               <div>
-                <input type="text" class="mh-input" placeholder="e.g. 00:11:22:33:44:55" value="${escapeHtml(node.mac || '')}" oninput="onNodeFieldChange('${escapeHtml(node.id)}', 'mac', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
+                <input type="text" class="mh-input" placeholder="e.g. 00:11:22:33:44:55" value="${escapeHtml(node.mac || '')}" data-node-id="${escapeHtml(node.id)}" oninput="onNodeFieldChange(this.dataset.nodeId, 'mac', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
               </div>
             </div>
           ` : ''}
@@ -10291,7 +10756,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               <span class="setting-label-sub">Number of physical Ethernet ports on this hardware (1 to 48)</span>
             </div>
             <div>
-              <input type="number" min="1" max="48" class="mh-input" value="${numPorts}" onchange="onNodePortCountChange('${escapeHtml(node.id)}', parseInt(this.value, 10))" style="width:100%; box-sizing:border-box; font-size:12px;">
+              <input type="number" min="1" max="48" class="mh-input" value="${numPorts}" data-node-id="${escapeHtml(node.id)}" onchange="onNodePortCountChange(this.dataset.nodeId, parseInt(this.value, 10))" style="width:100%; box-sizing:border-box; font-size:12px;">
             </div>
           </div>
 
@@ -10407,13 +10872,13 @@ function drawStorageIconSmall(x, y, color, parent) {
                     <span class="setting-label-sub">${infoText}</span>
                   </div>
                   ${(isDevice && devIp) ? `
-                    <button type="button" class="topo-remove-btn" onclick="onPortRoleChange('${escapeHtml(port.id)}', 'empty')" title="Remove device from ${escapeHtml(port.label || 'this port')}">
+                    <button type="button" class="topo-remove-btn" data-port-id="${escapeHtml(port.id)}" onclick="onPortRoleChange(this.dataset.portId, 'empty')" title="Remove device from ${escapeHtml(port.label || 'this port')}">
                       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                       <span>Remove</span>
                     </button>
                   ` : ''}
                   ${(isNode && child.id) ? `
-                    <button type="button" class="topo-remove-btn" onclick="onPortRoleChange('${escapeHtml(port.id)}', 'empty')" title="Disconnect subordinate device from ${escapeHtml(port.label || 'this port')}">
+                    <button type="button" class="topo-remove-btn" data-port-id="${escapeHtml(port.id)}" onclick="onPortRoleChange(this.dataset.portId, 'empty')" title="Disconnect subordinate device from ${escapeHtml(port.label || 'this port')}">
                       <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                       <span>Disconnect</span>
                     </button>
@@ -10421,7 +10886,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 </div>
 
                 <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
-                  <select class="mh-input" onchange="onPortRoleChange('${escapeHtml(port.id)}', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                  <select class="mh-input" data-port-id="${escapeHtml(port.id)}" onchange="onPortRoleChange(this.dataset.portId, this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
                     ${isUplink ? `<option value="uplink" selected>Uplink Backhaul (Upstream Parent)</option>` : ''}
                     <option value="empty" ${port.role === 'empty' ? 'selected' : ''}>Empty (Disconnected)</option>
                     <option value="device" ${port.role === 'device' ? 'selected' : ''}>Direct End-Device</option>
@@ -10429,11 +10894,11 @@ function drawStorageIconSmall(x, y, color, parent) {
                   </select>
 
                   ${isDevice ? `
-                    <select class="mh-input" onchange="onSelectPortDevice('${escapeHtml(port.id)}', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                    <select class="mh-input" data-port-id="${escapeHtml(port.id)}" onchange="onSelectPortDevice(this.dataset.portId, this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
                       <option value="">-- Choose a live client or enter manually --</option>
                       ${availClients.map(c => {
                         const isUsedElsewhere = usedIps.has(c.ip) && c.ip !== devIp;
-                        const disAttr = isUsedElsewhere ? 'disabled style="color:var(--text-dim); opacity:0.45;' : '';
+                        const disAttr = isUsedElsewhere ? 'disabled style="color:var(--text-dim); opacity:0.45;"' : '';
                         const disTag = isUsedElsewhere ? ' [In use]' : '';
                         return `<option value="${escapeHtml(c.ip)}" ${devIp === c.ip ? 'selected' : ''} ${disAttr}>${escapeHtml(c.name || 'Device')} &bull; ${escapeHtml(c.ip)}${disTag}</option>`;
                       }).join('')}
@@ -10441,15 +10906,15 @@ function drawStorageIconSmall(x, y, color, parent) {
                     </select>
                     ${!availClients.some(c => c.ip === devIp) ? `
                       <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; width:100%;">
-                        <input type="text" class="mh-input" placeholder="Device Name" value="${escapeHtml(devName)}" oninput="onCustomPortDeviceChange('${escapeHtml(port.id)}', 'name', this.value)" style="width:100%; box-sizing:border-box; font-size:11px;">
-                        <input type="text" class="mh-input" placeholder="IPv4 Address" value="${escapeHtml(devIp)}" oninput="onCustomPortDeviceChange('${escapeHtml(port.id)}', 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:11px; font-family:var(--font-mono);">
-                        <input type="text" class="mh-input" placeholder="MAC (optional)" value="${escapeHtml(devMac)}" oninput="onCustomPortDeviceChange('${escapeHtml(port.id)}', 'mac', this.value)" style="width:100%; box-sizing:border-box; font-size:11px; font-family:var(--font-mono);">
+                        <input type="text" class="mh-input" placeholder="Device Name" value="${escapeHtml(devName)}" data-port-id="${escapeHtml(port.id)}" oninput="onCustomPortDeviceChange(this.dataset.portId, 'name', this.value)" style="width:100%; box-sizing:border-box; font-size:11px;">
+                        <input type="text" class="mh-input" placeholder="IPv4 Address" value="${escapeHtml(devIp)}" data-port-id="${escapeHtml(port.id)}" oninput="onCustomPortDeviceChange(this.dataset.portId, 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:11px; font-family:var(--font-mono);">
+                        <input type="text" class="mh-input" placeholder="MAC (optional)" value="${escapeHtml(devMac)}" data-port-id="${escapeHtml(port.id)}" oninput="onCustomPortDeviceChange(this.dataset.portId, 'mac', this.value)" style="width:100%; box-sizing:border-box; font-size:11px; font-family:var(--font-mono);">
                       </div>
                     ` : ''}
                   ` : ''}
 
                   ${isNode ? `
-                    <select class="mh-input" onchange="onSelectPortNodeClient('${escapeHtml(port.id)}', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                    <select class="mh-input" data-port-id="${escapeHtml(port.id)}" onchange="onSelectPortNodeClient(this.dataset.portId, this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
                       <option value="">-- Choose a live node or enter details manually --</option>
                       ${availClients.map(c => {
                         const isUsedElsewhere = usedIps.has(c.ip) && c.ip !== child.ip;
@@ -10460,9 +10925,9 @@ function drawStorageIconSmall(x, y, color, parent) {
                     </select>
                     ${!availClients.some(c => c.ip === child.ip) ? `
                       <div class="topo-manual-device-fields">
-                        <input type="text" class="mh-input" placeholder="Node name" value="${escapeHtml(child.name || '')}" oninput="onNodeFieldChange('${escapeHtml(child.id)}', 'name', this.value)">
-                        <input type="text" class="mh-input" placeholder="Management IPv4 (optional)" value="${escapeHtml(child.ip || '')}" oninput="onNodeFieldChange('${escapeHtml(child.id)}', 'ip', this.value)">
-                        <input type="text" class="mh-input" placeholder="MAC address (optional)" value="${escapeHtml(child.mac || '')}" oninput="onNodeFieldChange('${escapeHtml(child.id)}', 'mac', this.value)">
+                        <input type="text" class="mh-input" placeholder="Node name" value="${escapeHtml(child.name || '')}" data-child-id="${escapeHtml(child.id)}" oninput="onNodeFieldChange(this.dataset.childId, 'name', this.value)">
+                        <input type="text" class="mh-input" placeholder="Management IPv4 (optional)" value="${escapeHtml(child.ip || '')}" data-child-id="${escapeHtml(child.id)}" oninput="onNodeFieldChange(this.dataset.childId, 'ip', this.value)">
+                        <input type="text" class="mh-input" placeholder="MAC address (optional)" value="${escapeHtml(child.mac || '')}" data-child-id="${escapeHtml(child.id)}" oninput="onNodeFieldChange(this.dataset.childId, 'mac', this.value)">
                       </div>
                     ` : ''}
                   ` : ''}
@@ -10485,7 +10950,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 <span class="setting-label-sub">Connect a wireless client to ${escapeHtml(node.name || (isRoot ? 'Host Router' : 'AP'))} Wi-Fi</span>
               </div>
               <div>
-                <select class="mh-input" onchange="onQuickAddWifiClient('${escapeHtml(node.id)}', 'WiFi', this.value); this.value='';" style="width:100%; box-sizing:border-box; font-size:12px;">
+                <select class="mh-input" data-node-id="${escapeHtml(node.id)}" onchange="onQuickAddWifiClient(this.dataset.nodeId, 'WiFi', this.value); this.value='';" style="width:100%; box-sizing:border-box; font-size:12px;">
                   <option value="">+ Connect Device to Wi-Fi...</option>
                   <option value="__manual__">+ Add Custom IP Device...</option>
                   ${availClients.map(c => {
@@ -10507,7 +10972,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                   </div>
                   <span class="setting-label-sub" style="font-family:var(--font-mono); font-size:11px;">IP: ${escapeHtml(wc.ip || '--')} &bull; MAC: ${escapeHtml(wc.mac || '--')} &bull; <span style="color:${layerColor}; font-weight:700;">Wi-Fi</span></span>
                 </div>
-                <button type="button" class="topo-remove-btn" onclick="onRemoveWifiClient('${escapeHtml(node.id)}', '${escapeHtml(wc.id || wc.ip)}')" title="Remove device from Wi-Fi">
+                <button type="button" class="topo-remove-btn" data-node-id="${escapeHtml(node.id)}" data-wc-id="${escapeHtml(wc.id || wc.ip)}" onclick="onRemoveWifiClient(this.dataset.nodeId, this.dataset.wcId)" title="Remove device from Wi-Fi">
                   <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                   <span>Remove</span>
                 </button>
@@ -10831,10 +11296,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         tree: cleanTree
       };
       area.value = JSON.stringify(payload, null, 2);
-      modal.style.display = 'flex';
-      requestAnimationFrame(() => {
-        modal.classList.add('active');
-      });
+      openModalOverlay(modal);
     }
 
     function openImportTopologyModal() {
@@ -10856,18 +11318,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       area.value = '';
       area.placeholder = 'Paste {"status":"ok","version":2,"tree":{...}} JSON here...';
-      modal.style.display = 'flex';
-      requestAnimationFrame(() => {
-        modal.classList.add('active');
-      });
+      openModalOverlay(modal);
     }
 
     function closeTopoJsonModal() {
-      const modal = document.getElementById('topoJsonModalOverlay');
-      if (modal) {
-        modal.classList.remove('active');
-        modal.style.display = 'none';
-      }
+      closeModalOverlay(document.getElementById('topoJsonModalOverlay'));
     }
 
     function copyTopoJsonToClipboard() {
@@ -10950,7 +11405,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <div class="client-host-label" style="color:var(--mh-rose);">${escapeHtml(item.name || 'Restricted Device')}</div>
               <div class="client-mac-mono">${escapeHtml(item.mac || '--')}</div>
               <div class="client-action-box">
-                <button class="mh-btn btn-sm btn-ghost" onclick="unblockDevice('${item.ip}', '${item.mac}')">UNBLOCK</button>
+                <button class="mh-btn btn-sm btn-ghost" data-ip="${escapeHtml(item.ip || '')}" data-mac="${escapeHtml(item.mac || '')}" onclick="unblockDevice(this.dataset.ip, this.dataset.mac)">UNBLOCK</button>
               </div>
             </div>
           </div>
@@ -11066,7 +11521,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const cap = (d.total_space && d.total_space !== '--') ? d.total_space : 'Ready';
           const mount = d.mount_point || '/mnt/storage';
           const shareIp = d.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
-          subInfo = `Storage (${d.filesystem || 'ext4'}) &middot; Mount: ${mount} &middot; ${cap} &middot; Share: \\\\${shareIp}\\${d.share_name || 'sda1'}`;
+          subInfo = `Storage (${escapeHtml(d.filesystem || 'ext4')}) &middot; Mount: ${escapeHtml(mount)} &middot; ${escapeHtml(cap)} &middot; Share: \\\\${escapeHtml(shareIp)}\\${escapeHtml(d.share_name || 'sda1')}`;
           const isSmbUp = d.smb_running !== false;
           controlHtml = `
             <span class="toggle-status-badge ${isSmbUp ? 'on' : 'off'}">${isSmbUp ? 'MOUNTED' : 'UNMOUNTED'}</span>
@@ -11085,7 +11540,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const battTemp = d.battery_temp_c ? ` (${d.battery_temp_c}°C)` : '';
           const isWan = d.is_wan !== false;
           const spd = d.speed_mbps ? `${d.speed_mbps} Mbps` : '480 Mbps';
-          subInfo = `Tethering (${d.net_interface || 'usb' + idx}) &middot; ${net} (${oper}) &middot; ${ip} &middot; Batt: ${batt}${battTemp} &middot; ${spd}`;
+          subInfo = `Tethering (${escapeHtml(d.net_interface || 'usb' + idx)}) &middot; ${escapeHtml(net)} (${escapeHtml(oper)}) &middot; ${escapeHtml(ip)} &middot; Batt: ${escapeHtml(batt)}${escapeHtml(battTemp)} &middot; ${escapeHtml(spd)}`;
           
           const badgeText = isWan ? 'ACTIVE WAN' : (isAdbUnauth ? 'UNAUTHORIZED' : (d.adb_enabled ? 'STANDBY' : 'NO INTERNET'));
           const badgeCls = (isWan || d.adb_enabled) ? 'on' : 'off';
@@ -11100,7 +11555,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         html += `
           <div class="setting-row-item">
             <div class="setting-label-col">
-              <span class="setting-label-bold">USB ${portNum} (${busStr}): ${devTitle}</span>
+              <span class="setting-label-bold">USB ${escapeHtml(String(portNum))} (${escapeHtml(busStr)}): ${devTitle}</span>
               <span class="setting-label-sub">${subInfo}</span>
             </div>
             <div class="setting-control-col">
@@ -11116,25 +11571,52 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function restartNetworkAndMultilink() {
       if (typeof showToast === 'function') showToast('Restarting network & multi-link daemons...');
       try {
-        await apiFetch('/cgi-bin/diagnostics?tool=restart_network');
-        if (typeof showToast === 'function') showToast('Network and multi-link restarted!');
+        const res = await apiFetch('/cgi-bin/diagnostics?tool=restart_network', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          if (typeof showToast === 'function') showToast(data.message || 'Network and multi-link restarted!', 'success');
+        } else {
+          if (typeof showToast === 'function') showToast((data && data.message) || 'Failed to restart network', 'error');
+        }
       } catch (e) {
         console.error(e);
+        if (typeof showToast === 'function') showToast('Failed to restart network: ' + (e.message || 'error'), 'error');
       }
     }
 
     async function clearDnsAndConntrack() {
       if (typeof showToast === 'function') showToast('Flushing DNS cache & conntrack table...');
       try {
-        await apiFetch('/cgi-bin/diagnostics?tool=flush_cache');
-        if (typeof showToast === 'function') showToast('DNS cache & conntrack flushed!');
+        const res = await apiFetch('/cgi-bin/diagnostics?tool=flush_cache', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          if (typeof showToast === 'function') showToast(data.message || 'DNS cache & conntrack flushed!', 'success');
+        } else {
+          if (typeof showToast === 'function') showToast((data && data.message) || 'Failed to flush cache', 'error');
+        }
       } catch (e) {
         console.error(e);
+        if (typeof showToast === 'function') showToast('Failed to flush cache: ' + (e.message || 'error'), 'error');
       }
     }
 
-    function downloadKernelLogs() {
-      window.location.href = '/cgi-bin/diagnostics?tool=dmesg_download';
+    async function downloadKernelLogs() {
+      try {
+        const res = await apiFetch('/cgi-bin/diagnostics?tool=dmesg_download');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'maxnet-kernel-dmesg.log';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (typeof showToast === 'function') showToast('Kernel dmesg log downloaded', 'success');
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Failed to download kernel logs: ' + (e.message || 'error'), 'error');
+      }
     }
 
     function onSelectAdbDevice(val) {
@@ -11281,9 +11763,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!container) return;
       container.innerHTML = '<div style="color:var(--text-dim); font-size:11.5px; padding:12px; text-align:center;">Fetching SMS messages from SIM card...</div>';
       try {
-        const res = await fetch('/cgi-bin/device?action=sms');
+        const serialParam = selectedAdbSerial ? `&serial=${encodeURIComponent(selectedAdbSerial)}` : '';
+        const res = await apiFetch(`/cgi-bin/device?action=sms${serialParam}`);
         const data = await res.json();
-        const list = Array.isArray(data.sms) ? data.sms : [];
+        const list = Array.isArray(data.messages) ? data.messages : (Array.isArray(data.sms) ? data.sms : []);
         if (list.length === 0) {
           container.innerHTML = '<div style="color:var(--text-dim); font-size:11.5px; padding:12px; text-align:center;">No incoming messages found.</div>';
           return;
@@ -11303,7 +11786,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 </div>
                 <div style="display:flex; align-items:center; gap:6px;">
                   <span class="sms-time">${escapeHtml(timeStr)}</span>
-                  <button class="mh-btn btn-sm btn-ghost" onclick="navigator.clipboard.writeText('${escapeHtml(m.body || '')}'); showToast('Copied message text', 'success');" style="font-size:9.5px; padding:2px 6px;">COPY</button>
+                  <button class="mh-btn btn-sm btn-ghost" data-copy="${escapeHtml(m.body || '')}" onclick="navigator.clipboard.writeText(this.dataset.copy||''); showToast('Copied message text', 'success');" style="font-size:9.5px; padding:2px 6px;">COPY</button>
                 </div>
               </div>
               <div class="sms-body-text">${escapeHtml(m.body || '')}</div>
@@ -11431,6 +11914,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (vSub) {
             vSub.innerHTML = `<strong style="color:#38bdf8;">${escapeHtml(virtIp)}</strong> (Slot #${escapeHtml(String(slotNum))}) &bull; <code>adb connect ${escapeHtml(adbConn)}</code> &bull; ${escapeHtml(linkMode)}`;
           }
+          const tTog = document.getElementById('adbUsbTetherToggle');
+          const tSub = document.getElementById('dispAdbTetherSub');
+          const isTetherActive = !!(usb.is_wan || linkIface);
+          if (tTog) tTog.checked = isTetherActive;
+          if (tSub) {
+            tSub.innerHTML = isTetherActive
+              ? `<strong style="color:#10b981;">Active (${escapeHtml(linkIface || 'usb0')})</strong> &bull; RNDIS + ADB debugging active`
+              : `<strong style="color:var(--text-dim);">Disabled</strong> &bull; ADB remains online at <code>${escapeHtml(adbConn)}</code>`;
+          }
 
           if (isUnauth) {
             const ident = data.identity || {};
@@ -11520,24 +12012,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     window._pendingAdbImport = null;
 
     function openImportAdbKeysModal() {
-      const modal = document.getElementById('adbKeysModalOverlay');
-      if (modal) {
-        modal.style.display = 'flex';
-        requestAnimationFrame(() => modal.classList.add('active'));
-      }
+      openModalOverlay(document.getElementById('adbKeysModalOverlay'));
     }
 
     function closeImportAdbKeysModal() {
-      const modal = document.getElementById('adbKeysModalOverlay');
-      if (modal) {
-        modal.classList.remove('active');
-        setTimeout(() => { modal.style.display = 'none'; }, 200);
-      }
-      window._pendingAdbImport = null;
-      const selector = document.getElementById('adbImportDeviceSelector');
-      if (selector) selector.style.display = 'none';
-      const fileIn = document.getElementById('adbKeyFileInput');
-      if (fileIn) fileIn.value = '';
+      closeModalOverlay(document.getElementById('adbKeysModalOverlay'), () => {
+        window._pendingAdbImport = null;
+        const selector = document.getElementById('adbImportDeviceSelector');
+        if (selector) selector.style.display = 'none';
+        const fileIn = document.getElementById('adbKeyFileInput');
+        if (fileIn) fileIn.value = '';
+      });
     }
 
     async function exportAdbKeys() {
@@ -12057,7 +12542,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const dlBtn = document.getElementById('btnDownloadAdbScreenshot');
       if (!overlay || !body) return;
 
-      overlay.style.display = 'flex';
+      openModalOverlay(overlay);
       if (dlBtn) dlBtn.style.display = 'none';
       body.innerHTML = `
         <div style="text-align:center; padding:40px; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);">
@@ -12069,13 +12554,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       try {
         const res = await apiFetch(`/cgi-bin/device?action=screenshot&serial=${encodeURIComponent(selectedAdbSerial || '')}`);
         const data = await res.json();
-        if (data && data.status === 'ok' && data.image_base64) {
-          body.innerHTML = `
-            <img src="${data.image_base64}" alt="Handset Screen" style="max-width:100%; max-height:68vh; border-radius:10px; border:1px solid rgba(255,255,255,0.12); box-shadow:0 12px 30px rgba(0,0,0,0.5); display:block; margin:0 auto;">
-          `;
+        if (data && data.status === 'ok' && typeof data.image_base64 === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(data.image_base64)) {
+          body.innerHTML = '';
+          const capImg = document.createElement('img');
+          capImg.src = data.image_base64;
+          capImg.alt = 'Handset Screen';
+          capImg.style.cssText = 'max-width:100%; max-height:68vh; border-radius:10px; border:1px solid rgba(255,255,255,0.12); box-shadow:0 12px 30px rgba(0,0,0,0.5); display:block; margin:0 auto;';
+          body.appendChild(capImg);
           if (dlBtn) {
             dlBtn.href = data.image_base64;
-            dlBtn.download = `screenshot_${selectedAdbSerial}_${Date.now()}.png`;
+            dlBtn.download = `screenshot_${(selectedAdbSerial || 'device').replace(/[^A-Za-z0-9._-]/g, '_')}_${Date.now()}.png`;
             dlBtn.style.display = 'inline-flex';
           }
         } else {
@@ -12087,8 +12575,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function closeAdbScreenshotModal() {
-      const overlay = document.getElementById('adbScreenshotModalOverlay');
-      if (overlay) overlay.style.display = 'none';
+      closeModalOverlay(document.getElementById('adbScreenshotModalOverlay'));
     }
 
     async function togglePhoneTorch(btn) {
@@ -12109,7 +12596,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       showToast(statusMsg, next ? 'warning' : 'info');
 
       try {
-        await apiFetch('/cgi-bin/device?action=torch' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=torch' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
       } catch (e) {
         console.error('Torch error:', e);
       }
@@ -12164,7 +12651,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       try {
-        await apiFetch('/cgi-bin/device?action=volume&cmd=' + encodeURIComponent(direction) + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=volume&cmd=' + encodeURIComponent(direction) + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
       } catch (e) {
         console.error('Volume error:', e);
       }
@@ -12190,7 +12677,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       showToast('Waking phone screen...', 'info');
 
       try {
-        await apiFetch('/cgi-bin/device?action=wake' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=wake' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
       } catch (e) {
         console.error(e);
       }
@@ -12216,7 +12703,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       showToast('Screen put to sleep', 'info');
 
       try {
-        await apiFetch('/cgi-bin/device?action=sleep' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=sleep' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
       } catch (e) {
         console.error(e);
       }
@@ -12238,7 +12725,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       showToast('Cycling cellular radio (Airplane mode ON -> OFF)...', 'warning');
 
       try {
-        await apiFetch('/cgi-bin/device?action=airplane' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=airplane' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
         setTimeout(() => {
           if (pill) { pill.className = 'setting-pill pill-green'; pill.textContent = '5G CONNECTED'; }
           showToast('Cellular radio re-attached to network!', 'success');
@@ -12257,7 +12744,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       showToast('ADB Reboot signal sent to phone!', 'error');
 
       try {
-        await apiFetch('/cgi-bin/device?action=reboot' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''));
+        await apiFetch('/cgi-bin/device?action=reboot' + (selectedAdbSerial ? '&serial=' + encodeURIComponent(selectedAdbSerial) : ''), { method: 'POST' });
       } catch (e) {
         console.error(e);
       }
@@ -12268,7 +12755,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function runDeviceLock() {
       const statusEl = document.getElementById('deviceActionStatus');
       try {
-        const res = await fetch('/cgi-bin/device?action=lock');
+        const res = await apiFetch('/cgi-bin/device?action=lock', { method: 'POST' });
         const data = await res.json();
         if (statusEl) statusEl.innerText = data.message || 'Power/Lock button triggered';
         setTimeout(fetchDeviceTelemetry, 1500);
@@ -12280,7 +12767,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function openPhoneTetherSettings() {
       const statusEl = document.getElementById('deviceActionStatus');
       try {
-        const res = await fetch('/cgi-bin/device?action=settings_tether');
+        const res = await apiFetch('/cgi-bin/device?action=settings_tether', { method: 'POST' });
         const data = await res.json();
         if (statusEl) statusEl.innerText = data.message || 'Tether settings launched on phone';
       } catch (e) {
@@ -12321,7 +12808,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         return;
       }
       container.innerHTML = list.map(c => {
-        const initial = (c.name || 'C').charAt(0).toUpperCase();
+        const initial = escapeHtml((c.name || 'C').charAt(0).toUpperCase());
         return `
           <div class="contact-item-pill">
             <div style="display:flex; align-items:center; gap:8px;">
@@ -12331,7 +12818,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <div style="font-family:var(--font-mono); font-size:11px; color:var(--text-dim);">${escapeHtml(c.number || '--')}</div>
               </div>
             </div>
-            <button class="mh-btn btn-sm btn-ghost" onclick="navigator.clipboard.writeText('${c.number || ''}'); showToast('Copied ' + '${c.number || ''}', 'success')" style="font-size:10px; padding:3px 7px;">COPY</button>
+            <button class="mh-btn btn-sm btn-ghost" data-copy="${escapeHtml(c.number || '')}" onclick="navigator.clipboard.writeText(this.dataset.copy||''); showToast('Copied ' + (this.dataset.copy||''), 'success')" style="font-size:10px; padding:3px 7px;">COPY</button>
           </div>
         `;
       }).join('');
@@ -12341,9 +12828,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const container = document.getElementById('deviceCallsList');
       if (!container) return;
       try {
-        const res = await fetch('/cgi-bin/device?action=calls');
+        const serialParam = selectedAdbSerial ? `&serial=${encodeURIComponent(selectedAdbSerial)}` : '';
+        const res = await apiFetch(`/cgi-bin/device?action=call_logs${serialParam}`);
         const data = await res.json();
-        const calls = Array.isArray(data.calls) ? data.calls : [];
+        const calls = Array.isArray(data.call_logs) ? data.call_logs : (Array.isArray(data.calls) ? data.calls : []);
         if (calls.length === 0) {
           container.innerHTML = '<div style="color:var(--text-dim); padding:12px; font-size:11.5px; text-align:center;">No recent calls found in call log.</div>';
           return;
@@ -12356,7 +12844,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <div class="call-item-pill">
               <div>
                 <div style="display:flex; align-items:center; gap:6px;">
-                  <span class="card-badge ${typeClass}" style="font-size:9px;">${c.type}</span>
+                  <span class="card-badge ${typeClass}" style="font-size:9px;">${escapeHtml(c.type || '')}</span>
                   <strong style="color:var(--text-main); font-size:12px;">${escapeHtml(c.name || c.number)}</strong>
                 </div>
                 <div style="font-family:var(--font-mono); font-size:10.5px; color:var(--text-dim); margin-top:2px;">
@@ -12520,7 +13008,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         flow_offloading: (document.getElementById('netSwFlowToggle') && document.getElementById('netSwFlowToggle').checked) ? 1 : 0,
         flow_offloading_hw: (document.getElementById('netHwFlowToggle') && document.getElementById('netHwFlowToggle').checked) ? 1 : 0,
         mss_clamping: (document.getElementById('netMssClampToggle') && document.getElementById('netMssClampToggle').checked) ? 1 : 0,
-        dns_rebind: (document.getElementById('netDnsRebindToggle') && document.getElementById('netDnsRebindToggle').checked) ? 1 : 0
+        dns_rebind: (document.getElementById('netDnsRebindToggle') && document.getElementById('netDnsRebindToggle').checked) ? 1 : 0,
+        strict_dns: (document.getElementById('netStrictDnsToggle') && document.getElementById('netStrictDnsToggle').checked) ? 1 : 0
       };
 
       try {
@@ -12538,8 +13027,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         setSettingSaveStatus('saved', 'Configuration Saved');
         if (data && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
           clearLocalRebootPendingState();
+          const newUrl = `${window.location.protocol}//${data.redirect_ip}/#setting=acc-network`;
           if (typeof showToast === 'function') {
-            showToast(`LAN IP updated to ${data.redirect_ip}. Reconnecting automatically...`, 'info', 8000);
+            showToast(`LAN IP changed to ${data.redirect_ip}. Renew your client DHCP lease and open ${newUrl}`, 'info', 10000);
           }
           waitForRouterReachableAndRedirect(data.redirect_ip, '#setting=acc-network');
           return data;
@@ -12705,7 +13195,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             Hardware Factory MAC: <span style="color:var(--text-main); font-weight:700;">${escapeHtml(hwMac)}</span>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
-            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_custom_mac').value='${escapeHtml(hwMac)}'">Use Factory Hardware MAC</button>
+            <button type="button" class="dns-preset-pill" data-mac="${escapeHtml(hwMac)}" onclick="document.getElementById('modalInput_custom_mac').value=this.dataset.mac||''">Use Factory Hardware MAC</button>
             <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_custom_mac').value=''">Reset to Default (No Override)</button>
             <button type="button" class="dns-preset-pill" onclick="generateRandomMacInModal()">Generate Random MAC</button>
           </div>
@@ -12795,7 +13285,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <input type="text" id="modalInput_node_dns" class="mh-input" value="${escapeHtml(st.dns || gwDef)}" placeholder="10.0.0.1 1.1.1.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
-            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_dns').value='${escapeHtml(gwDef)} 1.1.1.1'; document.getElementById('modalInput_node_dns').dispatchEvent(new Event('input'))">Main Router + Cloudflare</button>
+            <button type="button" class="dns-preset-pill" data-dns="${escapeHtml(gwDef)} 1.1.1.1" onclick="const el=document.getElementById('modalInput_node_dns'); el.value=this.dataset.dns||''; el.dispatchEvent(new Event('input'))">Main Router + Cloudflare</button>
             <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_dns').value='1.1.1.1 8.8.8.8'; document.getElementById('modalInput_node_dns').dispatchEvent(new Event('input'))">1.1.1.1 8.8.8.8</button>
           </div>
         `;
@@ -12943,20 +13433,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'custom_dns') {
         titleEl.textContent = 'Custom DNS Nameservers';
-        descEl.textContent = 'High-speed upstream resolvers for domain queries. Multiple servers can be separated by spaces.';
-        const curVal = document.getElementById('netDns').value || '1.1.1.1 8.8.8.8';
+        descEl.textContent = 'Upstream resolvers for router DNS forwarding (leave blank for automatic ISP/WAN DNS).';
+        const curVal = document.getElementById('netDns').value || '';
+        const strictChecked = !!(document.getElementById('netStrictDnsToggle') && document.getElementById('netStrictDnsToggle').checked);
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">DNS Resolvers (Space Separated)</label>
-            <input type="text" id="modalInput_dns" class="mh-input" value="${escapeHtml(curVal)}" placeholder="1.1.1.1 8.8.8.8" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_dns" class="mh-input" value="${escapeHtml(curVal)}" placeholder="Blank = Automatic ISP/WAN DNS" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
+          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-main); cursor:pointer;">
+            <input type="checkbox" id="modalCheck_strict_dns" ${strictChecked ? 'checked' : ''}>
+            <span><strong>Only these resolvers</strong> (disable fallback mixing with ISP DNS)</span>
+          </label>
           <div>
-            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Presets:</span>
+            <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin:8px 0 6px; display:block;">Quick Presets:</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='1.1.1.1 1.0.0.1'">Cloudflare (1.1.1.1)</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='8.8.8.8 8.8.4.4'">Google (8.8.8.8)</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='9.9.9.9 149.112.112.112'">Quad9 Secure</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='94.140.14.14 94.140.15.15'">AdGuard Block</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='94.140.14.14 94.140.15.15'; document.getElementById('modalCheck_strict_dns').checked=true; onModalLiveValidate('custom_dns', document.getElementById('modalInput_dns').value);">AdGuard Block</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='1.1.1.1 1.0.0.1'; onModalLiveValidate('custom_dns', document.getElementById('modalInput_dns').value);">Cloudflare (1.1.1.1)</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='8.8.8.8 8.8.4.4'; onModalLiveValidate('custom_dns', document.getElementById('modalInput_dns').value);">Google (8.8.8.8)</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value='9.9.9.9 149.112.112.112'; onModalLiveValidate('custom_dns', document.getElementById('modalInput_dns').value);">Quad9 Secure</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_dns').value=''; document.getElementById('modalCheck_strict_dns').checked=false; onModalLiveValidate('custom_dns', '');">Auto (ISP DNS)</button>
             </div>
           </div>
         `;
@@ -13095,7 +13591,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const peerRows = nodes.map(n => {
           const active = curExit && (curExit === n.ip || curExit === n.name || curExit === n.id);
           return `
-            <button type="button" class="opmode-radio-row${active ? ' active' : ''}" data-ts-exit="${escapeHtml(n.ip)}" onclick="selectTsExitNodeChoice('${escapeHtml(n.ip)}')" style="padding:10px 13px;">
+            <button type="button" class="opmode-radio-row${active ? ' active' : ''}" data-ts-exit="${escapeHtml(n.ip)}" onclick="selectTsExitNodeChoice(this.dataset.tsExit)" style="padding:10px 13px;">
               <div class="opmode-radio-copy">
                 <span class="setting-label-bold">${escapeHtml(n.name || n.ip)} <span class="mn-pill ${n.online ? 'mn-pill-good' : 'mn-pill-neutral'}" style="margin-left:4px;">${n.online ? 'Online' : 'Offline'}</span></span>
                 <span class="setting-label-sub">${escapeHtml(n.ip)} &bull; ${escapeHtml((n.os || 'linux').toUpperCase())}</span>
@@ -13459,6 +13955,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wan_static_gateway').value='192.168.0.1'">192.168.0.1</button>
               <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wan_static_gateway').value='10.0.1.1'">10.0.1.1</button>
             </div>
+          </div>
+        `;
+      } else if (key === 'wan_custom_dns') {
+        titleEl.textContent = 'Custom WAN DNS Resolvers';
+        descEl.textContent = 'Override upstream WAN resolvers (works for DHCP, PPPoE, and Static WAN). Leave blank to use ISP DNS.';
+        const curWanDns = document.getElementById('wanCustomDnsInput')?.value || '';
+        const strictOn = (document.getElementById('wanStrictDnsVal')?.value || '0') === '1';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">WAN DNS Servers (Space Separated)</label>
+            <input type="text" id="modalInput_wan_dns" class="mh-input" value="${escapeHtml(curWanDns)}" placeholder="e.g. 94.140.14.14 94.140.15.15" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-main); cursor:pointer;">
+            <input type="checkbox" id="modalCheck_wan_strict_dns" ${strictOn ? 'checked' : ''}>
+            <span><strong>Only these resolvers</strong> (ignore ISP peer DNS via <code>noresolv</code>)</span>
+          </label>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wan_dns').value='94.140.14.14 94.140.15.15'; document.getElementById('modalCheck_wan_strict_dns').checked=true; onModalLiveValidate('wan_custom_dns', document.getElementById('modalInput_wan_dns').value);">AdGuard DNS</button>
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wan_dns').value='1.1.1.1 1.0.0.1'; document.getElementById('modalCheck_wan_strict_dns').checked=true; onModalLiveValidate('wan_custom_dns', document.getElementById('modalInput_wan_dns').value);">Cloudflare</button>
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wan_dns').value=''; document.getElementById('modalCheck_wan_strict_dns').checked=false; onModalLiveValidate('wan_custom_dns', '');">Automatic ISP DNS</button>
           </div>
         `;
       } else if (key === 'wan_custom_mac') {
@@ -14100,6 +14616,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             `).join('')}
           </div>
         `;
+      } else if (key === 'led_quiet_hours') {
+        const q = _cachedHwGestures?.led_quiet || { enabled: false, start: '23:00', end: '06:00' };
+        titleEl.textContent = 'LED Quiet Hours (Night Off)';
+        descEl.textContent = 'Automatically turn off router status LEDs during a persistent daily time window.';
+        bodyEl.innerHTML = `
+          <label style="display:flex; align-items:center; gap:8px; margin-bottom:12px; font-size:12.5px; color:var(--text-main); cursor:pointer;">
+            <input type="checkbox" id="modalCheck_led_quiet_en" ${q.enabled ? 'checked' : ''}>
+            <span><strong>Enable Persistent LED Quiet Hours</strong></span>
+          </label>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Start Time (24h)</label>
+              <input type="time" id="modalInput_led_quiet_start" class="mh-input" value="${escapeHtml(q.start || '23:00')}" style="width:100%; padding:8px 10px; font-size:13px; font-family:var(--font-mono);">
+            </div>
+            <div>
+              <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">End Time (24h)</label>
+              <input type="time" id="modalInput_led_quiet_end" class="mh-input" value="${escapeHtml(q.end || '06:00')}" style="width:100%; padding:8px 10px; font-size:13px; font-family:var(--font-mono);">
+            </div>
+          </div>
+        `;
       } else if (key === 'reset_press_10s') {
         const curAct = _cachedHwGestures?.press_10s || 'factory_reset';
         titleEl.textContent = '10s Long Press Reset Gesture';
@@ -14198,14 +14734,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         openRemNodeFieldModal(key, titleEl, descEl, bodyEl);
       }
 
-      clearTimeout(window._settingModalCloseTimer);
-      overlay.classList.remove('closing');
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          overlay.classList.add('active');
-        });
-      });
+      openModalOverlay(overlay);
       window._isSettingModalOpen = true;
       triggerModalInitialValidation(key);
 
@@ -14253,6 +14782,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function closeSettingModal(triggerHistoryBack = true) {
       const overlay = document.getElementById('settingEditModalOverlay');
+      window._isSettingModalOpen = false;
+      currentModalKey = null;
       if (overlay) {
         overlay.querySelectorAll('video, audio').forEach(el => {
           try {
@@ -14261,20 +14792,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             el.load();
           } catch (e) {}
         });
-        overlay.classList.remove('active');
-        overlay.classList.add('closing');
-        clearTimeout(window._settingModalCloseTimer);
-        window._settingModalCloseTimer = setTimeout(() => {
-          if (!overlay.classList.contains('active')) {
-            overlay.style.display = 'none';
-            overlay.classList.remove('closing');
-            const bodyEl = document.getElementById('settingModalBody');
-            if (bodyEl && !window._isSettingModalOpen) bodyEl.innerHTML = '';
-          }
-        }, 260);
+        closeModalOverlay(overlay, () => {
+          const bodyEl = document.getElementById('settingModalBody');
+          if (bodyEl && !window._isSettingModalOpen) bodyEl.innerHTML = '';
+        });
       }
-      window._isSettingModalOpen = false;
-      currentModalKey = null;
 
       if (triggerHistoryBack && _settingModalPushed) {
         _settingModalPushed = false;
@@ -14439,8 +14961,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const reasonEl = document.getElementById('rebootModalReason');
       const reason = customReason || localStorage.getItem('maxnet_reboot_reason') || 'Some network and system settings have been modified that require a gateway reboot to take effect.';
       if (reasonEl) reasonEl.textContent = reason;
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
     }
     window.promptPendingRebootModal = promptPendingRebootModal;
 
@@ -14457,8 +14978,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function waitForRouterReachableAndRedirect(targetIp, hashPath = '') {
       const cleanIp = String(targetIp || '').trim();
-      const targetUrl = cleanIp ? `http://${cleanIp}/${hashPath || ''}` : `${window.location.origin}/${hashPath || ''}`;
-      const probeBase = cleanIp ? `http://${cleanIp}` : window.location.origin;
+      const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+      const targetUrl = cleanIp ? `${proto}//${cleanIp}/${hashPath || ''}` : `${window.location.origin}/${hashPath || ''}`;
+      const probeBase = cleanIp ? `${proto}//${cleanIp}` : window.location.origin;
       await new Promise(r => setTimeout(r, 2500));
       for (let i = 0; i < 15; i++) {
         try {
@@ -14478,11 +15000,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function closeRebootRequiredModal(dismissPending = false) {
       document.body.classList.remove('reboot-modal-open');
-      const overlay = document.getElementById('rebootRequiredModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        setTimeout(() => { overlay.style.display = 'none'; }, 200);
-      }
+      closeModalOverlay(document.getElementById('rebootRequiredModalOverlay'));
       if (dismissPending) {
         clearLocalRebootPendingState();
       } else if (typeof updateRebootTopbarBadge === 'function') {
@@ -14891,6 +15409,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               key: keyVal,
               encryption: ww.encryption || 'psk2',
               proto: ww.proto || 'dhcp',
+              device: ww.device || 'auto',
+              band: ww.band || '',
+              channel: ww.channel || '',
+              htmode: ww.htmode || '',
               bssid: ww.bssid || undefined
             })
           });
@@ -14899,8 +15421,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             showToast(data?.message || 'Failed to update Wi-Fi password', 'error');
             return;
           }
-          showToast(data.message || 'Updating Wi-Fi Uplink password...', 'success');
-          setTimeout(loadOperationModePage, 3500);
+          showToast(data.message || 'Updating Wi-Fi Uplink password...', 'info');
+          if (typeof startRepeaterStatusPolling === 'function') startRepeaterStatusPolling(ww.ssid);
+          else setTimeout(loadOperationModePage, 3500);
         } catch (e) {
           showToast('Error: ' + e.message, 'error');
           return;
@@ -15021,10 +15544,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (el) el.focus();
           return;
         }
-        const finalDns = dnsRes.normalized || '1.1.1.1 8.8.8.8';
+        const finalDns = dnsRes.normalized || '';
+        const strictChk = document.getElementById('modalCheck_strict_dns');
+        const strictTog = document.getElementById('netStrictDnsToggle');
+        if (strictChk && strictTog) strictTog.checked = !!(strictChk.checked && finalDns);
         document.getElementById('netDns').value = finalDns;
         const disp = document.getElementById('disp_custom_dns');
-        if (disp) disp.textContent = finalDns;
+        if (disp) disp.textContent = finalDns ? (strictTog && strictTog.checked ? `${finalDns} (Strict Only)` : finalDns) : 'ISP / WAN Automatic';
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'add_static_lease') {
         const name = (document.getElementById('modalInput_lease_name').value || 'Client').trim();
@@ -15301,6 +15827,19 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('wanStaticGateway')) document.getElementById('wanStaticGateway').value = gw;
         updateWanInterfaceDisplays();
         saveWanInterfaceConfig();
+      } else if (currentModalKey === 'wan_custom_dns') {
+        const val = (document.getElementById('modalInput_wan_dns')?.value || '').trim();
+        const dnsRes = parseAndValidateDnsList(val, { required: false, allowIpv6: true });
+        if (!dnsRes.valid) {
+          showToast(dnsRes.error || 'Invalid WAN DNS server IP', 'error');
+          return;
+        }
+        const finalDns = dnsRes.normalized || '';
+        const strictOn = !!(document.getElementById('modalCheck_wan_strict_dns')?.checked && finalDns);
+        if (document.getElementById('wanCustomDnsInput')) document.getElementById('wanCustomDnsInput').value = finalDns;
+        if (document.getElementById('wanStrictDnsVal')) document.getElementById('wanStrictDnsVal').value = strictOn ? '1' : '0';
+        updateWanInterfaceDisplays();
+        saveWanInterfaceConfig();
       } else if (currentModalKey === 'wan_custom_mac') {
         const mac = (document.getElementById('modalInput_wan_custom_mac')?.value || '').trim();
         if (mac && !isValidMac(mac)) {
@@ -15552,6 +16091,30 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           fetchHwGesturesConfig();
         } catch (e) {
           showToast('Error updating LED profile: ' + e.message, 'error');
+        }
+      } else if (currentModalKey === 'led_quiet_hours') {
+        const qEn = !!(document.getElementById('modalCheck_led_quiet_en')?.checked);
+        const qStart = document.getElementById('modalInput_led_quiet_start')?.value || '23:00';
+        const qEnd = document.getElementById('modalInput_led_quiet_end')?.value || '06:00';
+        if (qEn && qStart === qEnd) {
+          showToast('Start and End time cannot be identical for Quiet Hours', 'error');
+          return;
+        }
+        try {
+          const res = await fetch('/cgi-bin/hardware_gestures', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'set_led', led_quiet: { enabled: qEn, start: qStart, end: qEnd } })
+          });
+          const resp = await res.json();
+          if (!res.ok || !resp || resp.status !== 'ok') {
+            showToast(resp?.message || 'Failed to save LED Quiet Hours', 'error');
+            return;
+          }
+          showToast(qEn ? `LED Quiet Hours enabled (${qStart} - ${qEnd})` : 'LED Quiet Hours disabled', 'success');
+          fetchHwGesturesConfig();
+        } catch (e) {
+          showToast('Error saving LED Quiet Hours: ' + e.message, 'error');
         }
       } else if (currentModalKey === 'reset_press_10s') {
         const val = document.getElementById('modalSelect_reset_press_10s')?.value || 'factory_reset';
@@ -15924,12 +16487,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const ip = d.virtual_ip || d.ip || '';
 
         const metaParts = [];
-        if (ser) metaParts.push(ser);
-        if (d.slot) metaParts.push(`Slot #${d.slot}`);
-        if (net) metaParts.push(net);
-        if (oper) metaParts.push(oper);
-        if (ip) metaParts.push(`Virtual IP: ${ip}`);
-        if (batt) metaParts.push(`Batt: ${batt}`);
+        if (ser) metaParts.push(escapeHtml(ser));
+        if (d.slot) metaParts.push(`Slot #${escapeHtml(String(d.slot))}`);
+        if (net) metaParts.push(escapeHtml(net));
+        if (oper) metaParts.push(escapeHtml(oper));
+        if (ip) metaParts.push(`Virtual IP: ${escapeHtml(ip)}`);
+        if (batt) metaParts.push(`Batt: ${escapeHtml(batt)}`);
         const metaStr = metaParts.join(' &bull; ');
 
         const badgeHtml = isUnauth
@@ -15937,7 +16500,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           : '<span class="card-badge emerald" style="font-size:9px; font-weight:800; margin-left:auto; margin-right:8px; white-space:nowrap;">AUTHORIZED</span>';
 
         return `
-          <div class="setting-row-item setting-clickable-row" onclick="openAdbDeviceDetail('${escapeHtml(ser)}')">
+          <div class="setting-row-item setting-clickable-row" data-serial="${escapeHtml(ser)}" onclick="openAdbDeviceDetail(this.dataset.serial)">
             <div class="setting-label-col">
               <span class="setting-label-bold">${name}</span>
               <span class="setting-label-sub">${metaStr}</span>
@@ -16095,18 +16658,114 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function enableWirelessAdb(btn) {
       if (btn) {
-        btn.classList.add('active-green', 'btn-pulse');
+        btn.classList.add('btn-pulse');
         setTimeout(() => btn.classList.remove('btn-pulse'), 350);
       }
       const pill = document.getElementById('dispWirelessAdbStatus');
-      if (pill) { pill.className = 'setting-pill pill-green'; pill.textContent = 'PORT 5555 READY'; }
       showToast('Enabling wireless ADB on port 5555...', 'info');
 
       try {
-        await apiFetch('/cgi-bin/device?action=wireless_adb&port=5555');
-        showToast('Wireless ADB enabled on port 5555!', 'success');
+        const serialParam = selectedAdbSerial ? `&serial=${encodeURIComponent(selectedAdbSerial)}` : '';
+        const res = await apiFetch(`/cgi-bin/device?action=wireless_adb&port=5555${serialParam}`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          if (btn) btn.classList.add('active-green');
+          if (pill) { pill.className = 'setting-pill pill-green'; pill.textContent = 'PORT 5555 READY'; }
+          const wAdbSub = document.getElementById('dispWirelessAdbSub');
+          if (wAdbSub) {
+            wAdbSub.innerHTML = `<strong style="color:#10b981;">State: Enabled (Port ${Number(data.port) || 5555})</strong> &bull; TCP/IP network debugging`;
+          }
+          showToast(data.message || 'Wireless ADB enabled on port 5555!', 'success');
+        } else {
+          if (pill) { pill.className = 'setting-pill'; pill.textContent = 'FAILED'; }
+          showToast((data && data.message) || 'Failed to enable Wireless ADB', 'error');
+        }
       } catch (e) {
         console.error(e);
+        showToast('Failed to enable Wireless ADB: ' + (e.message || 'error'), 'error');
+      }
+    }
+
+    async function toggleAdbUsbTethering(enabled, inputEl) {
+      const targetOn = !!enabled;
+      const tSub = document.getElementById('dispAdbTetherSub');
+      if (inputEl) inputEl.disabled = true;
+      if (tSub) {
+        tSub.innerHTML = targetOn
+          ? '<strong style="color:#38bdf8;">Enabling RNDIS + ADB...</strong>'
+          : '<strong style="color:#f59e0b;">Disabling USB Tethering (keeping ADB)...</strong>';
+      }
+      try {
+        const serialParam = selectedAdbSerial ? `&serial=${encodeURIComponent(selectedAdbSerial)}` : '';
+        const res = await apiFetch(`/cgi-bin/device?action=settings_tether&enabled=${targetOn ? '1' : '0'}${serialParam}`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          if (tSub) {
+            const adbConn = data.adb_connect || window._currentAdbConnect?.replace(/^adb connect\s+/, '') || '10.200.0.1:5555';
+            tSub.innerHTML = data.tethered
+              ? `<strong style="color:#10b981;">Active (RNDIS + ADB)</strong> &bull; Mode: ${escapeHtml(data.usb_functions || 'rndis')}`
+              : `<strong style="color:var(--text-dim);">Disabled</strong> &bull; ADB remains online at <code>${escapeHtml(adbConn)}</code>`;
+          }
+          showToast(data.message || (targetOn ? 'USB Tethering enabled (ADB active)' : 'USB Tethering disabled (ADB active)'), 'success');
+          setTimeout(() => {
+            if (typeof fetchAdbLiveTelemetry === 'function') fetchAdbLiveTelemetry();
+            if (typeof fetchDeviceInfo === 'function') fetchDeviceInfo();
+          }, 1500);
+        } else {
+          if (inputEl) inputEl.checked = !targetOn;
+          showToast((data && data.message) || 'Failed to change USB tethering state', 'error');
+        }
+      } catch (e) {
+        if (inputEl) inputEl.checked = !targetOn;
+        showToast('Error toggling USB tethering: ' + (e.message || 'error'), 'error');
+      } finally {
+        if (inputEl) inputEl.disabled = false;
+      }
+    }
+
+    async function loadUsbVbusStatus() {
+      const tog = document.getElementById('usbVbusPowerToggle');
+      const sub = document.getElementById('usbVbusPowerSub');
+      if (!tog && !sub) return;
+      try {
+        const res = await apiFetch('/cgi-bin/usb_wan?action=vbus_power&state=status');
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          const isOn = data.state !== 'off';
+          if (tog) tog.checked = isOn;
+          if (sub) {
+            const kind = data.vbus_supported ? `Hardware 5V VBUS (${data.gpios || 'GPIO'})` : `Port Power (${data.method || 'sysfs'})`;
+            sub.innerHTML = `<strong style="color:${isOn ? '#10b981' : '#ef4444'};">${isOn ? 'ON' : 'OFF'}</strong> &bull; ${escapeHtml(kind)}`;
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function toggleUsbVbusPower(enabled, inputEl) {
+      const wantOn = !!enabled;
+      const sub = document.getElementById('usbVbusPowerSub');
+      if (inputEl) inputEl.disabled = true;
+      showToast(wantOn ? 'Turning USB VBUS power ON...' : 'Turning USB VBUS power OFF...', wantOn ? 'info' : 'warning');
+      try {
+        const res = await apiFetch(`/cgi-bin/usb_wan?action=vbus_power&state=${wantOn ? 'on' : 'off'}`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (data && data.status === 'ok') {
+          const isOn = data.state !== 'off';
+          if (inputEl) inputEl.checked = isOn;
+          if (sub) {
+            const kind = data.vbus_supported ? `Hardware 5V VBUS (${data.gpios || 'GPIO'})` : `Port Power (${data.method || 'sysfs'})`;
+            sub.innerHTML = `<strong style="color:${isOn ? '#10b981' : '#ef4444'};">${isOn ? 'ON' : 'OFF'}</strong> &bull; ${escapeHtml(kind)}`;
+          }
+          showToast(data.message || `USB power turned ${isOn ? 'ON' : 'OFF'}`, 'success');
+        } else {
+          if (inputEl) inputEl.checked = !wantOn;
+          showToast((data && data.message) || 'USB power control failed', 'error');
+        }
+      } catch (e) {
+        if (inputEl) inputEl.checked = !wantOn;
+        showToast('USB power control failed: ' + (e.message || 'error'), 'error');
+      } finally {
+        if (inputEl) inputEl.disabled = false;
       }
     }
 
@@ -16255,7 +16914,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <span class="setting-label-sub">${escapeHtml(s.ip || '10.0.0.1')} &bull; ${timeStr}</span>
               </div>
               <div class="setting-control-col">
-                <button type="button" class="round-action-btn btn-danger-action" title="Remove Session" onclick="logoutSingleDevice('${escapeHtml(s.token)}')">
+                <button type="button" class="round-action-btn btn-danger-action" title="Remove Session" data-tok="${escapeHtml(s.token)}" onclick="logoutSingleDevice(this.dataset.tok)">
                   <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                 </button>
               </div>
@@ -16424,11 +17083,22 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    let diagAbortController = null;
+    let _activeSupportReport = null;
+
     function stopDiagExecution() {
+      const wasRunning = isDiagRunning || !!diagAbortController || !!diagPingTimer;
       isDiagRunning = false;
       if (diagPingTimer) {
         clearTimeout(diagPingTimer);
         diagPingTimer = null;
+      }
+      if (diagAbortController) {
+        try { diagAbortController.abort(); } catch (e) {}
+        diagAbortController = null;
+      }
+      if (wasRunning) {
+        apiFetch('/cgi-bin/diagnostics?tool=stop', { method: 'POST', keepalive: true }).catch(() => {});
       }
       const btn = document.getElementById('btnDiagStart');
       if (btn) {
@@ -16444,6 +17114,82 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (outBadge) { outBadge.textContent = 'STOPPED'; outBadge.className = 'card-badge amber'; }
     }
 
+    window.addEventListener('beforeunload', () => {
+      if (isDiagRunning) {
+        try {
+          if (navigator.sendBeacon) navigator.sendBeacon('/cgi-bin/diagnostics?tool=stop');
+        } catch (e) {}
+      }
+    });
+
+    function downloadActiveSupportReport() {
+      if (!_activeSupportReport || !_activeSupportReport.content) return;
+      const blob = new Blob([_activeSupportReport.content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = _activeSupportReport.filename || 'maxnet-support-report.txt';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      if (typeof showToast === 'function') showToast('Support report downloaded', 'success');
+    }
+
+    async function shareActiveSupportReport() {
+      if (!_activeSupportReport || !_activeSupportReport.content) return;
+      const fname = _activeSupportReport.filename || 'maxnet-support-report.txt';
+      try {
+        const file = new File([_activeSupportReport.content], fname, { type: 'text/plain' });
+        if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+          await navigator.share({ title: 'MAXNET Support Report', text: fname, files: [file] });
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+      if (typeof copyTextToClipboard === 'function') {
+        copyTextToClipboard(_activeSupportReport.content, 'Report text copied to clipboard for sharing');
+      } else if (navigator.clipboard) {
+        navigator.clipboard.writeText(_activeSupportReport.content).catch(() => {});
+        if (typeof showToast === 'function') showToast('Report copied to clipboard', 'success');
+      }
+    }
+
+    function discardActiveSupportReport() {
+      _activeSupportReport = null;
+      closeSettingModal();
+    }
+
+    async function generateSupportReport() {
+      const btn = document.getElementById('btnGenerateSupportReport');
+      const prevHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<svg viewBox="0 0 24 24" style="width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2.2; animation:spin 0.8s linear infinite;"><circle cx="12" cy="12" r="9" stroke-dasharray="40 20"/></svg>';
+      }
+      try {
+        const res = await apiFetch('/cgi-bin/diagnostics?tool=support_report');
+        const data = await res.json();
+        if (!data || data.status !== 'ok' || !data.content) {
+          throw new Error((data && data.message) || 'Failed to generate report');
+        }
+        _activeSupportReport = {
+          filename: data.filename || 'maxnet-report.txt',
+          content: data.content,
+          size_bytes: Number(data.size_bytes || data.content.length || 0)
+        };
+        downloadActiveSupportReport();
+      } catch (e) {
+        if (typeof showToast === 'function') showToast(`Report failed: ${e.message}`, 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          if (prevHtml) btn.innerHTML = prevHtml;
+        }
+      }
+    }
+
     async function startDiagExecution() {
       const target = (document.getElementById('diagTargetInput').value || '').trim();
       if (!target) {
@@ -16451,6 +17197,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         return;
       }
 
+      if (diagAbortController) {
+        try { diagAbortController.abort(); } catch (e) {}
+      }
+      diagAbortController = new AbortController();
       isDiagRunning = true;
       const btn = document.getElementById('btnDiagStart');
       if (btn) {
@@ -16510,7 +17260,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         const url = `/cgi-bin/diagnostics?tool=ping&target=${encodeURIComponent(target)}&size=${payloadSize}&seq=${currentSeq}&ipv6=${isIpv6}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: diagAbortController ? diagAbortController.signal : undefined });
         const data = await res.json();
 
         if (!isDiagRunning) return;
@@ -16561,7 +17311,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         const url = `/cgi-bin/diagnostics?tool=route&target=${encodeURIComponent(target)}&max_delay=${maxDelay}&udp=${isUdp}&ipv6=${isIpv6}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: diagAbortController ? diagAbortController.signal : undefined });
         const data = await res.json();
         const hops = data.hops || [];
 
@@ -16598,6 +17348,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (resultsList) resultsList.innerHTML = `<div style="color:#ef4444; padding:12px; font-size:12px;">Route query error: ${escapeHtml(e.message)}</div>`;
       } finally {
         stopDiagExecution();
@@ -16644,7 +17395,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         const url = `/cgi-bin/diagnostics?tool=ports&target=${encodeURIComponent(target)}&ports=${cleanPorts}&ipv6=${isIpv6}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: diagAbortController ? diagAbortController.signal : undefined });
         const data = await res.json();
         const ports = data.ports || [];
 
@@ -16673,7 +17424,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <div style="display:flex; align-items:center; gap:10px;">
                   <span class="card-badge ${isOpen ? 'emerald' : ''}" style="${isOpen ? '' : 'background:rgba(255,255,255,0.04); color:var(--text-dim); border-color:transparent; font-size:9.5px;'}">${isOpen ? 'OPEN' : 'CLOSED'}</span>
                   ${isWeb ? `
-                    <button type="button" class="round-action-btn" title="Open URL in new tab" onclick="confirmOpenPortUrl('${escapeHtml(target)}', ${p.port})" style="width:30px; height:30px; min-width:30px; color:#38bdf8;">
+                    <button type="button" class="round-action-btn" title="Open URL in new tab" data-target="${escapeHtml(target)}" data-port="${Number(p.port)}" onclick="confirmOpenPortUrl(this.dataset.target, Number(this.dataset.port))" style="width:30px; height:30px; min-width:30px; color:#38bdf8;">
                       <svg viewBox="0 0 24 24" style="width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                     </button>
                   ` : ''}
@@ -16685,6 +17436,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           resultsList.innerHTML = html;
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (resultsList) resultsList.innerHTML = `<div style="color:#ef4444; padding:12px; font-size:12px;">Port scan error: ${escapeHtml(e.message)}</div>`;
       } finally {
         stopDiagExecution();
@@ -16702,7 +17454,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         const url = `/cgi-bin/diagnostics?tool=whois&target=${encodeURIComponent(target)}&server=${encodeURIComponent(server)}&ipv6=${isIpv6}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: diagAbortController ? diagAbortController.signal : undefined });
         const data = await res.json();
 
         if (resultsList) {
@@ -16732,6 +17484,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           resultsList.innerHTML = html;
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (resultsList) resultsList.innerHTML = `<div style="color:#ef4444; padding:12px; font-size:12px;">Whois error: ${escapeHtml(e.message)}</div>`;
       } finally {
         stopDiagExecution();
@@ -16751,7 +17504,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       try {
         const url = `/cgi-bin/diagnostics?tool=dns&target=${encodeURIComponent(target)}&type=${encodeURIComponent(currentDnsType)}&server=${encodeURIComponent(server)}&dnssec=${isDnssec}&all_sections=${allSections}&ipv6=${isIpv6}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: diagAbortController ? diagAbortController.signal : undefined });
         const data = await res.json();
         const answers = data.answers || [];
 
@@ -16790,6 +17543,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (resultsList) resultsList.innerHTML = `<div style="color:#ef4444; padding:12px; font-size:12px;">DNS error: ${escapeHtml(e.message)}</div>`;
       } finally {
         stopDiagExecution();
@@ -16818,9 +17572,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (rawToggle) rawToggle.style.display = 'none';
 
       try {
-        const res = await fetch(`/cgi-bin/diagnostics?tool=${encodeURIComponent(tool)}&target=${encodeURIComponent(target)}`);
+        const backendTool = tool === 'ping6' ? 'ping' : (tool === 'traceroute' ? 'route' : (tool === 'nslookup' ? 'dns' : tool));
+        const extraParam = tool === 'ping6' ? '&ipv6=true' : '';
+        const res = await apiFetch(`/cgi-bin/diagnostics?tool=${encodeURIComponent(backendTool)}&target=${encodeURIComponent(target)}${extraParam}`);
         const data = await res.json();
-        const rawOutput = data.output || '';
+        const rawOutput = data.raw || data.output || '';
         if (rawBox) rawBox.innerText = rawOutput;
         if (rawToggle) rawToggle.style.display = 'block';
 
@@ -16993,7 +17749,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                       <span class="card-badge ${isIpv6 ? 'purple' : 'cyan'}" style="font-size:9.5px;">${isIpv6 ? 'AAAA (IPv6)' : 'A (IPv4)'}</span>
                       <strong style="color:var(--text-main);">${escapeHtml(addr)}</strong>
                     </div>
-                    <button class="mh-btn btn-sm btn-ghost" onclick="navigator.clipboard.writeText('${addr}'); showToast('Copied ' + '${addr}', 'success');" style="font-size:10px; padding:2px 6px;">COPY</button>
+                    <button class="mh-btn btn-sm btn-ghost" data-addr="${escapeHtml(addr)}" onclick="navigator.clipboard.writeText(this.dataset.addr||''); showToast('Copied ' + (this.dataset.addr||''), 'success');" style="font-size:10px; padding:2px 6px;">COPY</button>
                   </div>
                 `;
               }).join('') : `<div style="color:var(--text-dim); font-size:11.5px; padding:10px; text-align:center;">No DNS address records found.</div>`}
@@ -17110,7 +17866,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <span class="setting-label-sub" style="font-family:var(--font-mono); font-size:11px; color:var(--text-dim);">MAC: ${escapeHtml(l.mac || '')}</span>
           </div>
           <div class="setting-control-col">
-            <button type="button" class="round-action-btn btn-danger-action" title="Delete Reservation" onclick="delStaticLease('${escapeHtml(l.mac)}')">
+            <button type="button" class="round-action-btn btn-danger-action" title="Delete Reservation" data-mac="${escapeHtml(l.mac)}" onclick="delStaticLease(this.dataset.mac)">
               <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             </button>
           </div>
@@ -17201,7 +17957,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         showToast('USB WAN Tethering disabled', 'info');
       }
       try {
-        await apiFetch('/cgi-bin/device?action=settings_tether&enabled=' + (enabled ? '1' : '0'));
+        await apiFetch('/cgi-bin/device?action=settings_tether&enabled=' + (enabled ? '1' : '0'), { method: 'POST' });
       } catch (e) {}
     }
 
@@ -17256,7 +18012,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const disp = document.getElementById('disp_net_mtu');
           if (disp) disp.textContent = `${data.mtu} bytes`;
         }
-        if (data.dns && document.getElementById('netDns')) document.getElementById('netDns').value = data.dns;
+        if (document.getElementById('netDns')) document.getElementById('netDns').value = data.dns || '';
+        const dispDns = document.getElementById('disp_custom_dns');
+        if (dispDns) {
+          dispDns.textContent = data.dns ? (data.strict_dns ? `${data.dns} (Strict Only)` : data.dns) : 'ISP / WAN Automatic';
+        }
+        if (document.getElementById('netStrictDnsToggle')) {
+          document.getElementById('netStrictDnsToggle').checked = !!data.strict_dns;
+        }
         if (data.dhcp_start && document.getElementById('netDhcpStart')) document.getElementById('netDhcpStart').value = data.dhcp_start;
         if (data.dhcp_limit && document.getElementById('netDhcpLimit')) document.getElementById('netDhcpLimit').value = data.dhcp_limit;
         if (data.dhcp_leasetime && document.getElementById('netDhcpLease')) document.getElementById('netDhcpLease').value = data.dhcp_leasetime;
@@ -17408,6 +18171,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const mac = document.getElementById('wanCustomMacInput') ? document.getElementById('wanCustomMacInput').value : '';
       const dispMac = document.getElementById('disp_wan_custom_mac');
       if (dispMac) dispMac.textContent = mac ? `Custom: ${mac.toLowerCase()} • Hardware override active` : 'Default Hardware MAC in use';
+
+      const wDns = document.getElementById('wanCustomDnsInput') ? document.getElementById('wanCustomDnsInput').value.trim() : '';
+      const wStrict = (document.getElementById('wanStrictDnsVal') ? document.getElementById('wanStrictDnsVal').value : '0') === '1';
+      const dispWDns = document.getElementById('disp_wan_custom_dns');
+      if (dispWDns) dispWDns.textContent = wDns ? (wStrict ? `${wDns} (Strict Only)` : wDns) : 'Automatic from ISP / WAN DHCP';
     }
 
     async function toggleWanAsLan(enabled) {
@@ -17427,11 +18195,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         });
         const resp = await res.json();
         if (resp.status === 'ok') {
+          const nextMode = resp.wan_mode || (enabled ? 'wan_as_lan' : 'standard');
+          if (window._topoTree) {
+            window._topoTree.wan_mode = nextMode;
+            renderTopologyLayersUI(window._topoTree);
+          }
           if (typeof showToast === 'function') {
             showToast(enabled ? 'WAN port is now 5th LAN port (br-lan)!' : 'Standard WAN uplink restored!', 'success');
           }
           if (typeof loadWanInterfaceConfig === 'function') loadWanInterfaceConfig();
           if (typeof fetchNetworkConfig === 'function') fetchNetworkConfig();
+          if (typeof fetchTopologyLayers === 'function') fetchTopologyLayers();
         } else {
           if (typeof showToast === 'function') {
             showToast('Failed to switch WAN mode: ' + (resp.message || 'Error'), 'error');
@@ -17497,6 +18271,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('wanCustomMacInput')) {
           document.getElementById('wanCustomMacInput').value = wan.custom_mac || '';
         }
+        if (document.getElementById('wanCustomDnsInput')) {
+          document.getElementById('wanCustomDnsInput').value = wan.dns || '';
+        }
+        if (document.getElementById('wanStrictDnsVal')) {
+          const isStrict = (wan.peerdns === 0 || wan.peerdns === '0');
+          document.getElementById('wanStrictDnsVal').value = isStrict ? '1' : '0';
+        }
         if (wan.ip && document.getElementById('wanStaticIp') && !document.getElementById('wanStaticIp').value) {
           document.getElementById('wanStaticIp').value = wan.ip;
         }
@@ -17541,6 +18322,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const ip = (document.getElementById('wanStaticIp')?.value || '').trim();
       const netmask = (document.getElementById('wanStaticNetmask')?.value || '255.255.255.0').trim();
       const gateway = (document.getElementById('wanStaticGateway')?.value || '').trim();
+      const dns = (document.getElementById('wanCustomDnsInput')?.value || '').trim();
+      const strict_dns = (document.getElementById('wanStrictDnsVal')?.value || '0') === '1';
 
       if (custom_mac && !/^([0-9a-fA-F]{2}[:\-]){5}[0-9a-fA-F]{2}$/.test(custom_mac)) {
         showToast('Invalid MAC address format (XX:XX:XX:XX:XX:XX)', 'error');
@@ -17548,6 +18331,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       try {
+        const dnsEl = document.getElementById('netDns');
+        const strictEl = document.getElementById('netStrictDnsToggle');
+        const wanDnsEl = document.getElementById('wanCustomDnsInput');
+        if (strictEl && strictEl.checked && !(dnsEl && dnsEl.value.trim()) && !(wanDnsEl && wanDnsEl.value.trim())) {
+          strictEl.checked = false;
+          if (typeof showToast === 'function') showToast('Configure custom LAN or WAN DNS servers before enabling Strict Custom DNS.', 'warning');
+          isNetworkSaving = false;
+          setSettingSaveStatus('idle', '');
+          return null;
+        }
         const payload = {
           action: 'set_wan',
           proto,
@@ -17558,7 +18351,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           custom_mac,
           ip,
           netmask,
-          gateway
+          gateway,
+          dns,
+          strict_dns: strict_dns ? 1 : 0,
+          peerdns: strict_dns ? 0 : 1
         };
         const res = await apiFetch('/cgi-bin/network', {
           method: 'POST',
@@ -17571,7 +18367,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           loadWanInterfaceConfig();
           if (typeof fetchData === 'function') fetchData();
         } else {
-          if (typeof showToast === 'function') showToast('Failed to apply WAN config: ' + (resp.error || 'Unknown error'), 'error');
+          if (typeof showToast === 'function') showToast('Failed to apply WAN config: ' + (resp.message || resp.error || 'Unknown error'), 'error');
         }
       } catch (err) {
         if (typeof showToast === 'function') showToast('Error saving WAN interface: ' + err.message, 'error');
@@ -17644,7 +18440,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               </button>
             </span>
           </div>
-          <button type="button" class="round-action-btn btn-danger-action pppoe-subscriber-delete" onclick="deletePppoeUser('${escapeHtml(user.user || '')}')" title="Delete ${escapeHtml(user.user || 'subscriber')}" aria-label="Delete ${escapeHtml(user.user || 'subscriber')}">
+          <button type="button" class="round-action-btn btn-danger-action pppoe-subscriber-delete" data-user="${escapeHtml(user.user || '')}" onclick="deletePppoeUser(this.dataset.user)" title="Delete ${escapeHtml(user.user || 'subscriber')}" aria-label="Delete ${escapeHtml(user.user || 'subscriber')}">
             <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
           </button>
         </div>
@@ -18137,7 +18933,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const lbl = String(d.volume_label || d.label || '').trim();
           const disp = (lbl && lbl !== part) ? `${part} (${lbl})` : part;
           const fs = d.fs ? ` \u2022 ${String(d.fs).toUpperCase()}` : '';
-          btns.push(`<button type="button" class="dns-preset-pill" onclick="selectDufsPathInlinePreset('${escapeHtml(mnt)}')">/${escapeHtml(disp)}${escapeHtml(fs)}</button>`);
+          btns.push(`<button type="button" class="dns-preset-pill" data-mnt="${escapeHtml(mnt)}" onclick="selectDufsPathInlinePreset(this.dataset.mnt)">/${escapeHtml(disp)}${escapeHtml(fs)}</button>`);
         });
       }
       wrap.innerHTML = btns.join('');
@@ -18615,21 +19411,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function openSslHelpModal() {
-      const overlay = document.getElementById('sslHelpModalOverlay');
-      if (!overlay) return;
-      if (overlay.parentElement !== document.body) {
-        document.body.appendChild(overlay);
-      }
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(document.getElementById('sslHelpModalOverlay'));
     }
 
     function closeSslHelpModal() {
-      const overlay = document.getElementById('sslHelpModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        overlay.style.display = 'none';
-      }
+      closeModalOverlay(document.getElementById('sslHelpModalOverlay'));
     }
 
     async function loadSslCertificateStatus() {
@@ -18647,9 +19433,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (descEl) {
             if (data.is_lets_encrypt) {
               const activeDom = (data.custom_config && data.custom_config.domain) ? data.custom_config.domain : 'duckdns.org';
-              descEl.innerHTML = `Domain: <strong>${activeDom}</strong> &bull; Issuer: <strong>Let's Encrypt Public Authority</strong> &bull; Valid to: ${data.expires || '90 days'}`;
+              descEl.innerHTML = `Domain: <strong>${escapeHtml(activeDom)}</strong> &bull; Issuer: <strong>Let's Encrypt Public Authority</strong> &bull; Valid to: ${escapeHtml(data.expires || '90 days')}`;
             } else {
-              descEl.innerHTML = `Domain: <strong>maxnet.local</strong> &bull; Issuer: <strong>MAXNET Root CA</strong> &bull; Valid to: ${data.expires || '2029'}`;
+              descEl.innerHTML = `Domain: <strong>maxnet.local</strong> &bull; Issuer: <strong>MAXNET Root CA</strong> &bull; Valid to: ${escapeHtml(data.expires || '2029')}`;
             }
           }
           if (badgeEl) {
@@ -19007,9 +19793,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           else if (n.level === 'healthy' || n.level === 'success') levelColor = '#10b981';
 
           const countPill = count > 1 ? `<span class="mn-pill mn-pill-neutral mn-pill-mono" style="padding:2px 7px; font-size:10.5px;">&times;${count}</span>` : '';
-          const delAction = count > 1
-            ? `deleteNotificationGroup(${JSON.stringify(ids).replace(/"/g, '&quot;')})`
-            : `deleteNotification('${escapeHtml(n.id)}')`;
+          const delAttr = count > 1
+            ? `data-ids="${escapeHtml(JSON.stringify(ids))}" onclick="deleteNotificationGroup(JSON.parse(this.dataset.ids||'[]'))"`
+            : `data-id="${escapeHtml(n.id)}" onclick="deleteNotification(this.dataset.id)"`;
 
           return `${dayHeader}
             <div class="setting-row-item mn-notif-item">
@@ -19021,7 +19807,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 </div>
                 <div class="mn-notif-meta">
                   <span class="mn-notif-time">${escapeHtml(formatNotificationTime(date))}</span>
-                  <button type="button" class="round-action-btn btn-danger-action mn-notif-del" title="${count > 1 ? `Delete ${count} grouped alerts` : 'Delete notification'}" onclick="${delAction}">
+                  <button type="button" class="round-action-btn btn-danger-action mn-notif-del" title="${count > 1 ? `Delete ${count} grouped alerts` : 'Delete notification'}" ${delAttr}>
                     <svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                   </button>
                 </div>
@@ -19037,7 +19823,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function deleteNotification(id) {
       try {
-        const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`);
+        const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`, { method: 'POST' });
         const d = await res.json().catch(() => null);
         const rem = typeof d?.remaining === 'number' ? d.remaining : (typeof d?.count === 'number' ? d.count : null);
         if (rem !== null) updateNotificationBadge(rem);
@@ -19051,7 +19837,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       try {
         let lastRem = null;
         for (const id of ids) {
-          const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`);
+          const res = await apiFetch(`/cgi-bin/webhooks?action=delete_notification&id=${encodeURIComponent(id)}`, { method: 'POST' });
           const d = await res.json().catch(() => null);
           const rem = typeof d?.remaining === 'number' ? d.remaining : (typeof d?.count === 'number' ? d.count : null);
           if (rem !== null) lastRem = rem;
@@ -19065,7 +19851,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function clearAllNotifications() {
       try {
-        await apiFetch('/cgi-bin/webhooks?action=clear_notifications');
+        await apiFetch('/cgi-bin/webhooks?action=clear_notifications', { method: 'POST' });
         updateNotificationBadge(0);
         if (typeof showToast === 'function') showToast('All notifications cleared', 'info');
         await loadNotificationsPage();
@@ -19481,7 +20267,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (btn) btn.classList.add('rotating');
       if (typeof showToast === 'function') showToast(`Testing ${provider} connection...`, 'info');
       try {
-        const res = await fetch(`/cgi-bin/webhooks?action=test&provider=${provider}`);
+        const res = await apiFetch(`/cgi-bin/webhooks?action=test&provider=${provider}`, { method: 'POST' });
         const data = await res.json();
         if (data && data.status === 'ok') {
           if (typeof showToast === 'function') showToast(data.message || `${provider} test successful!`, 'success');
@@ -19610,204 +20396,1491 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       document.body.removeChild(a);
     }
 
-    /* ==================== PACKAGE MANAGER ==================== */
+    /* ==================== PACKAGE MANAGER & UNIVERSAL DISCOVERY ==================== */
     let currentPkgTab = 'installed';
+    let currentPkgCatFilter = 'all';
     let cachedInstalledPkgs = [];
     let cachedSearchPkgs = [];
+    let cachedPkgManager = 'apk';
+    let cachedDiscoveryData = null;
+    let cachedRouterStorage = null;
+    let cachedRouterSystem = null;
+    let currentDiscoveredFilter = 'all';
+    let currentSvcSortMode = 'name_asc';
+    let svcSearchQuery = '';
+    window._currentServiceDetail = null;
     let pkgSearchDebounceTimer = null;
+    let _discoveryInflight = null;
+    let _discoveryReqId = 0;
+    let _svcLiveAutoRefresh = true;
+    let _svcLivePollTimer = null;
 
-    async function fetchPackages(query = '') {
-      const container = document.getElementById('pkgListContainer');
-      const badge = document.getElementById('pkgManagerBadge');
-      const countBadge = document.getElementById('pkgCountBadge');
+    function formatBytesCompact(bytes) {
+      const b = Number(bytes || 0);
+      if (!b || b <= 0) return '0 B';
+      if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
+      if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+      if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+      return `${b} B`;
+    }
 
-      if (currentPkgTab === 'installed') {
-        try {
-          const res = await fetch('/cgi-bin/packages?action=list');
-          const data = await res.json();
-          cachedInstalledPkgs = data.packages || [];
-          if (badge) badge.textContent = `${cachedInstalledPkgs.length} INSTALLED`;
-          if (countBadge) countBadge.textContent = `${cachedInstalledPkgs.length} PKGS`;
-          renderPackagesList(cachedInstalledPkgs, query);
-        } catch (e) {
-          if (container) container.innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center; font-family:var(--font-mono); font-size:12px;">Failed to load package list: ${escapeHtml(e.message)}</div>`;
+    function formatKbCompact(kb) {
+      return formatBytesCompact(Number(kb || 0) * 1024);
+    }
+
+    function getPkgCategoryIconHtml(item) {
+      const cat = String((item && item.category) || '').toLowerCase();
+      const nm = String((item && (item.id || item.package || item.name)) || '').toLowerCase();
+      let svg = '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>';
+      if (cat === 'vpn' || nm.includes('tailscale') || nm.includes('wireguard') || nm.includes('openvpn')) {
+        svg = '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>';
+      } else if (cat === 'storage' || nm.includes('dufs') || nm.includes('samba') || nm.includes('smb')) {
+        svg = '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>';
+      } else if (cat === 'network' || nm.includes('dns') || nm.includes('odhcpd') || nm.includes('wpad') || nm.includes('relay')) {
+        svg = '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>';
+      } else if (cat === 'service' || (item && item.manageable)) {
+        svg = '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/>';
+      } else if (cat === 'tool' || nm.includes('htop') || nm.includes('nano') || nm.includes('iperf') || nm.includes('ttyd')) {
+        svg = '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>';
+      }
+      return `<div class="svc-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${svg}</svg></div>`;
+    }
+
+    function renderRouterStorageAndResources(storage, system, summary, mgr) {
+      if (storage && typeof storage === 'object' && Number(storage.total_kb || 0) > 0) cachedRouterStorage = storage;
+      if (system && typeof system === 'object' && Number(system.mem_total_kb || 0) > 0) cachedRouterSystem = system;
+      const st = cachedRouterStorage;
+      const sys = cachedRouterSystem;
+
+      if (st) {
+        const freeEl = document.getElementById('pkgStorFreeText');
+        const fillEl = document.getElementById('pkgStorBarFill');
+        const metaEl = document.getElementById('pkgStorMetaLine');
+        const installSubEl = document.getElementById('pkgInstallSummarySub');
+        const usedPct = Number(st.used_pct || 0);
+        const lowSpace = Number(st.avail_kb || 0) < 5120;
+        if (freeEl) {
+          freeEl.textContent = `${formatKbCompact(st.avail_kb)} FREE`;
+          freeEl.className = lowSpace ? 'card-badge' : 'card-badge emerald';
+          freeEl.style.color = lowSpace ? '#ef4444' : '';
         }
-      } else {
-        if (!query || query.trim().length === 0) {
-          if (container) {
-            container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);">Type package name above to search 11,000+ repository packages (e.g. htop, nano, tcpdump, nginx)...</div>`;
-          }
-          return;
+        if (fillEl) {
+          fillEl.style.width = `${Math.max(2, Math.min(100, usedPct))}%`;
+          fillEl.style.background = lowSpace ? '#ef4444' : (usedPct >= 80 ? '#f59e0b' : '#10b981');
         }
-
-        if (container) {
-          container.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);">Searching official MAXNET package repository...</div>`;
+        if (metaEl) {
+          const warnStr = lowSpace ? ' • Low space!' : '';
+          metaEl.textContent = `Used ${formatKbCompact(st.used_kb)} / ${formatKbCompact(st.total_kb)} (${usedPct}%)${warnStr}`;
         }
-
-        try {
-          const res = await fetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(query.trim())}`);
-          const data = await res.json();
-          cachedSearchPkgs = data.packages || [];
-          renderPackagesList(cachedSearchPkgs);
-        } catch (e) {
-          if (container) container.innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center; font-family:var(--font-mono); font-size:12px;">Package search error: ${escapeHtml(e.message)}</div>`;
+        if (installSubEl) {
+          installSubEl.textContent = `${formatKbCompact(st.avail_kb)} available for installing new packages`;
         }
       }
     }
 
-    function renderPackagesList(packages = [], filterQuery = '') {
-      const container = document.getElementById('pkgListContainer');
-      if (!container) return;
+    function lifecycleBadgeHtml(item) {
+      if (!item) return '';
+      if (item.builtin) {
+        if (item.running) return `<span class="card-badge emerald">RUNNING</span>`;
+        return `<span class="card-badge" style="opacity:0.7;">BUILT-IN</span>`;
+      }
+      if (item.native) return `<span class="card-badge">BUILT-IN</span>`;
+      if (item.unsupported) return `<span class="card-badge" style="opacity:0.65;">SYSTEM LIB</span>`;
+      const st = String(item.lifecycle_state || 'installed').toLowerCase();
+      if (st === 'running') return `<span class="card-badge emerald">RUNNING</span>`;
+      if (st === 'enabled') return `<span class="card-badge" style="color:#38bdf8; border-color:rgba(56,189,248,0.35); background:rgba(56,189,248,0.1);">AUTO-START</span>`;
+      if (st === 'configured') return `<span class="card-badge" style="color:#f59e0b; border-color:rgba(245,158,11,0.35); background:rgba(245,158,11,0.1);">READY</span>`;
+      return `<span class="card-badge">INSTALLED</span>`;
+    }
 
-      let list = packages;
-      if (filterQuery && currentPkgTab === 'installed') {
-        const q = filterQuery.toLowerCase();
-        list = packages.filter(p => p.name.toLowerCase().includes(q) || (p.feed && p.feed.toLowerCase().includes(q)));
+    function updateDiscoveryBadges(disc) {
+      if (!disc || typeof disc !== 'object') return;
+      const mgr = String(disc.pkg_manager || cachedPkgManager || 'apk').toUpperCase();
+      cachedPkgManager = (disc.pkg_manager || cachedPkgManager || 'apk');
+      const sum = disc.summary || {};
+      const vpns = Array.isArray(disc.vpns) ? disc.vpns : [];
+      const svcs = Array.isArray(disc.services) ? disc.services : [];
+      const builtins = Array.isArray(disc.builtin_services) ? disc.builtin_services : [];
+      const vpnRunning = vpns.filter(v => v.running).length;
+      const svcRunning = svcs.filter(s => s.running).length;
+      const builtinRunning = builtins.filter(b => b.running).length;
+      const totalRunning = Number(sum.running_count || 0) + builtinRunning;
+
+      renderRouterStorageAndResources(disc.storage, disc.system, sum, mgr);
+
+      const hubVpnRows = document.getElementById('hubInstalledVpnRows');
+      if (hubVpnRows) {
+        hubVpnRows.innerHTML = vpns.map(v => {
+          const svcKey = escapeHtml(getSvcItemKey(v));
+          const vStatus = v.running ? 'Running' : (v.enabled ? 'Auto-Start' : 'Installed');
+          return `
+            <div class="settings-nav-card" data-svc-key="${svcKey}" onclick="openSettingPage('acc-services'); const k=this.dataset.svcKey; setTimeout(() => openServiceDetail(k), 30);" data-search="vpn ${escapeHtml((v.name || v.package || '').toLowerCase())}">
+              <div class="snc-left">
+                <div class="snc-icon-box" style="color:${v.running ? '#10b981' : '#38bdf8'};">
+                  <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </div>
+                <div class="snc-info">
+                  <span class="snc-title">${escapeHtml(v.name || v.package || v.id)}</span>
+                  <span class="snc-desc">${escapeHtml(vStatus)}${v.version ? ` • v${escapeHtml(v.version)}` : ''}</span>
+                </div>
+              </div>
+              <div class="snc-right">
+                <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+              </div>
+            </div>
+          `;
+        }).join('');
       }
 
-      if (list.length === 0) {
-        container.innerHTML = `<div style="text-align:center; padding:25px; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);">No packages found.</div>`;
+      const svcHub = document.getElementById('svcHubBadge');
+      if (svcHub) {
+        svcHub.style.display = 'inline-flex';
+        svcHub.className = totalRunning > 0 ? 'card-badge emerald' : 'card-badge';
+        svcHub.textContent = `${totalRunning} RUNNING`;
+      }
+
+      const vpnCount = document.getElementById('vpnCountBadge');
+      if (vpnCount) {
+        vpnCount.className = vpnRunning > 0 ? 'card-badge emerald' : 'card-badge';
+        vpnCount.textContent = vpnRunning > 0 ? `${vpnRunning} ACTIVE` : `${vpns.length} FOUND`;
+      }
+
+      const svcRunBadge = document.getElementById('servicesRunningBadge');
+      if (svcRunBadge) {
+        svcRunBadge.className = totalRunning > 0 ? 'card-badge emerald' : 'card-badge';
+        svcRunBadge.textContent = `${totalRunning} RUNNING`;
+      }
+
+      const mgrPill = document.getElementById('pkgMgrTypePill');
+      if (mgrPill) mgrPill.textContent = mgr;
+      const sumEl = document.getElementById('pkgIntegrationSummary');
+      if (sumEl) {
+        sumEl.textContent = `${Number(sum.services_count || svcs.length)} Plugins • ${Number(sum.vpn_count || vpns.length)} VPNs • ${totalRunning} Running Now`;
+      }
+    }
+
+    function renderIntegrationRows(container, items, emptyText, emptyActionPage = 'acc-packages') {
+      if (!container) return;
+      if (!Array.isArray(items) || items.length === 0) {
+        container.innerHTML = `
+          <div style="text-align:center; padding:22px 14px; color:var(--text-dim); font-size:12px;">
+            <div style="margin-bottom:10px;">${escapeHtml(emptyText)}</div>
+            <button type="button" class="mn-btn mn-btn-primary" onclick="openSettingPage('${escapeHtml(emptyActionPage)}')" style="height:30px; padding:0 14px; font-size:11.5px; border-radius:999px;">Install Plugins</button>
+          </div>`;
         return;
       }
 
-      container.innerHTML = list.slice(0, 200).map(p => `
-        <div class="setting-row-item">
-          <div class="setting-label-col">
-            <span class="setting-label-bold">${escapeHtml(p.name)}</span>
-            <span class="setting-label-sub">${escapeHtml(p.version || '')} &bull; ${escapeHtml(p.feed || '')}</span>
-          </div>
-          <div class="setting-control-col">
-            ${p.installed ? `
-              <button type="button" class="round-action-btn btn-danger-action" title="Uninstall ${escapeHtml(p.name)}" onclick="uninstallPackage('${escapeHtml(p.name)}')" style="color:#ef4444; border-color:rgba(239,68,68,0.35); background:rgba(239,68,68,0.1);">
-                <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-              </button>
-            ` : `
-              <button type="button" class="round-action-btn" title="Install ${escapeHtml(p.name)}" onclick="installPackage('${escapeHtml(p.name)}')">
-                <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              </button>
-            `}
-          </div>
-        </div>
-      `).join('');
+      const rawHost = window.location.hostname || 'localhost';
+      const urlHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+      container.innerHTML = items.map(item => {
+        const caps = Array.isArray(item.capabilities) ? item.capabilities : [];
+        const isBuiltin = Boolean(item.builtin);
+        const hasSvc = Boolean(!isBuiltin && item.manageable && item.init_script && caps.includes('service_control'));
+        const portList = Array.isArray(item.ports) ? item.ports : [];
+        const webPort = Number(item.web_ui_port || 0);
+        const webPath = item.web_ui_path || '/';
+        const webProto = (webPort === 443 || webPort === 8443) ? 'https:' : 'http:';
+        const webUrl = webPort > 0 ? `${webProto}//${urlHost}:${webPort}${webPath.startsWith('/') ? webPath : '/' + webPath}` : '';
+        const rssKb = Number(item.rss_kb || 0);
+        const cpuPct = Number(item.cpu_pct || 0);
+        const sizeBytes = Number(item.size_bytes || 0);
+        const metaParts = [];
+        if (item.version) metaParts.push(`v${item.version}`);
+        if (item.init_script) metaParts.push(`Service: ${item.init_script}`);
+        if (Array.isArray(item.vpn_interfaces) && item.vpn_interfaces.length > 0) metaParts.push(`Interface: ${item.vpn_interfaces.join(', ')}`);
+        if (portList.length > 0 && webPort === 0) metaParts.push(`Port: ${portList.slice(0, 3).join(', ')}`);
+        const safeSvc = escapeHtml(item.init_script || '');
+        const safePkg = escapeHtml(item.package || item.id || '');
+        const settingsPage = item.settings_page ? escapeHtml(item.settings_page) : '';
+
+        const statsParts = [];
+        if (item.running) {
+          statsParts.push(`CPU: ${cpuPct.toFixed(1)}%`);
+          statsParts.push(`RAM: ${formatKbCompact(rssKb)}`);
+        } else {
+          statsParts.push('Stopped');
+        }
+        if (Number(item.pid || 0) > 0) statsParts.push(`PID ${item.pid}`);
+        if (sizeBytes > 0) statsParts.push(`Size: ${formatBytesCompact(sizeBytes)}`);
+        if (metaParts.length > 0) statsParts.push(metaParts[0]);
+
+        return `
+          <div class="setting-row-item">
+            <div style="display:flex; align-items:flex-start; gap:10px; flex:1 1 220px; min-width:0;">
+              ${getPkgCategoryIconHtml(item)}
+              <div class="setting-label-col" style="min-width:0; flex:1;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span class="setting-label-bold">${escapeHtml(item.name || item.package || item.id)}</span>
+                  ${lifecycleBadgeHtml(item)}
+                  ${item.uci_disabled && !item.running ? `<span class="card-badge" style="color:#f59e0b; border-color:rgba(245,158,11,0.35);">DISABLED IN CONFIG</span>` : ''}
+                </div>
+                ${item.description ? `<span class="setting-label-sub">${escapeHtml(item.description)}</span>` : ''}
+                <span class="setting-label-sub" style="font-family:var(--font-mono); font-size:10.5px;">${escapeHtml(statsParts.join(' • '))}</span>
+              </div>
+            </div>
+            <div class="setting-control-col" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${hasSvc ? `
+                <button type="button" class="mh-btn ${item.running ? 'btn-secondary' : 'mn-btn-primary'}" data-svc="${safeSvc}" data-op="${item.running ? 'stop' : 'start'}" onclick="controlDiscoveredService(this.dataset.svc, this.dataset.op, this)" style="padding:5px 11px; font-size:11px; border-radius:999px;">
+                  ${item.running ? 'Stop' : 'Start'}
+                </button>
+                ${item.running ? `
+                  <button type="button" class="mh-btn btn-secondary" data-svc="${safeSvc}" onclick="controlDiscoveredService(this.dataset.svc, 'restart', this)" style="padding:5px 10px; font-size:11px; border-radius:999px;">Restart</button>
+                ` : ''}
+                <button type="button" class="mh-btn btn-secondary" data-svc="${safeSvc}" data-op="${item.enabled ? 'disable' : 'enable'}" onclick="controlDiscoveredService(this.dataset.svc, this.dataset.op, this)" style="padding:5px 10px; font-size:11px; border-radius:999px;" title="Start automatically on router boot">
+                  ${item.enabled ? 'Auto: ON' : 'Auto: OFF'}
+                </button>
+              ` : ''}
+              ${isBuiltin && settingsPage ? `
+                <button type="button" class="mh-btn btn-secondary" onclick="openSettingPage('${settingsPage}')" style="padding:5px 11px; font-size:11px; border-radius:999px;">Open</button>
+              ` : ''}
+              ${webUrl ? `
+                <a href="${escapeHtml(webUrl)}" target="_blank" rel="noopener noreferrer" class="mh-btn btn-secondary" style="padding:5px 10px; font-size:11px; border-radius:999px; text-decoration:none;">Open :${webPort}</a>
+              ` : ''}
+              ${!isBuiltin ? `
+                <button type="button" class="round-action-btn btn-danger-action" title="Uninstall ${safePkg}" data-pkg="${safePkg}" data-size="${sizeBytes}" onclick="uninstallPackage(this.dataset.pkg, Number(this.dataset.size || 0))" style="width:28px; height:28px; min-width:28px; color:#ef4444; border-color:rgba(239,68,68,0.35); background:rgba(239,68,68,0.1);">
+                  <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                </button>
+              ` : ''}
+            </div>
+          </div>`;
+      }).join('');
     }
 
-    function switchPackageTab(tab) {
-      currentPkgTab = tab;
-      const tabInst = document.getElementById('pkgTabInstalled');
-      const tabAvail = document.getElementById('pkgTabAvailable');
-      const searchInput = document.getElementById('pkgSearchInput');
+    function getSvcItemKey(item) {
+      return String((item && (item.id || item.init_script || item.package || item.name)) || '');
+    }
 
-      if (tabInst && tabAvail) {
-        if (tab === 'installed') {
-          tabInst.classList.add('active');
-          tabAvail.classList.remove('active');
-          if (searchInput) searchInput.placeholder = 'Filter installed packages...';
-          renderPackagesList(cachedInstalledPkgs, searchInput ? searchInput.value : '');
-        } else {
-          tabInst.classList.remove('active');
-          tabAvail.classList.add('active');
-          if (searchInput) {
-            searchInput.placeholder = 'Search 11,000+ packages in online repository...';
-            searchInput.focus();
-            fetchPackages(searchInput.value);
+    function getAllMergedServices(disc) {
+      if (!disc || typeof disc !== 'object') return [];
+      const seen = new Set();
+      const merged = [];
+      const pushItem = (it) => {
+        if (!it) return;
+        const k = getSvcItemKey(it);
+        if (!k || seen.has(k)) return;
+        seen.add(k);
+        merged.push(it);
+      };
+      (disc.integrations || []).forEach(pushItem);
+      (disc.builtin_services || []).forEach(pushItem);
+      return merged;
+    }
+
+    function computeSvcMemPct(item) {
+      if (!item) return 0;
+      if (typeof item.mem_pct === 'number' && !Number.isNaN(item.mem_pct)) return Number(item.mem_pct);
+      const totKb = cachedRouterSystem ? Number(cachedRouterSystem.mem_total_kb || 0) : 0;
+      const rssKb = Number(item.rss_kb || 0);
+      if (totKb > 0 && rssKb > 0) return (rssKb * 100) / totKb;
+      return 0;
+    }
+
+    function sortServiceItems(items, mode) {
+      const m = mode || 'name_asc';
+      return items.slice().sort((a, b) => {
+        const na = String(a.name || a.package || a.id || '');
+        const nb = String(b.name || b.package || b.id || '');
+        if (m === 'ram_desc') {
+          return (computeSvcMemPct(b) - computeSvcMemPct(a)) || (Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)) || na.localeCompare(nb);
+        }
+        if (m === 'cpu_desc') {
+          return (Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)) || (computeSvcMemPct(b) - computeSvcMemPct(a)) || na.localeCompare(nb);
+        }
+        if (m === 'latest_desc') {
+          return (Number(b.start_ticks || 0) - Number(a.start_ticks || 0)) || ((b.running ? 1 : 0) - (a.running ? 1 : 0)) || na.localeCompare(nb);
+        }
+        if (m === 'running_first') {
+          return ((b.running ? 1 : 0) - (a.running ? 1 : 0)) || na.localeCompare(nb);
+        }
+        return na.localeCompare(nb);
+      });
+    }
+
+    function onSearchServices(query) {
+      svcSearchQuery = String(query || '').toLowerCase().trim();
+      const clr = document.getElementById('svcSearchClearBtn');
+      if (clr) clr.style.display = svcSearchQuery ? 'inline-flex' : 'none';
+      if (cachedDiscoveryData) renderDiscoveredViews(cachedDiscoveryData);
+    }
+
+    function clearServiceSearch() {
+      const inp = document.getElementById('svcSearchInput');
+      if (inp) {
+        inp.value = '';
+        onSearchServices('');
+        inp.focus();
+      }
+    }
+
+    function setServiceSortMode(mode) {
+      currentSvcSortMode = mode || 'name_asc';
+      const btn = document.getElementById('svcSortBtn');
+      if (btn) btn.classList.toggle('active-filter', currentSvcSortMode !== 'name_asc');
+      if (cachedDiscoveryData) renderDiscoveredViews(cachedDiscoveryData);
+    }
+
+    function openServiceSortModal() {
+      const opts = [
+        { k: 'name_asc', lbl: 'Name (A - Z) (Default)' },
+        { k: 'ram_desc', lbl: 'RAM Usage (%)' },
+        { k: 'cpu_desc', lbl: 'CPU Usage (%)' },
+        { k: 'latest_desc', lbl: 'Latest Started' },
+        { k: 'running_first', lbl: 'Running First' }
+      ];
+      const bodyHtml = `
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${opts.map(o => `
+            <button type="button" class="mn-sort-opt ${currentSvcSortMode === o.k ? 'active' : ''}" onclick="setServiceSortMode('${o.k}'); closeSettingModal();">
+              <span>${escapeHtml(o.lbl)}</span>
+              <span>${currentSvcSortMode === o.k ? '&#10003;' : ''}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      showCustomBodyModal('Sort Services', 'Choose how services and plugins are ordered.', bodyHtml, 'svc_sort');
+    }
+
+    function renderCompactServicesList(container, items) {
+      if (!container) return;
+      if (!Array.isArray(items) || items.length === 0) {
+        container.innerHTML = `<div style="text-align:center; padding:24px; color:var(--text-dim); font-size:12px;">No matching services or plugins found.</div>`;
+        return;
+      }
+      const cpuSvg = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>';
+      const ramSvg = '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v4M10 10v4M14 10v4M18 10v4"/></svg>';
+
+      container.innerHTML = items.map(item => {
+        const key = escapeHtml(getSvcItemKey(item));
+        const cpuPct = Number(item.cpu_pct || 0).toFixed(1);
+        const memPct = computeSvcMemPct(item).toFixed(1);
+        const pidVal = Number(item.pid || 0);
+        const dotColor = item.running ? '#10b981' : (item.enabled ? '#38bdf8' : '#71717a');
+        const metricsHtml = item.running
+          ? `<span class="svc-metric-chip" title="CPU Usage">${cpuSvg}<span>${cpuPct}%</span></span><span class="svc-metric-chip" title="RAM Usage">${ramSvg}<span>${memPct}%</span></span>${pidVal > 0 ? `<span class="svc-metric-chip"><span>PID ${pidVal}</span></span>` : ''}`
+          : `<span class="svc-metric-chip"><span>Stopped</span></span>`;
+        return `
+          <div class="setting-row-item setting-clickable-row svc-list-row" data-svc-key="${key}" onclick="openServiceDetail(this.dataset.svcKey)">
+            <div style="display:flex; align-items:center; gap:11px; flex:1; min-width:0;">
+              ${getPkgCategoryIconHtml(item)}
+              <div class="setting-label-col" style="min-width:0; flex:1;">
+                <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                  <span style="width:7px; height:7px; border-radius:50%; background:${dotColor}; flex-shrink:0;"></span>
+                  <span class="setting-label-bold">${escapeHtml(item.name || item.package || item.id)}</span>
+                </div>
+                <div class="svc-inline-metrics">${metricsHtml}</div>
+              </div>
+            </div>
+            <div class="setting-arrow-col" style="display:flex; align-items:center;">
+              <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openServiceDetail(svcKey, pushHistory = true) {
+      if (!svcKey) return;
+      window._currentServiceDetail = svcKey;
+      const listView = document.getElementById('svcListView');
+      const detailView = document.getElementById('svcDetailView');
+      if (listView) listView.style.display = 'none';
+      if (detailView) detailView.style.display = 'flex';
+
+      const items = getAllMergedServices(cachedDiscoveryData);
+      const item = items.find(x => getSvcItemKey(x) === svcKey);
+      if (item) {
+        const navTitle = document.getElementById('settingsDetailNavTitle');
+        if (navTitle) navTitle.textContent = item.name || item.package || item.id;
+        renderServiceDetail(item);
+      } else if (detailView) {
+        detailView.innerHTML = `<div style="padding:24px; text-align:center; color:var(--text-dim); font-size:12px;">Loading service details...</div>`;
+      }
+
+      const resetScroll = () => {
+        const tabSet = document.getElementById('tabSettings');
+        const pageView = document.getElementById('settingsDetailPageView');
+        if (tabSet) tabSet.scrollTop = 0;
+        if (pageView) pageView.scrollTop = 0;
+        window.scrollTo(0, 0);
+      };
+      resetScroll();
+      requestAnimationFrame(resetScroll);
+
+      if (pushHistory) {
+        try {
+          history.pushState({ tab: 'settings', page: 'svc-detail', svcKey }, '', '#setting=acc-services&svc=' + encodeURIComponent(svcKey));
+        } catch (e) {}
+      }
+    }
+
+    function closeServiceDetail(triggerHistoryBack = true) {
+      if (!window._currentServiceDetail) return;
+      window._currentServiceDetail = null;
+      const listView = document.getElementById('svcListView');
+      const detailView = document.getElementById('svcDetailView');
+      if (detailView) detailView.style.display = 'none';
+      if (listView) listView.style.display = 'flex';
+
+      const navTitle = document.getElementById('settingsDetailNavTitle');
+      if (navTitle) navTitle.textContent = 'Service Manager';
+
+      const tabSet = document.getElementById('tabSettings');
+      if (tabSet) tabSet.scrollTop = 0;
+
+      if (triggerHistoryBack && window.location.hash.includes('&svc=')) {
+        try { history.back(); } catch (e) {}
+      }
+    }
+
+    function renderServiceDetail(item) {
+      const detailView = document.getElementById('svcDetailView');
+      if (!detailView || !item) return;
+
+      const caps = Array.isArray(item.capabilities) ? item.capabilities : [];
+      const isBuiltin = Boolean(item.builtin);
+      const hasSvc = Boolean(!isBuiltin && item.manageable && item.init_script && caps.includes('service_control'));
+      const safeSvc = escapeHtml(item.init_script || '');
+      const safePkg = escapeHtml(item.package || item.id || '');
+      const sizeBytes = Number(item.size_bytes || 0);
+      const cpuPct = Number(item.cpu_pct || 0).toFixed(1);
+      const memPct = computeSvcMemPct(item).toFixed(1);
+      const pidVal = Number(item.pid || 0);
+      const settingsPage = item.settings_page ? escapeHtml(item.settings_page) : '';
+      const rawHost = window.location.hostname || 'localhost';
+      const urlHost = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+      const webPort = Number(item.web_ui_port || 0);
+      const webPath = item.web_ui_path || '/';
+      const webProto = (webPort === 443 || webPort === 8443) ? 'https:' : 'http:';
+      const webUrl = webPort > 0 ? `${webProto}//${urlHost}:${webPort}${webPath.startsWith('/') ? webPath : '/' + webPath}` : '';
+
+      const portList = Array.isArray(item.ports) ? item.ports : [];
+      const cfgs = Array.isArray(item.config_files) ? item.config_files : [];
+      const bins = Array.isArray(item.proc_bins) ? item.proc_bins : [];
+      const vpnIfs = Array.isArray(item.vpn_interfaces) ? item.vpn_interfaces : [];
+
+      const roundBtns = [];
+      if (hasSvc) {
+        roundBtns.push(`
+          <div class="svc-round-action-item">
+            <button type="button" class="round-action-btn" data-svc="${safeSvc}" data-op="${item.running ? 'stop' : 'start'}" onclick="controlDiscoveredService(this.dataset.svc, this.dataset.op, this)" title="${item.running ? 'Stop Service' : 'Start Service'}" style="color:${item.running ? '#f59e0b' : '#10b981'}; border-color:${item.running ? 'rgba(245,158,11,0.35)' : 'rgba(16,185,129,0.35)'};">
+              ${item.running
+                ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+                : '<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>'}
+            </button>
+            <span class="svc-round-label">${item.running ? 'Stop' : 'Start'}</span>
+          </div>
+        `);
+        if (item.running) {
+          roundBtns.push(`
+            <div class="svc-round-action-item">
+              <button type="button" class="round-action-btn" data-svc="${safeSvc}" onclick="controlDiscoveredService(this.dataset.svc, 'restart', this)" title="Restart Service" style="color:#38bdf8; border-color:rgba(56,189,248,0.35);">
+                <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <span class="svc-round-label">Restart</span>
+            </div>
+          `);
+        }
+        roundBtns.push(`
+          <div class="svc-round-action-item">
+            <button type="button" class="round-action-btn" data-svc="${safeSvc}" data-op="${item.enabled ? 'disable' : 'enable'}" onclick="controlDiscoveredService(this.dataset.svc, this.dataset.op, this)" title="Toggle Auto-Start" style="color:${item.enabled ? '#10b981' : 'var(--text-dim)'}; border-color:${item.enabled ? 'rgba(16,185,129,0.35)' : 'var(--border-main)'};">
+              <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            </button>
+            <span class="svc-round-label">${item.enabled ? 'Boot ON' : 'Boot OFF'}</span>
+          </div>
+        `);
+      }
+      if (!isBuiltin) {
+        roundBtns.push(`
+          <div class="svc-round-action-item">
+            <button type="button" class="round-action-btn btn-danger-action" data-pkg="${safePkg}" data-size="${sizeBytes}" onclick="uninstallPackage(this.dataset.pkg, Number(this.dataset.size || 0)).then((ok) => { if (ok) closeServiceDetail(false); })" title="Uninstall Package" style="color:#ef4444; border-color:rgba(239,68,68,0.35); background:rgba(239,68,68,0.08);">
+              <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+            <span class="svc-round-label">Remove</span>
+          </div>
+        `);
+      }
+
+      detailView.innerHTML = `
+        <div class="setting-section-header" style="margin-top:0;">Actions</div>
+        <div class="mn-surface-group" style="margin-bottom:12px;">
+          ${roundBtns.length > 0 ? `
+            <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+              <div class="setting-label-col">
+                <span class="setting-label-bold">Service Controls</span>
+                <span class="setting-label-sub">Start, stop, restart, or manage startup behavior</span>
+              </div>
+              <div class="svc-actions-row">${roundBtns.join('')}</div>
+            </div>
+          ` : ''}
+          ${settingsPage ? `
+            <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('${settingsPage}')">
+              <div class="setting-label-col">
+                <span class="setting-label-bold">Service Settings</span>
+                <span class="setting-label-sub">Configure ${escapeHtml(item.name || item.package || item.id)} options</span>
+              </div>
+              <div class="setting-control-col">
+                <button type="button" class="round-action-btn" onclick="event.stopPropagation(); openSettingPage('${settingsPage}')" title="Open Service Settings" aria-label="Open Service Settings">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+              </div>
+            </div>
+          ` : ''}
+          ${webUrl ? `
+            <div class="setting-row-item setting-clickable-row" onclick="window.open('${escapeHtml(webUrl)}', '_blank', 'noopener,noreferrer')">
+              <div class="setting-label-col">
+                <span class="setting-label-bold">Web Interface</span>
+                <span class="setting-label-sub">Open local dashboard on port ${webPort}</span>
+              </div>
+              <div class="setting-control-col">
+                <a href="${escapeHtml(webUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="round-action-btn" title="Open :${webPort}" aria-label="Open :${webPort}" style="text-decoration:none;">
+                  <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+              </div>
+            </div>
+          ` : ''}
+          ${roundBtns.length === 0 && !settingsPage && !webUrl ? `
+            <div class="setting-row-item">
+              <div class="setting-label-col">
+                <span class="setting-label-bold">Core Service</span>
+                <span class="setting-label-sub">Managed automatically by the router system</span>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="setting-section-header">Service Info</div>
+        <div class="mn-surface-group">
+          <div class="setting-row-item">
+            <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:0;">
+              ${getPkgCategoryIconHtml(item)}
+              <div class="setting-label-col">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="setting-label-bold" style="font-size:14.5px;">${escapeHtml(item.name || item.package || item.id)}</span>
+                  ${lifecycleBadgeHtml(item)}
+                </div>
+                ${item.description ? `<span class="setting-label-sub" style="margin-top:3px;">${escapeHtml(item.description)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="setting-row-item">
+            <div class="setting-label-col"><span class="setting-label-bold">Status</span><span class="setting-label-sub">${item.running ? 'Running' : 'Stopped'}${pidVal > 0 ? ` (PID ${pidVal})` : ''}</span></div>
+            <div class="setting-control-col" style="font-family:var(--font-mono); font-size:12px; color:var(--text-muted);">CPU ${cpuPct}% &bull; RAM ${memPct}%</div>
+          </div>
+          ${item.package ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Package</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(item.package)}${item.version ? ` v${escapeHtml(item.version)}` : ''}</span></div></div>` : ''}
+          ${item.init_script ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Init Service</span><span class="setting-label-sub" style="font-family:var(--font-mono);">/etc/init.d/${escapeHtml(item.init_script)}</span></div></div>` : ''}
+          ${portList.length > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Listening Ports</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(portList.join(', '))}</span></div></div>` : ''}
+          ${vpnIfs.length > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Interfaces</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(vpnIfs.join(', '))}</span></div></div>` : ''}
+          ${bins.length > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Executables</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(bins.join(', '))}</span></div></div>` : ''}
+          ${cfgs.length > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Config Files</span><span class="setting-label-sub" style="font-family:var(--font-mono); word-break:break-all;">${escapeHtml(cfgs.join(', '))}</span></div></div>` : ''}
+          ${sizeBytes > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Installed Size</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(formatBytesCompact(sizeBytes))}</span></div></div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderDiscoveredViews(disc) {
+      if (!disc || typeof disc !== 'object') return;
+      updateDiscoveryBadges(disc);
+
+      const vpnContainer = document.getElementById('vpnDiscoveredContainer');
+      if (vpnContainer) {
+        renderIntegrationRows(
+          vpnContainer,
+          disc.vpns || [],
+          'No third-party VPN packages installed (e.g. WireGuard, OpenVPN, ZeroTier, Cloudflared).'
+        );
+      }
+
+      const merged = getAllMergedServices(disc);
+      if (window._currentServiceDetail) {
+        const curItem = merged.find(x => getSvcItemKey(x) === window._currentServiceDetail);
+        if (curItem) renderServiceDetail(curItem);
+      }
+
+      const svcContainer = document.getElementById('servicesDiscoveredContainer');
+      if (svcContainer) {
+        let items = merged;
+        if (svcSearchQuery) {
+          items = items.filter(it => {
+            const hay = [it.name, it.package, it.id, it.init_script, it.description, it.category].filter(Boolean).join(' ').toLowerCase();
+            return hay.includes(svcSearchQuery);
+          });
+        }
+        items = sortServiceItems(items, currentSvcSortMode);
+        renderCompactServicesList(svcContainer, items);
+      }
+    }
+
+    function switchDiscoveredFilter(filterName) {
+      currentDiscoveredFilter = filterName || 'all';
+      const btnMap = {
+        all: 'svcFilterAll',
+        running: 'svcFilterRunning',
+        services: 'svcFilterServices',
+        vpn: 'svcFilterVpn',
+        builtin: 'svcFilterBuiltin',
+        tools: 'svcFilterTools'
+      };
+      Object.entries(btnMap).forEach(([k, id]) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', k === currentDiscoveredFilter);
+      });
+      if (cachedDiscoveryData) renderDiscoveredViews(cachedDiscoveryData);
+    }
+
+    function applyLiveStatsToDiscovery(live) {
+      if (!live || typeof live !== 'object') return;
+      renderRouterStorageAndResources(live.storage, live.system, null, cachedPkgManager);
+      if (!cachedDiscoveryData) return;
+      const ubus = live.ubus || {};
+      const bstats = live.bin_stats || {};
+      const pstats = live.pid_stats || {};
+      const lports = live.listen_ports || {};
+      const updateItem = (item) => {
+        if (!item) return;
+        const init = item.init_script || '';
+        const bins = Array.isArray(item.proc_bins) ? item.proc_bins : (init ? [init, item.package] : [item.package]);
+        const ub = init ? (ubus[init] || null) : null;
+        let ubPid = 0;
+        let ubRun = false;
+        if (ub && ub.instances) {
+          for (const inst of Object.values(ub.instances)) {
+            if (inst && inst.running) {
+              ubRun = true;
+              if (!ubPid && inst.pid) ubPid = Number(inst.pid);
+            }
           }
+        }
+        let bstat = null;
+        for (const bk of bins) {
+          if (bk && bstats[bk]) { bstat = bstats[bk]; break; }
+        }
+        const pid = ubPid > 0 ? ubPid : (bstat ? Number(bstat.pid || 0) : 0);
+        const pstat = pid > 0 ? (pstats[String(pid)] || null) : null;
+        const pRss = pstat ? Number(pstat.tree_rss_kb || pstat.rss_kb || 0) : 0;
+        const bRss = bstat ? Number(bstat.rss_kb || 0) : 0;
+        const pCpu = pstat ? Number(pstat.tree_cpu_pct || pstat.cpu_pct || 0) : 0;
+        const bCpu = bstat ? Number(bstat.cpu_pct || 0) : 0;
+        item.pid = pid;
+        item.running = Boolean(ubRun || bstat || (Array.isArray(item.vpn_interfaces) && item.vpn_interfaces.length > 0));
+        item.rss_kb = Math.max(pRss, bRss);
+        item.cpu_pct = Math.max(pCpu, bCpu);
+        const pMem = pstat ? Number(pstat.tree_mem_pct || pstat.mem_pct || 0) : 0;
+        const bMem = bstat ? Number(bstat.mem_pct || 0) : 0;
+        item.mem_pct = Math.max(pMem, bMem);
+        const pStart = pstat ? Number(pstat.start_ticks || 0) : 0;
+        const bStart = bstat ? Number(bstat.start_ticks || 0) : 0;
+        item.start_ticks = Math.max(pStart, bStart);
+        if (item.builtin && pid > 0 && Array.isArray(lports[String(pid)])) {
+          item.ports = lports[String(pid)];
+        }
+        if (!item.native && !item.unsupported) {
+          item.lifecycle_state = item.running ? 'running' : (item.enabled ? 'enabled' : (item.configured ? 'configured' : 'installed'));
+        }
+      };
+      (cachedDiscoveryData.integrations || []).forEach(updateItem);
+      (cachedDiscoveryData.services || []).forEach(updateItem);
+      (cachedDiscoveryData.vpns || []).forEach(updateItem);
+      (cachedDiscoveryData.tools || []).forEach(updateItem);
+      (cachedDiscoveryData.builtin_services || []).forEach(updateItem);
+      cachedDiscoveryData.storage = live.storage || cachedDiscoveryData.storage;
+      cachedDiscoveryData.system = live.system || cachedDiscoveryData.system;
+      if (window._currentSettingPage === 'acc-services' || window._currentSettingPage === 'acc-vpn') {
+        renderDiscoveredViews(cachedDiscoveryData);
+      } else {
+        updateDiscoveryBadges(cachedDiscoveryData);
+      }
+    }
+
+    async function pollServicesLiveStats() {
+      if (!_svcLiveAutoRefresh || document.hidden || _pkgMutationInflight) return;
+      if (window._currentSettingPage !== 'acc-services' && window._currentSettingPage !== 'acc-packages') return;
+      try {
+        const res = await apiFetch('/cgi-bin/services?action=live_stats');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          applyLiveStatsToDiscovery(data);
+        }
+      } catch (e) {}
+    }
+
+    function startServicesLivePoll() {
+      if (_svcLivePollTimer) {
+        clearInterval(_svcLivePollTimer);
+        _svcLivePollTimer = null;
+      }
+      if (!_svcLiveAutoRefresh) return;
+      pollServicesLiveStats();
+      _svcLivePollTimer = setInterval(pollServicesLiveStats, 3000);
+    }
+
+    function stopServicesLivePoll() {
+      if (_svcLivePollTimer) {
+        clearInterval(_svcLivePollTimer);
+        _svcLivePollTimer = null;
+      }
+    }
+
+    function toggleServicesLivePoll() {
+      _svcLiveAutoRefresh = !_svcLiveAutoRefresh;
+      const dot = document.getElementById('svcLiveDot');
+      const lbl = document.getElementById('svcLivePollLabel');
+      if (dot) dot.classList.toggle('paused', !_svcLiveAutoRefresh);
+      if (lbl) lbl.textContent = _svcLiveAutoRefresh ? 'LIVE · 3s' : 'PAUSED';
+      if (_svcLiveAutoRefresh) startServicesLivePoll();
+      else stopServicesLivePoll();
+    }
+
+    async function fetchDiscoveredIntegrations(force = false) {
+      if (!force && _discoveryInflight) return _discoveryInflight;
+      if (!force && cachedDiscoveryData) renderDiscoveredViews(cachedDiscoveryData);
+      const reqId = ++_discoveryReqId;
+      const p = (async () => {
+        try {
+          const res = await apiFetch('/cgi-bin/packages?action=discover');
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (!data || data.status !== 'ok') throw new Error((data && data.message) || 'Invalid discovery response');
+          if (reqId === _discoveryReqId) {
+            cachedDiscoveryData = data;
+            renderDiscoveredViews(data);
+          }
+          return data;
+        } catch (e) {
+          const errHtml = `<div style="color:#ef4444; padding:16px; text-align:center; font-size:12px;">Discovery failed: ${escapeHtml(e.message)}</div>`;
+          const vpnContainer = document.getElementById('vpnDiscoveredContainer');
+          const svcContainer = document.getElementById('servicesDiscoveredContainer');
+          if (reqId === _discoveryReqId && !cachedDiscoveryData) {
+            if (vpnContainer) vpnContainer.innerHTML = errHtml;
+            if (svcContainer) svcContainer.innerHTML = errHtml;
+          }
+          return null;
+        } finally {
+          if (reqId === _discoveryReqId) _discoveryInflight = null;
+        }
+      })();
+      _discoveryInflight = p;
+      return p;
+    }
+
+    let _pkgMutationInflight = false;
+    async function upgradePackage(pkgName = '') {
+      if (_pkgMutationInflight) {
+        showToast('Another package operation is already in progress.', 'warning');
+        return;
+      }
+      const targetLabel = pkgName ? `"${pkgName}"` : 'all installed upgradable packages';
+      if (!(await customConfirm(`Upgrade ${targetLabel}?`, 'Upgrade Packages', 'Upgrade'))) return;
+      _pkgMutationInflight = true;
+      const btn = document.getElementById('btnUpgradePkgs');
+      if (btn) { btn.disabled = true; btn.textContent = 'Upgrading...'; }
+      try {
+        const res = await apiFetch('/cgi-bin/packages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'upgrade', pkg: pkgName || '' })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const ok = data && data.status === 'ok';
+        showToast((data && data.message) || (ok ? 'Upgrade completed.' : 'Upgrade failed.'), ok ? 'success' : 'error');
+        await fetchDiscoveredIntegrations(true);
+        await fetchPackages(document.getElementById('pkgSearchInput')?.value || '');
+      } catch (e) {
+        showToast('Upgrade error: ' + e.message, 'error');
+      } finally {
+        _pkgMutationInflight = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Upgrade'; }
+      }
+    }
+
+    async function controlDiscoveredService(svc, op, btnEl) {
+      if (!svc || !op) return;
+      const origText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '...';
+      }
+      try {
+        const res = await apiFetch('/cgi-bin/services', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: op, service: svc })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const ok = data && data.status === 'ok';
+        showToast((data && data.message) || (ok ? `Service ${svc} ${op} succeeded` : `Service action failed`), ok ? 'success' : 'error');
+        await fetchDiscoveredIntegrations(true);
+        if (currentPkgTab === 'installed' && window._currentSettingPage === 'acc-packages') {
+          await fetchPackages();
+        }
+      } catch (e) {
+        showToast('Service action failed: ' + e.message, 'error');
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
         }
       }
     }
 
-    let pkgSearchRequestId = 0;
+    let _pkgListReqId = 0;
+    window._pkgSubView = 'home';
+    window._pkgParentView = 'installed';
+    window._pkgDetailTarget = null;
+    window._pkgInstallingName = null;
+    window._pkgInstallPct = 0;
+    let _pkgProgressTimer = null;
+    let _pkgInstalledSearchQuery = '';
+    let _pkgPreflightCache = {};
+    let _pkgInspectCache = {};
+
+    function syncPkgHomeCounts() {
+      const sub = document.getElementById('pkgInstalledSummarySub');
+      if (sub) {
+        sub.textContent = cachedInstalledPkgs.length > 0
+          ? `${cachedInstalledPkgs.length} installed packages — inspect details or remove`
+          : 'Browse installed packages and inspect details';
+      }
+      const badge = document.getElementById('pkgManagerBadge');
+      if (badge) badge.textContent = `${cachedInstalledPkgs.length} INSTALLED`;
+    }
+
+    async function fetchPackages(query = '', forceMode = '') {
+      const instCont = document.getElementById('pkgInstalledListContainer');
+      const availCont = document.getElementById('pkgListContainer');
+      const reqId = ++_pkgListReqId;
+
+      const wantAvailable = forceMode === 'available' || (forceMode !== 'installed' && window._pkgSubView === 'install');
+      if (wantAvailable) {
+        const q = String(query || document.getElementById('pkgSearchInput')?.value || '').trim() || '*';
+        if (availCont && cachedSearchPkgs.length === 0) {
+          availCont.innerHTML = `<div style="text-align:center; padding:22px; color:var(--text-dim); font-size:12px;">Loading available packages...</div>`;
+        }
+        try {
+          const res = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(q)}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (!data || data.status !== 'ok') throw new Error((data && data.message) || 'Package search failed');
+          if (reqId !== _pkgListReqId) return;
+          if (data.pkg_manager) cachedPkgManager = data.pkg_manager;
+          if (data.storage) renderRouterStorageAndResources(data.storage, null, null, cachedPkgManager);
+          cachedSearchPkgs = data.packages || [];
+          renderAvailablePackagesList(cachedSearchPkgs);
+        } catch (e) {
+          if (availCont) availCont.innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center; font-family:var(--font-mono); font-size:12px;">Catalog search error: ${escapeHtml(e.message)}</div>`;
+        }
+        return;
+      }
+
+      try {
+        const res = await apiFetch('/cgi-bin/packages?action=list');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!data || data.status !== 'ok') throw new Error((data && data.message) || 'Failed to list packages');
+        if (reqId !== _pkgListReqId) return;
+        cachedInstalledPkgs = data.packages || [];
+        if (data.pkg_manager) cachedPkgManager = data.pkg_manager;
+        renderRouterStorageAndResources(data.storage, data.system, data.summary, cachedPkgManager);
+        syncPkgHomeCounts();
+        renderInstalledPackagesList(cachedInstalledPkgs, _pkgInstalledSearchQuery);
+      } catch (e) {
+        if (instCont) instCont.innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center; font-family:var(--font-mono); font-size:12px;">Failed to load package list: ${escapeHtml(e.message)}</div>`;
+      }
+    }
+
+    function switchPkgCategoryFilter(cat) {
+      currentPkgCatFilter = cat || 'all';
+      const catIds = { all: 'pkgCatAll', apps: 'pkgCatApps', tools: 'pkgCatTools', libs: 'pkgCatLibs' };
+      Object.entries(catIds).forEach(([k, id]) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', k === currentPkgCatFilter);
+      });
+      if (currentPkgTab === 'installed') {
+        renderPackagesList(cachedInstalledPkgs, document.getElementById('pkgSearchInput')?.value || '');
+      }
+    }
+
+    function quickSearchPackage(term) {
+      const searchInput = document.getElementById('pkgSearchInput');
+      if (currentPkgTab !== 'available') {
+        switchPackageTab('available');
+      }
+      if (searchInput) {
+        searchInput.value = term || '';
+        fetchPackages(term || '');
+      }
+    }
+
+    function renderPkgListRows(container, list, fromView) {
+      if (!container) return;
+      if (!Array.isArray(list) || list.length === 0) {
+        container.innerHTML = `<div style="text-align:center; padding:24px; color:var(--text-dim); font-size:12px;">No packages found.</div>`;
+        return;
+      }
+      container.innerHTML = list.slice(0, 250).map(p => {
+        const sizeBytes = Number(p.size_bytes || 0);
+        const subParts = [];
+        if (sizeBytes > 0) subParts.push(formatBytesCompact(sizeBytes));
+        if (p.version) subParts.push(`v${p.version}`);
+        const subText = subParts.join(' • ') || 'Package';
+        const safePkg = escapeHtml(p.name || '');
+        const safeFrom = escapeHtml(fromView || 'installed');
+        return `
+          <div class="setting-row-item setting-clickable-row" data-pkg="${safePkg}" data-from="${safeFrom}" onclick="openPkgSubView('detail', { pkg: this.dataset.pkg, fromView: this.dataset.from })">
+            <div class="setting-label-col" style="min-width:0; flex:1;">
+              <span class="setting-label-bold">${safePkg}</span>
+              <span class="setting-label-sub" style="font-family:var(--font-mono); font-size:11.5px;">${escapeHtml(subText)}</span>
+            </div>
+            <div class="setting-arrow-col">
+              <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderInstalledPackagesList(packages = cachedInstalledPkgs, query = _pkgInstalledSearchQuery) {
+      const container = document.getElementById('pkgInstalledListContainer');
+      if (!container) return;
+      const q = String(query || '').toLowerCase().trim();
+      let list = Array.isArray(packages) ? packages : [];
+      if (q) {
+        list = list.filter(p =>
+          (p.name && p.name.toLowerCase().includes(q)) ||
+          (p.version && p.version.toLowerCase().includes(q)) ||
+          (p.description && p.description.toLowerCase().includes(q))
+        );
+      }
+      renderPkgListRows(container, list, 'installed');
+    }
+
+    function renderAvailablePackagesList(packages = cachedSearchPkgs) {
+      const container = document.getElementById('pkgListContainer');
+      renderPkgListRows(container, packages || [], 'install');
+    }
+
+    function renderPackagesList(packages = [], filterQuery = '') {
+      if (currentPkgTab === 'installed' && window._pkgSubView === 'installed') {
+        renderInstalledPackagesList(packages, filterQuery);
+      } else {
+        renderAvailablePackagesList(packages);
+      }
+    }
+
+    function onSearchInstalledPackages(q) {
+      _pkgInstalledSearchQuery = String(q || '');
+      const clr = document.getElementById('pkgInstalledSearchClearBtn');
+      if (clr) clr.style.display = _pkgInstalledSearchQuery.trim() ? 'inline-flex' : 'none';
+      renderInstalledPackagesList(cachedInstalledPkgs, _pkgInstalledSearchQuery);
+    }
+
+    function clearInstalledPkgSearch() {
+      const inp = document.getElementById('pkgInstalledSearchInput');
+      if (inp) {
+        inp.value = '';
+        onSearchInstalledPackages('');
+        inp.focus();
+      }
+    }
+
+    function clearPackageSearch() {
+      const inp = document.getElementById('pkgSearchInput');
+      if (inp) {
+        inp.value = '';
+        handlePackageSearchInput('');
+        inp.focus();
+      }
+    }
+
+    function switchPackageTab(tab) {
+      openPkgSubView(tab === 'available' ? 'install' : 'installed');
+    }
+
+    function openPackageDetailModal(pkgName) {
+      const isInst = Boolean(cachedInstalledPkgs.find(x => x && x.name === pkgName));
+      openPkgSubView('detail', { pkg: pkgName, fromView: isInst ? 'installed' : 'install' });
+    }
+
+    function updatePkgPlayRing(pkgName, pct) {
+      const p = Math.max(0, Math.min(100, Math.round(Number(pct || 0))));
+      window._pkgInstallPct = p;
+      const wrap = document.getElementById('pkgDetailPlayWrap');
+      const fg = document.getElementById('pkgDetailPlayRingFg');
+      const pctEl = document.getElementById('pkgDetailPlayPct');
+      if (wrap) wrap.classList.toggle('is-installing', window._pkgInstallingName === pkgName);
+      if (fg) fg.style.strokeDashoffset = (125.66 * (1 - p / 100)).toFixed(2);
+      if (pctEl) pctEl.textContent = `${p}%`;
+    }
+
+    function renderPkgDetailView(pkgName) {
+      const detailView = document.getElementById('pkgDetailView');
+      if (!detailView || !pkgName) return;
+      const instHit = (cachedInstalledPkgs || []).find(x => x && x.name === pkgName);
+      const searchHit = (cachedSearchPkgs || []).find(x => x && x.name === pkgName);
+      const base = instHit || searchHit || { name: pkgName };
+      const pre = _pkgPreflightCache[pkgName] || null;
+      const insp = _pkgInspectCache[pkgName] || null;
+      const meta = (insp && insp.metadata) ? insp.metadata : base;
+      const isInstalled = Boolean(instHit || (pre && pre.already_installed) || (insp && insp.installed));
+      const isInstalling = (window._pkgInstallingName === pkgName);
+      const pct = isInstalling ? Number(window._pkgInstallPct || 0) : 0;
+      const offset = (125.66 * (1 - Math.max(0, Math.min(100, pct)) / 100)).toFixed(2);
+
+      const ver = (pre && pre.version) || meta.version || base.version || '';
+      const pkgBytes = Number((pre && (pre.pkg_bytes || pre.total_install_bytes)) || meta.size_bytes || base.size_bytes || 0);
+      const totBytes = Number((pre && pre.total_install_bytes) || pkgBytes || 0);
+      const desc = (pre && pre.description) || meta.description || base.description || 'OpenWrt repository package';
+      const feed = meta.feed || meta.section || meta.origin || base.feed || base.section || '';
+      const deps = (pre && Array.isArray(pre.dependencies)) ? pre.dependencies : [];
+      const initSvc = meta.init_script || '';
+      const safePkg = escapeHtml(pkgName);
+
+      const roundActionsHtml = isInstalled ? `
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button type="button" class="round-action-btn" data-pkg="${safePkg}" onclick="upgradePackage(this.dataset.pkg)" title="Upgrade ${safePkg}" aria-label="Upgrade ${safePkg}" style="color:#38bdf8; border-color:rgba(56,189,248,0.35);">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+          </button>
+          <button type="button" class="round-action-btn btn-danger-action" data-pkg="${safePkg}" data-size="${pkgBytes}" onclick="uninstallPackage(this.dataset.pkg, Number(this.dataset.size || 0))" title="Uninstall ${safePkg}" aria-label="Uninstall ${safePkg}" style="color:#ef4444; border-color:rgba(239,68,68,0.35); background:rgba(239,68,68,0.1);">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+        </div>
+      ` : `
+        <button type="button" class="round-action-btn" id="pkgDetailInstallBtn" data-pkg="${safePkg}" onclick="installPackage(this.dataset.pkg)" ${isInstalling ? 'disabled' : ''} title="${isInstalling ? 'Installing...' : 'Install Package'}" aria-label="Install Package" style="color:${isInstalling ? '#10b981' : 'var(--mn-accent)'}; border-color:${isInstalling ? 'rgba(16,185,129,0.45)' : 'rgba(56,189,248,0.4)'}; background:rgba(56,189,248,0.1);">
+          ${isInstalling
+            ? '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>'
+            : '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'}
+        </button>
+      `;
+
+      detailView.innerHTML = `
+        <div class="mn-surface-group" style="margin-bottom:12px;">
+          <div class="setting-row-item">
+            <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:0;">
+              <div class="pkg-play-icon-wrap ${isInstalling ? 'is-installing' : ''}" id="pkgDetailPlayWrap">
+                ${getPkgCategoryIconHtml(meta)}
+                <svg class="pkg-play-ring-svg" viewBox="0 0 48 48" aria-hidden="true">
+                  <circle class="pkg-play-ring-bg" cx="24" cy="24" r="20"/>
+                  <circle class="pkg-play-ring-fg" id="pkgDetailPlayRingFg" cx="24" cy="24" r="20" stroke-dasharray="125.66" stroke-dashoffset="${offset}"/>
+                </svg>
+                <span class="pkg-play-pct-badge" id="pkgDetailPlayPct">${pct}%</span>
+              </div>
+              <div class="setting-label-col" style="min-width:0; flex:1;">
+                <span class="setting-label-bold" style="font-size:15px;">${safePkg}</span>
+                <span class="setting-label-sub" id="pkgDetailStatusSub" style="font-family:var(--font-mono); font-size:11.5px;">${isInstalling ? 'Downloading & installing package...' : (ver ? `v${escapeHtml(ver)}` : '')}${!isInstalling && pkgBytes > 0 ? `${ver ? ' • ' : ''}${escapeHtml(formatBytesCompact(pkgBytes))}` : ''}</span>
+              </div>
+            </div>
+            <div class="setting-control-col">${roundActionsHtml}</div>
+          </div>
+          ${desc ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Description</span><span class="setting-label-sub">${escapeHtml(desc)}</span></div></div>` : ''}
+          ${ver ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Version</span><span class="setting-label-sub" style="font-family:var(--font-mono);">v${escapeHtml(ver)}</span></div></div>` : ''}
+          ${pkgBytes > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Package Size</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(formatBytesCompact(pkgBytes))}</span></div></div>` : ''}
+          ${(!isInstalled && totBytes > pkgBytes) ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Total Download &amp; Dependencies</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(formatBytesCompact(totBytes))} (${deps.length} dependencies)</span></div></div>` : ''}
+          ${feed ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Section / Feed</span><span class="setting-label-sub">${escapeHtml(feed)}</span></div></div>` : ''}
+          <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Status</span><span class="setting-label-sub">${isInstalling ? 'Installing...' : (isInstalled ? 'Installed on router' : 'Available for install')}</span></div></div>
+          ${initSvc ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Service</span><span class="setting-label-sub" style="font-family:var(--font-mono);">/etc/init.d/${escapeHtml(initSvc)}</span></div></div>` : ''}
+          ${deps.length > 0 ? `<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-bold">Dependencies</span><span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(deps.map(d => d.name).join(', '))}</span></div></div>` : ''}
+        </div>
+      `;
+    }
+
+    async function loadPkgDetailMetadata(pkgName) {
+      try {
+        const isInst = Boolean((cachedInstalledPkgs || []).find(x => x && x.name === pkgName));
+        if (isInst) {
+          const r = await apiFetch(`/cgi-bin/packages?action=inspect&pkg=${encodeURIComponent(pkgName)}`);
+          if (r.ok) {
+            const d = await r.json();
+            if (d && d.status === 'ok') _pkgInspectCache[pkgName] = d;
+          }
+        } else {
+          const r = await apiFetch(`/cgi-bin/packages?action=preflight&pkg=${encodeURIComponent(pkgName)}`);
+          if (r.ok) {
+            const d = await r.json();
+            if (d && d.status === 'ok') _pkgPreflightCache[pkgName] = d;
+          }
+        }
+        if (window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
+          renderPkgDetailView(pkgName);
+        }
+      } catch (e) {}
+    }
+
+    function openPkgSubView(view, opts = {}) {
+      const targetView = view || 'home';
+      const pushHistory = opts.pushHistory !== false;
+      window._pkgSubView = targetView;
+
+      const homeEl = document.getElementById('pkgHomeView');
+      const instEl = document.getElementById('pkgInstalledView');
+      const availEl = document.getElementById('pkgInstallView');
+      const detEl = document.getElementById('pkgDetailView');
+      if (homeEl) homeEl.style.display = (targetView === 'home') ? 'flex' : 'none';
+      if (instEl) instEl.style.display = (targetView === 'installed') ? 'flex' : 'none';
+      if (availEl) availEl.style.display = (targetView === 'install') ? 'flex' : 'none';
+      if (detEl) detEl.style.display = (targetView === 'detail') ? 'flex' : 'none';
+
+      const navTitle = document.getElementById('settingsDetailNavTitle');
+      if (targetView === 'home') {
+        if (navTitle) navTitle.textContent = 'Package Manager';
+        syncPkgHomeCounts();
+      } else if (targetView === 'installed') {
+        currentPkgTab = 'installed';
+        if (navTitle) navTitle.textContent = 'Installed Packages';
+        if (cachedInstalledPkgs.length === 0) {
+          fetchPackages('');
+        } else {
+          renderInstalledPackagesList(cachedInstalledPkgs, _pkgInstalledSearchQuery);
+        }
+      } else if (targetView === 'install') {
+        currentPkgTab = 'available';
+        if (navTitle) navTitle.textContent = 'Package Install';
+        const q = (document.getElementById('pkgSearchInput')?.value || '').trim();
+        if (cachedSearchPkgs.length === 0 || q) {
+          fetchPackages(q || '*');
+        } else {
+          renderAvailablePackagesList(cachedSearchPkgs);
+        }
+      } else if (targetView === 'detail') {
+        const pkgName = opts.pkg || window._pkgDetailTarget || '';
+        if (opts.fromView) window._pkgParentView = opts.fromView;
+        window._pkgDetailTarget = pkgName;
+        if (navTitle) navTitle.textContent = pkgName || 'Package Details';
+        renderPkgDetailView(pkgName);
+        loadPkgDetailMetadata(pkgName);
+      }
+
+      const resetScroll = () => {
+        const tabSet = document.getElementById('tabSettings');
+        const pageView = document.getElementById('settingsDetailPageView');
+        if (tabSet) tabSet.scrollTop = 0;
+        if (pageView) pageView.scrollTop = 0;
+        window.scrollTo(0, 0);
+      };
+      resetScroll();
+      requestAnimationFrame(resetScroll);
+
+      if (pushHistory && window._currentSettingPage === 'acc-packages') {
+        try {
+          let h = '#setting=acc-packages';
+          if (targetView === 'installed') h += '&view=installed';
+          else if (targetView === 'install') h += '&view=install';
+          else if (targetView === 'detail' && window._pkgDetailTarget) {
+            h += `&view=detail&pkg=${encodeURIComponent(window._pkgDetailTarget)}&from=${encodeURIComponent(window._pkgParentView || 'installed')}`;
+          }
+          if (window.location.hash !== h) {
+            history.pushState({ tab: 'settings', page: 'acc-packages', pkgView: targetView }, '', h);
+          }
+        } catch (e) {}
+      }
+    }
+
+    function closePkgSubView(triggerHistoryBack = true) {
+      if (triggerHistoryBack && window.location.hash.includes('&view=')) {
+        try { history.back(); return; } catch (e) {}
+      }
+      if (window._pkgSubView === 'detail') {
+        openPkgSubView(window._pkgParentView || 'installed', { pushHistory: false });
+      } else {
+        openPkgSubView('home', { pushHistory: false });
+      }
+    }
+
+    function syncPkgViewFromHash(hashStr) {
+      const h = String(hashStr || window.location.hash || '');
+      if (h.includes('&view=detail&pkg=')) {
+        const pkgPart = decodeURIComponent((h.split('&pkg=')[1] || '').split('&')[0]);
+        const fromPart = decodeURIComponent((h.split('&from=')[1] || 'installed').split('&')[0]);
+        if (pkgPart) {
+          openPkgSubView('detail', { pkg: pkgPart, fromView: fromPart, pushHistory: false });
+          return;
+        }
+      }
+      if (h.includes('&view=install')) {
+        openPkgSubView('install', { pushHistory: false });
+        return;
+      }
+      if (h.includes('&view=installed')) {
+        openPkgSubView('installed', { pushHistory: false });
+        return;
+      }
+      openPkgSubView('home', { pushHistory: false });
+    }
+
     function handlePackageSearchInput(query) {
       if (pkgSearchDebounceTimer) clearTimeout(pkgSearchDebounceTimer);
       const term = String(query || '').trim();
-      const requestId = ++pkgSearchRequestId;
+      const clr = document.getElementById('pkgSearchClearBtn');
+      if (clr) clr.style.display = term ? 'inline-flex' : 'none';
+      const requestId = ++_pkgListReqId;
       pkgSearchDebounceTimer = setTimeout(async () => {
-        if (!term) {
-          if (currentPkgTab === 'installed') renderPackagesList(cachedInstalledPkgs);
-          else fetchPackages('');
-          return;
-        }
         const container = document.getElementById('pkgListContainer');
-        if (container) container.innerHTML = '<div class="package-search-state">Searching installed and online packages…</div>';
+        if (container) container.innerHTML = '<div style="text-align:center; padding:22px; color:var(--text-dim); font-size:12px;">Searching catalog...</div>';
         try {
-          const response = await fetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(term)}`);
+          const response = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(term || '*')}`);
           const data = await response.json();
-          if (requestId !== pkgSearchRequestId || term !== (document.getElementById('pkgSearchInput')?.value || '').trim()) return;
+          if (requestId !== _pkgListReqId) return;
           if (!response.ok || data.status !== 'ok') throw new Error(data.message || 'Package search failed');
-          renderPackagesList(data.packages || []);
+          cachedSearchPkgs = data.packages || [];
+          renderAvailablePackagesList(cachedSearchPkgs);
         } catch (error) {
-          if (requestId !== pkgSearchRequestId) return;
-          if (container) container.innerHTML = `<div class="package-search-state is-error">Package search failed: ${escapeHtml(error.message)}</div>`;
+          if (requestId !== _pkgListReqId) return;
+          if (container) container.innerHTML = `<div style="text-align:center; padding:22px; color:#ef4444; font-size:12px;">Search failed: ${escapeHtml(error.message)}</div>`;
         }
       }, 250);
     }
 
-    async function updatePackageRepositories() {
-      const btn = document.getElementById('btnUpdatePkgs');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'UPDATING CACHE...';
+    let _pkgProgressRunId = 0;
+
+    function stopPkgProgressPolling() {
+      _pkgProgressRunId++;
+      if (_pkgProgressTimer) {
+        clearInterval(_pkgProgressTimer);
+        _pkgProgressTimer = null;
       }
+    }
+
+    function startPkgProgressPolling(onProgress) {
+      stopPkgProgressPolling();
+      const myRunId = _pkgProgressRunId;
+      let smoothPct = 8;
+      _pkgProgressTimer = setInterval(async () => {
+        if (myRunId !== _pkgProgressRunId) return;
+        try {
+          const r = await apiFetch('/cgi-bin/packages?action=progress');
+          if (myRunId !== _pkgProgressRunId || !r.ok) return;
+          const d = await r.json();
+          if (myRunId !== _pkgProgressRunId) return;
+          if (d && d.status === 'ok' && d.active) {
+            smoothPct = Math.max(smoothPct, Math.min(95, Number(d.pct || smoothPct)));
+            if (smoothPct < 90) smoothPct = Math.min(90, smoothPct + 2);
+            onProgress(smoothPct, d.line || '');
+          } else if (smoothPct < 88) {
+            smoothPct += 4;
+            onProgress(smoothPct, '');
+          }
+        } catch (e) {
+          if (myRunId !== _pkgProgressRunId) return;
+          if (smoothPct < 85) {
+            smoothPct += 3;
+            onProgress(smoothPct, '');
+          }
+        }
+      }, 280);
+    }
+
+    async function runInlinePkgUpdate() {
+      if (_pkgMutationInflight) {
+        showToast('Another package operation is already in progress.', 'warning');
+        return;
+      }
+      _pkgMutationInflight = true;
+      const drawer = document.getElementById('pkgUpdateDrawer');
+      const fill = document.getElementById('pkgUpdateProgressFill');
+      const live = document.getElementById('pkgUpdateLiveLine');
+      const sub = document.getElementById('pkgUpdateSubText');
+      if (drawer) drawer.style.display = 'flex';
+      if (fill) fill.style.width = '10%';
+      if (live) live.textContent = 'Connecting to repositories...';
+      if (sub) sub.textContent = 'Updating package lists...';
+
+      startPkgProgressPolling((pct, line) => {
+        if (fill) fill.style.width = `${pct}%`;
+        if (live && line) live.textContent = line;
+      });
 
       try {
-        const res = await fetch('/cgi-bin/packages?action=update');
+        const res = await apiFetch('/cgi-bin/packages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'update' })
+        });
         const data = await res.json();
-        showToast(data.message || (data.status === 'ok' ? 'Package repositories updated successfully!' : 'Update failed.'), data.status === 'ok' ? 'success' : 'error');
+        stopPkgProgressPolling();
+        const ok = data && data.status === 'ok';
+        if (fill) fill.style.width = ok ? '100%' : '0%';
+        if (live) live.textContent = ok ? 'Repository lists updated.' : ((data && data.message) || 'Update failed.');
+        if (sub) sub.textContent = ok ? 'Repositories up to date' : 'Update failed';
+        showToast((data && data.message) || (ok ? 'Repositories updated' : 'Update failed'), ok ? 'success' : 'error');
+        cachedSearchPkgs = [];
         await fetchPackages();
       } catch (e) {
+        stopPkgProgressPolling();
+        if (live) live.textContent = 'Error: ' + e.message;
+        if (sub) sub.textContent = 'Update failed';
         showToast('Repository update failed: ' + e.message, 'error');
       } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = 'UPDATE REPOSITORIES';
-        }
+        stopPkgProgressPolling();
+        _pkgMutationInflight = false;
       }
+    }
+
+    async function runInlinePkgUpgrade() {
+      if (_pkgMutationInflight) {
+        showToast('Another package operation is already in progress.', 'warning');
+        return;
+      }
+      _pkgMutationInflight = true;
+      const drawer = document.getElementById('pkgUpgradeDrawer');
+      const fill = document.getElementById('pkgUpgradeProgressFill');
+      const live = document.getElementById('pkgUpgradeLiveLine');
+      const sub = document.getElementById('pkgUpgradeSubText');
+      if (drawer) drawer.style.display = 'flex';
+      if (fill) fill.style.width = '10%';
+      if (live) live.textContent = 'Checking upgradable packages...';
+      if (sub) sub.textContent = 'Upgrading packages...';
+
+      startPkgProgressPolling((pct, line) => {
+        if (fill) fill.style.width = `${pct}%`;
+        if (live && line) live.textContent = line;
+      });
+
+      try {
+        const res = await apiFetch('/cgi-bin/packages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'upgrade', pkg: '' })
+        });
+        const data = await res.json();
+        stopPkgProgressPolling();
+        const ok = data && data.status === 'ok';
+        if (fill) fill.style.width = ok ? '100%' : '0%';
+        if (live) live.textContent = ok ? 'All upgradable packages processed.' : ((data && data.message) || 'Upgrade failed.');
+        if (sub) sub.textContent = ok ? 'Packages upgraded' : 'Upgrade failed';
+        showToast((data && data.message) || (ok ? 'Packages upgraded' : 'Upgrade failed'), ok ? 'success' : 'error');
+        await fetchDiscoveredIntegrations(true);
+        await fetchPackages();
+      } catch (e) {
+        stopPkgProgressPolling();
+        if (live) live.textContent = 'Error: ' + e.message;
+        if (sub) sub.textContent = 'Upgrade failed';
+        showToast('Upgrade error: ' + e.message, 'error');
+      } finally {
+        stopPkgProgressPolling();
+        _pkgMutationInflight = false;
+      }
+    }
+
+    async function updatePackageRepositories() {
+      return runInlinePkgUpdate();
     }
 
     async function installPackage(pkgName) {
-      if (!pkgName) return;
-      if (!(await customConfirm(`Install package "${pkgName}" on router gateway?`, 'Install Package', 'Install'))) return;
-
-      const container = document.getElementById('pkgListContainer');
-      if (container) {
-        container.innerHTML = `<div style="text-align:center; padding:30px; color:#38bdf8; font-size:12px; font-family:var(--font-mono);">Installing "${escapeHtml(pkgName)}" via APK package manager... Please wait.</div>`;
+      if (!pkgName || _pkgMutationInflight) {
+        if (_pkgMutationInflight) showToast('Another package operation is already in progress.', 'warning');
+        return;
+      }
+      const pre = _pkgPreflightCache[pkgName] || null;
+      if (pre && pre.fits === false) {
+        const confirmed = await customConfirm(
+          `Low storage warning for "${pkgName}". Continue install?`,
+          'Low Storage Warning',
+          'Try Anyway',
+          true
+        );
+        if (!confirmed) return;
       }
 
+      _pkgMutationInflight = true;
+      window._pkgInstallingName = pkgName;
+      window._pkgInstallPct = 8;
+      if (window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
+        renderPkgDetailView(pkgName);
+        updatePkgPlayRing(pkgName, 8);
+      }
+
+      startPkgProgressPolling((pct, line) => {
+        if (window._pkgInstallingName !== pkgName) return;
+        updatePkgPlayRing(pkgName, pct);
+        const sub = document.getElementById('pkgDetailStatusSub');
+        if (sub && line) sub.textContent = line;
+      });
+
       try {
-        const res = await fetch(`/cgi-bin/packages?action=install&package=${encodeURIComponent(pkgName)}`);
+        const res = await apiFetch('/cgi-bin/packages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'install', pkg: pkgName })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        showToast(data.message || (data.status === 'ok' ? `Package "${pkgName}" installed successfully!` : 'Installation failed.'), data.status === 'ok' ? 'success' : 'error');
+        stopPkgProgressPolling();
+        const ok = data && data.status === 'ok';
+        if (ok) updatePkgPlayRing(pkgName, 100);
+        showToast((data && data.message) || (ok ? `Package "${pkgName}" installed successfully!` : 'Installation failed.'), ok ? 'success' : 'error');
+        window._pkgInstallingName = null;
+        window._pkgInstallPct = 0;
+        await fetchDiscoveredIntegrations(true);
+        cachedSearchPkgs = (cachedSearchPkgs || []).map(x => (x && x.name === pkgName) ? { ...x, installed: ok } : x);
         await fetchPackages();
+        if (window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
+          renderPkgDetailView(pkgName);
+          if (ok) loadPkgDetailMetadata(pkgName);
+        }
       } catch (e) {
+        stopPkgProgressPolling();
+        window._pkgInstallingName = null;
+        window._pkgInstallPct = 0;
         showToast('Install error: ' + e.message, 'error');
-        await fetchPackages();
+        if (window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
+          renderPkgDetailView(pkgName);
+        }
+      } finally {
+        stopPkgProgressPolling();
+        window._pkgInstallingName = null;
+        _pkgMutationInflight = false;
       }
     }
 
-    async function installPackageDirect() {
-      const input = document.getElementById('pkgDirectInstallInput');
-      if (!input || !input.value.trim()) return;
-      const pkg = input.value.trim();
-      input.value = '';
-      await installPackage(pkg);
-    }
-
-    async function uninstallPackage(pkgName) {
-      if (!pkgName) return;
-      if (!(await customConfirm(`Are you sure you want to uninstall "${pkgName}" and remove it from router flash memory?`, 'Uninstall Package', 'Uninstall', true))) return;
-
-      const container = document.getElementById('pkgListContainer');
-      if (container) {
-        container.innerHTML = `<div style="text-align:center; padding:30px; color:#ef4444; font-size:12px; font-family:var(--font-mono);">Removing "${escapeHtml(pkgName)}"... Please wait.</div>`;
+    async function uninstallPackage(pkgName, knownSizeBytes = 0) {
+      if (!pkgName || _pkgMutationInflight) {
+        if (_pkgMutationInflight) showToast('Another package operation is already in progress.', 'warning');
+        return false;
       }
+      let sz = Number(knownSizeBytes || 0);
+      if (!sz && Array.isArray(cachedInstalledPkgs)) {
+        const hit = cachedInstalledPkgs.find(x => x && x.name === pkgName);
+        if (hit && hit.size_bytes) sz = Number(hit.size_bytes);
+      }
+      const paragraphs = [
+        `Uninstall "${pkgName}" and stop any related background service?`
+      ];
+      if (sz > 0) paragraphs.push(`Flash Space Freed: +${formatBytesCompact(sz)} (plus any unused dependencies)`);
+      if (!(await customConfirm(
+        `Uninstall "${pkgName}"?`,
+        'Uninstall Package',
+        'Uninstall',
+        true,
+        { paragraphs }
+      ))) return false;
+      _pkgMutationInflight = true;
+
+      const detSub = document.getElementById('pkgDetailStatusSub');
+      if (detSub) detSub.textContent = `Removing "${pkgName}"...`;
 
       try {
-        const res = await fetch(`/cgi-bin/packages?action=remove&package=${encodeURIComponent(pkgName)}`);
+        const res = await apiFetch('/cgi-bin/packages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'remove', pkg: pkgName })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        showToast(data.message || (data.status === 'ok' ? `Package "${pkgName}" uninstalled successfully!` : 'Removal failed.'), data.status === 'ok' ? 'success' : 'error');
+        const ok = Boolean(data && data.status === 'ok');
+        showToast((data && data.message) || (ok ? `Package "${pkgName}" uninstalled successfully!` : 'Removal failed.'), ok ? 'success' : 'error');
+        delete _pkgInspectCache[pkgName];
+        await fetchDiscoveredIntegrations(true);
         await fetchPackages();
+        if (ok && window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
+          closePkgSubView(true);
+        }
+        return ok;
       } catch (e) {
         showToast('Uninstall error: ' + e.message, 'error');
-        await fetchPackages();
+        return false;
+      } finally {
+        _pkgMutationInflight = false;
       }
     }
 
@@ -20519,7 +22592,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           : '<span class="mn-pill mn-pill-good">Custom</span>';
         const act = r.kind === 'primary'
           ? '<span style="font-size:10.5px; color:var(--text-dim);">Auto</span>'
-          : `<button type="button" class="round-action-btn" title="Remove route" onclick="removeTsCustomRoute('${escapeHtml(r.cidr)}')" style="width:26px; height:26px; min-width:26px; color:#ef4444;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>`;
+          : `<button type="button" class="round-action-btn" title="Remove route" data-cidr="${escapeHtml(r.cidr)}" onclick="removeTsCustomRoute(this.dataset.cidr)" style="width:26px; height:26px; min-width:26px; color:#ef4444;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>`;
         return `
           <tr>
             <td style="font-family:var(--font-mono); font-weight:700;">${escapeHtml(r.cidr)}</td>
@@ -20662,8 +22735,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               ${routeLine}
             </div>
             <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
-              ${isOnline && pIp !== '--' ? `<button type="button" class="round-action-btn" title="Ping peer over Tailscale" onclick="pingTailscalePeer('${escapeHtml(pIp)}', '${escapeHtml(pName)}')" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>` : ''}
-              ${pIp !== '--' ? `<button type="button" class="round-action-btn" title="Copy Peer IP" onclick="navigator.clipboard?.writeText('${escapeHtml(pIp)}'); if(typeof showToast==='function')showToast('Copied ${escapeHtml(pIp)}','success');" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}
+              ${isOnline && pIp !== '--' ? `<button type="button" class="round-action-btn" title="Ping peer over Tailscale" data-ip="${escapeHtml(pIp)}" data-name="${escapeHtml(pName)}" onclick="pingTailscalePeer(this.dataset.ip, this.dataset.name)" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>` : ''}
+              ${pIp !== '--' ? `<button type="button" class="round-action-btn" title="Copy Peer IP" data-copy="${escapeHtml(pIp)}" onclick="navigator.clipboard?.writeText(this.dataset.copy||''); if(typeof showToast==='function')showToast('Copied '+(this.dataset.copy||''),'success');" style="width:28px; height:28px; min-width:28px;"><svg viewBox="0 0 24 24" style="width:13px; height:13px;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}
               <span class="mn-pill ${isOnline ? 'mn-pill-good' : 'mn-pill-neutral'}">${isOnline ? 'Online' : 'Offline'}</span>
             </div>
           </div>
@@ -20689,9 +22762,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
+    function setTailscaleLoading(loading) {
+      const ov = document.getElementById('tsLoadingOverlay');
+      const wrap = document.getElementById('tsContentWrap');
+      if (ov) ov.classList.toggle('is-hidden', !loading);
+      if (wrap) wrap.style.display = loading ? 'none' : '';
+    }
+
     let _tsInflightFetch = null;
     async function fetchTailscale() {
       if (_tsInflightFetch) return _tsInflightFetch;
+      const showLoader = !window._lastTailscaleData;
+      if (showLoader) setTailscaleLoading(true);
       _tsInflightFetch = (async () => {
       try {
         const res = await apiFetch('/cgi-bin/tailscale');
@@ -20889,6 +22971,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (badge) { badge.className = 'card-badge'; badge.innerText = 'OFFLINE'; }
         applyTailscaleControlsAvailability(false);
       } finally {
+        setTailscaleLoading(false);
         _tsInflightFetch = null;
       }
       })();
@@ -21836,12 +23919,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const btn = document.getElementById('btnConfirmFactoryReset');
       if (!overlay || !btn) return;
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          overlay.classList.add('active');
-        });
-      });
+      openModalOverlay(overlay);
       _factoryResetCountdown = 10;
       btn.disabled = true;
       btn.style.cursor = 'not-allowed';
@@ -21867,15 +23945,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function closeFactoryResetModal() {
       clearInterval(_factoryResetTimer);
-      const overlay = document.getElementById('factoryResetModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        setTimeout(() => {
-          if (!overlay.classList.contains('active')) {
-            overlay.style.display = 'none';
-          }
-        }, 220);
-      }
+      closeModalOverlay(document.getElementById('factoryResetModalOverlay'));
     }
 
     async function executeFactoryReset() {
@@ -22012,17 +24082,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }
 
         const cleanup = () => {
-          modal.style.display = 'none';
           okBtn.onclick = null;
           cancelBtn.onclick = null;
           modal.onclick = null;
+          closeModalOverlay(modal);
         };
 
         okBtn.onclick = () => { cleanup(); resolve(true); };
         cancelBtn.onclick = () => { cleanup(); resolve(false); };
         modal.onclick = (e) => { if (e.target === modal) { cleanup(); resolve(false); } };
 
-        modal.style.display = 'flex';
+        openModalOverlay(modal);
       });
     }
 
@@ -22062,11 +24132,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }
 
         const cleanup = () => {
-          modal.style.display = 'none';
           okBtn.onclick = null;
           cancelBtn.onclick = null;
           modal.onclick = null;
           if (inpEl) inpEl.onkeydown = null;
+          closeModalOverlay(modal);
         };
 
         okBtn.onclick = () => { const v = inpEl ? inpEl.value : ''; cleanup(); resolve(v); };
@@ -22079,7 +24149,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           };
         }
 
-        modal.style.display = 'flex';
+        openModalOverlay(modal);
       });
     }
 
@@ -22142,8 +24212,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (footer) footer.style.display = 'flex';
       if (prog) prog.style.display = 'none';
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
     }
 
     function closeFirmwareFlashModal() {
@@ -22151,11 +24220,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         showToast('Firmware upgrade in progress. Please do not close.', 'warning');
         return;
       }
-      const overlay = document.getElementById('firmwareFlashModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        setTimeout(() => { overlay.style.display = 'none'; }, 200);
-      }
+      closeModalOverlay(document.getElementById('firmwareFlashModalOverlay'));
     }
 
     function openRamBootModal(data) {
@@ -22173,16 +24238,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (itbLink) itbLink.href = d.itb_url || '#';
       if (itbSize) itbSize.textContent = d.itb_size ? ((d.itb_size / 1048576).toFixed(2) + ' MB') : '--';
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
     }
 
     function closeRamBootModal() {
-      const overlay = document.getElementById('ramBootModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        setTimeout(() => { overlay.style.display = 'none'; }, 200);
-      }
+      closeModalOverlay(document.getElementById('ramBootModalOverlay'));
     }
 
     async function executeDirectRamBoot() {
@@ -22193,13 +24253,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       try {
-        showToast('Configuring U-Boot bootcmd for Safe RAM Boot...', 'info');
-        await apiFetch('/cgi-bin/update?action=ram_boot');
+        showToast('Checking bootloader RAM-boot capability...', 'info');
+        const res = await apiFetch('/cgi-bin/update?action=ram_boot', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!data || data.status !== 'ok' || data.supported !== true) {
+          const msg = (data && data.message) || 'Direct automated RAM boot from WebUI is not supported on this board; use serial U-Boot TFTP recovery.';
+          showToast(msg, 'warning');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Use Serial TFTP Recovery';
+          }
+          return;
+        }
 
         showToast('Safe RAM Boot configured! Rebooting router into RAM mode...', 'success');
 
-        // Trigger reboot
-        await apiFetch('/cgi-bin/update?action=ram_boot_reboot').catch(() => {});
+        // Trigger reboot only when staged successfully
+        await apiFetch('/cgi-bin/update?action=ram_boot_reboot', { method: 'POST' }).catch(() => {});
 
         setTimeout(() => {
           closeRamBootModal();
@@ -22259,7 +24329,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       // 1. Trigger background OTA worker via CGI
       try {
-        await apiFetch('/cgi-bin/update?action=' + (isClean ? 'flash_clean' : 'flash'));
+        await apiFetch('/cgi-bin/update?action=' + (isClean ? 'flash_clean' : 'flash'), { method: 'POST' });
       } catch (e) {}
 
       // 2. Poll /cgi-bin/update?action=status every 1000ms
@@ -22344,20 +24414,110 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function toggleAutoUpdate(enabled) {
+      const chk = document.getElementById('autoUpdateToggle');
       try {
-        const res = await apiFetch(`/cgi-bin/update?action=set_auto_update&enabled=${enabled ? 1 : 0}`);
+        const res = await apiFetch(`/cgi-bin/update?action=set_auto_update&enabled=${enabled ? 1 : 0}`, { method: 'POST' });
         const data = await res.json();
         if (data && data.status === 'ok') {
           showToast(enabled ? 'Auto update enabled' : 'Auto update disabled', 'info');
           localStorage.setItem('maxnet_auto_update', enabled ? '1' : '0');
+          return;
         }
+        if (chk) chk.checked = !enabled;
+        showToast((data && data.message) || 'Failed to update auto-update setting', 'error');
       } catch (e) {
+        if (chk) chk.checked = !enabled;
         showToast('Failed to update auto-update setting', 'error');
       }
     }
     window.toggleAutoUpdate = toggleAutoUpdate;
 
-    async function checkLatestFirmwareUpdate() {
+    let _betaWarnTimer = null;
+    let _betaWarnCountdown = 10;
+
+    function openBetaWarningModal() {
+      const overlay = document.getElementById('betaWarningModalOverlay');
+      const btn = document.getElementById('btnConfirmBetaEnable');
+      const chk = document.getElementById('betaTesterToggle');
+      if (chk) chk.checked = false;
+      if (!overlay || !btn) return;
+
+      _betaWarnCountdown = 10;
+      btn.disabled = true;
+      btn.style.cursor = 'not-allowed';
+      btn.style.background = 'rgba(239,68,68,0.2)';
+      btn.style.color = 'rgba(255,255,255,0.45)';
+      btn.textContent = `Continue (${_betaWarnCountdown}s)`;
+
+      openModalOverlay(overlay);
+      clearInterval(_betaWarnTimer);
+      _betaWarnTimer = setInterval(() => {
+        _betaWarnCountdown--;
+        if (_betaWarnCountdown > 0) {
+          btn.textContent = `Continue (${_betaWarnCountdown}s)`;
+        } else {
+          clearInterval(_betaWarnTimer);
+          _betaWarnTimer = null;
+          btn.disabled = false;
+          btn.style.cursor = 'pointer';
+          btn.style.background = '#ef4444';
+          btn.style.color = '#ffffff';
+          btn.textContent = 'Continue';
+        }
+      }, 1000);
+    }
+
+    function closeBetaWarningModal() {
+      clearInterval(_betaWarnTimer);
+      _betaWarnTimer = null;
+      const chk = document.getElementById('betaTesterToggle');
+      if (chk && (!window._lastFirmwareUpdateData || !window._lastFirmwareUpdateData.beta_enabled)) {
+        chk.checked = false;
+      }
+      closeModalOverlay(document.getElementById('betaWarningModalOverlay'));
+    }
+
+    async function confirmBetaTesterEnable() {
+      if (_betaWarnCountdown > 0) return;
+      clearInterval(_betaWarnTimer);
+      _betaWarnTimer = null;
+      closeModalOverlay(document.getElementById('betaWarningModalOverlay'));
+      await applyBetaTesterChannel(true);
+    }
+
+    async function applyBetaTesterChannel(enabled) {
+      const ch = enabled ? 'beta' : 'stable';
+      const chk = document.getElementById('betaTesterToggle');
+      try {
+        const res = await apiFetch(`/cgi-bin/update?action=set_channel&channel=${encodeURIComponent(ch)}`, { method: 'POST' });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (chk) chk.checked = !!enabled;
+          if (window._lastFirmwareUpdateData) window._lastFirmwareUpdateData.beta_enabled = !!enabled;
+          showToast(enabled ? 'Beta Tester mode enabled (high risk)' : 'Switched to Stable public release channel', enabled ? 'warning' : 'success');
+          checkLatestFirmwareUpdate(true);
+        } else {
+          if (chk) chk.checked = !enabled;
+          showToast((data && data.message) || 'Failed to switch update channel', 'error');
+        }
+      } catch (e) {
+        if (chk) chk.checked = !enabled;
+        showToast('Failed to switch update channel', 'error');
+      }
+    }
+
+    async function toggleBetaTesterChannel(enabled) {
+      if (enabled) {
+        openBetaWarningModal();
+        return;
+      }
+      await applyBetaTesterChannel(false);
+    }
+    window.toggleBetaTesterChannel = toggleBetaTesterChannel;
+    window.closeBetaWarningModal = closeBetaWarningModal;
+    window.confirmBetaTesterEnable = confirmBetaTesterEnable;
+
+    async function checkLatestFirmwareUpdate(force = false) {
       const btn = document.getElementById('btnCheckUpdate');
       const icon = document.getElementById('iconCheckUpdate');
       const btnPage = document.getElementById('btnCheckFwPage');
@@ -22376,7 +24536,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         let updateAvailable = false;
         let updateData = null;
         try {
-          const res = await apiFetch('/cgi-bin/update');
+          const url = force ? '/cgi-bin/update?force=1' : '/cgi-bin/update';
+          const res = await apiFetch(url);
           const data = await res.json();
           if (data && (data.status === 'update_available' || data.is_update === 1 || data.is_update === true)) {
             updateAvailable = true;
@@ -22395,10 +24556,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           _lastFirmwareUpdateData = updateData;
           window._lastFirmwareUpdateData = updateData;
 
-          // Sync auto update toggle if present
+          // Sync auto update toggle (defaults enabled unless router explicitly disabled with "0")
           const autoUpdToggle = document.getElementById('autoUpdateToggle');
-          if (autoUpdToggle && updateData && typeof updateData.auto_update === 'boolean') {
-            autoUpdToggle.checked = updateData.auto_update;
+          if (autoUpdToggle) {
+            const serverAuto = (updateData && typeof updateData.auto_update === 'boolean') ? updateData.auto_update : (localStorage.getItem('maxnet_auto_update') !== '0');
+            autoUpdToggle.checked = serverAuto;
+          }
+          const betaToggle = document.getElementById('betaTesterToggle');
+          if (betaToggle && updateData && typeof updateData.beta_enabled === 'boolean') {
+            betaToggle.checked = updateData.beta_enabled;
+          }
+          const chanBadge = document.getElementById('fwChannelBadge');
+          if (chanBadge && updateData) {
+            const isBetaBuild = Boolean(updateData.is_beta || updateData.channel === 'beta');
+            chanBadge.textContent = isBetaBuild ? 'BETA BUILD' : 'NEW RELEASE';
+            chanBadge.style.background = isBetaBuild ? '#f59e0b' : '#0284c7';
           }
 
           // Populate dedicated acc-firmware panel if present
@@ -22571,21 +24743,26 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       _manualFwVerification.ext = true;
 
-      // 2. Read first 64KB for FIT Header (0xd00dfeed) & Model compatibility
+      // 2. Read first 64KB for FIT Header (0xd00dfeed) OR OpenWrt sysupgrade tar ("ustar" at offset 257)
       try {
         const headerBlob = file.slice(0, 65536);
         const headerBuf = await headerBlob.arrayBuffer();
         const dv = new DataView(headerBuf);
         const magic = dv.byteLength >= 4 ? dv.getUint32(0, false) : 0;
         const isFit = (magic === 0xd00dfeed || magic === 0xedfe0dd0);
+        let isTar = false;
+        if (headerBuf.byteLength >= 263) {
+          const bytes = new Uint8Array(headerBuf, 257, 5);
+          isTar = (bytes[0] === 0x75 && bytes[1] === 0x73 && bytes[2] === 0x74 && bytes[3] === 0x61 && bytes[4] === 0x72);
+        }
 
-        if (!isFit) {
+        if (!isFit && !isTar) {
           if (checkIcon) {
             checkIcon.style.background = 'rgba(239,68,68,0.18)';
             checkIcon.innerHTML = crossSvg;
           }
-          if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Invalid image: FIT header missing</span>`;
-          showToast('Image does not have valid 0xd00dfeed FIT header', 'error');
+          if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Invalid firmware image header</span>`;
+          showToast('Image does not have a valid FIT or sysupgrade tar header', 'error');
           return;
         }
         _manualFwVerification.magic = true;
@@ -22607,7 +24784,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         _manualFwVerification.hashHex = hashHex || 'calculated';
         _manualFwVerification.sha = true;
 
-        // Verified! Show green tick and Update Now button
+        // Verification checks passed; show ready indicator and enable UPDATE NOW
         if (checkIcon) {
           checkIcon.style.background = 'rgba(16,185,129,0.15)';
           checkIcon.innerHTML = tickSvg;
@@ -22615,11 +24792,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }
         const sizeMb = (file.size / 1048576).toFixed(2);
         if (dispSub) {
-          dispSub.innerHTML = `<span style="color:#10b981; font-weight:600;">Verified:</span> ${escapeHtml(file.name)} (${sizeMb} MB)`;
+          dispSub.innerHTML = `<span style="color:#10b981; font-weight:600;">Verified (.bin):</span> ${escapeHtml(file.name)} (${sizeMb} MB)`;
         }
         if (actionBox) actionBox.style.display = 'block';
 
-        showToast('Firmware image verified! Ready to flash.', 'success');
+        showToast('Firmware verified! Click UPDATE NOW to flash.', 'success');
       } catch (err) {
         if (checkIcon) {
           checkIcon.style.background = 'rgba(239,68,68,0.18)';
@@ -22674,7 +24851,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const chgEl = document.getElementById('flashUpdateChangelog');
       if (titleEl) titleEl.textContent = 'Manual Firmware Flash';
       if (chgEl) {
-        chgEl.textContent = `Target File: ${_selectedManualFwFile.name}\nSize: ${(_selectedManualFwFile.size / 1048576).toFixed(2)} MB\nSHA-256 Digest: ${_manualFwVerification.hashHex}\nFormat: Flattened Image Tree (0xd00dfeed FIT)\nStatus: All verification checks passed.`;
+        chgEl.textContent = `Target File: ${_selectedManualFwFile.name}\nSize: ${(_selectedManualFwFile.size / 1048576).toFixed(2)} MB\nSHA-256 Digest: ${_manualFwVerification.hashHex}\nStatus: Image header verified; sysupgrade -T will verify target hardware before flashing.`;
       }
 
       const content = document.getElementById('flashModalContent');
@@ -22685,8 +24862,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (footer) footer.style.display = 'flex';
       if (prog) prog.style.display = 'none';
 
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
     }
 
     function executeManualUploadAndFlash(isClean = false) {
@@ -22694,7 +24870,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         showToast('No firmware file selected for flash', 'error');
         return;
       }
-
       _isFlashingActive = true;
       const content = document.getElementById('flashModalContent');
       const footer = document.getElementById('flashModalFooter');
@@ -22709,7 +24884,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (prog) prog.style.display = 'flex';
 
       if (pTitle) pTitle.textContent = isClean ? 'Uploading & Clean Flashing...' : 'Uploading Firmware...';
-      if (pDesc) pDesc.textContent = 'Streaming verified binary directly into router RAM...';
+      if (pDesc) pDesc.textContent = 'Streaming verified firmware directly into router RAM...';
       if (pBar) {
         pBar.style.width = '2%';
         pBar.style.background = '#38bdf8';
@@ -23167,7 +25342,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         box.innerHTML = `
           <div>Channel ${escapeHtml(pendingBlock.channel)} cannot operate at 160 MHz under country ${escapeHtml(cc)}. Your fixed channel was kept at 80 MHz.</div>
           <div class="he160-inline-actions">
-            ${hasRec ? `<button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('${escapeHtml(recCh)}')">Switch to Channel ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
+            ${hasRec ? `<button type="button" class="he160-quick-btn" data-ch="${escapeHtml(recCh)}" onclick="switchChannelAndEnableHe160(this.dataset.ch)">Switch to Channel ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
             <button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('auto')">Use Auto &amp; Enable HE160</button>
           </div>
         `;
@@ -23176,6 +25351,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       if (diag && diag.dfs_cac_active) {
         if (subEl) subEl.textContent = `DFS CAC check in progress (${Number(diag.dfs_cac_left || 0)}s left of ${Number(diag.dfs_cac_seconds || 60)}s).`;
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+
+      if (diag && (diag.status_code === 'APSTA_BACKHAUL_160' || diag.status_code === 'APSTA_DFS_CAC_GUARD')) {
+        if (subEl) subEl.textContent = diag.fallback_reason || diag.status_message || '5 GHz backhaul linked at 160 MHz; local Repeater AP operates at 80 MHz to prevent DFS CAC disconnects.';
         box.style.display = 'none';
         box.innerHTML = '';
         return;
@@ -23217,7 +25399,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         box.innerHTML = `
           <div>Channel ${escapeHtml(ch)} supports max 80 MHz in ${escapeHtml(cc)}. Switch to Channel ${escapeHtml(recCh)} or Auto to use HE160.</div>
           <div class="he160-inline-actions">
-            ${eff.channels160.includes(recCh) ? `<button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('${escapeHtml(recCh)}')">Switch to Ch ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
+            ${eff.channels160.includes(recCh) ? `<button type="button" class="he160-quick-btn" data-ch="${escapeHtml(recCh)}" onclick="switchChannelAndEnableHe160(this.dataset.ch)">Switch to Ch ${escapeHtml(recCh)} &amp; Enable HE160</button>` : ''}
             <button type="button" class="he160-quick-btn" onclick="switchChannelAndEnableHe160('auto')">Use Auto &amp; Enable HE160</button>
           </div>
         `;
@@ -24166,8 +26348,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (s === 'COMPLETED') return { text: 'Authenticated • Acquiring IP from upstream router...', pct: 85 };
       if (s === '4WAY_HANDSHAKE' || s === 'GROUP_HANDSHAKE') return { text: 'Verifying Wi-Fi passphrase...', pct: 62 };
       if (s === 'ASSOCIATED' || s === 'ASSOCIATING' || s === 'AUTHENTICATING') return { text: 'Associating with upstream access point...', pct: 44 };
-      if (s === 'SCANNING') return { text: 'Locating upstream Wi-Fi channel...', pct: 25 };
-      return { text: tries > 2 ? 'Negotiating uplink link & DHCP lease...' : 'Applying wireless radio configuration...', pct: Math.min(78, 18 + tries * 6) };
+      if (s === 'SCANNING') return { text: tries > 10 ? 'Waiting for upstream AP (DFS check / channel beacon)...' : 'Locating upstream Wi-Fi channel...', pct: Math.min(40, 25 + Math.floor(tries / 2)) };
+      return { text: tries > 2 ? 'Negotiating uplink link & DHCP lease...' : 'Applying wireless radio configuration...', pct: Math.min(78, 18 + tries * 4) };
     }
 
     function retryLastRepeaterConnect() {
@@ -24185,7 +26367,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const redirectIp = st.redirect_ip || (st.subnet_shifted ? st.new_lan_ip : '');
         if (redirectIp && redirectIp !== window.location.hostname) {
           stopRepeaterStatusPolling();
-          showToast(`Connected to ${targetSsid || 'uplink'}! Moving management UI to http://${redirectIp}`, 'info', 8000);
+          showToast(`Connected to ${targetSsid || 'uplink'}! Moving management UI to ${window.location.protocol}//${redirectIp}`, 'info', 8000);
           waitForRouterReachableAndRedirect(redirectIp, '#setting=acc-operation-mode');
           return;
         }
@@ -24201,7 +26383,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (typeof loadOperationModePage === 'function') loadOperationModePage();
           return;
         }
-        if (tries >= 24) {
+        if (tries >= 40) {
           stopRepeaterStatusPolling();
           if (typeof loadOperationModePage === 'function') loadOperationModePage();
         }
@@ -24502,8 +26684,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       _repeaterProto = (_opModeState && _opModeState.wwan && _opModeState.wwan.proto) || 'dhcp';
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
       if (isHiddenNetwork && targetSsid) {
         setTimeout(() => targetSsid.focus(), 60);
       } else if (isEnc && targetKey) {
@@ -24512,11 +26693,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function closeRepeaterConnectModal() {
-      const overlay = document.getElementById('repeaterConnectModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        overlay.style.display = 'none';
-      }
+      closeModalOverlay(document.getElementById('repeaterConnectModalOverlay'));
     }
 
     function setRepeaterProto(proto) {
@@ -24687,8 +26864,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (!data || data.status !== 'ok') return;
 
         const g = data.reset_gestures || {};
+        const q = data.led_quiet || { enabled: false, start: '23:00', end: '06:00' };
         _cachedHwGestures = {
           led_profile: data.led_profile || 'auto',
+          led_quiet: { enabled: !!q.enabled, start: q.start || '23:00', end: q.end || '06:00' },
           press_10s: g.press_10s || 'factory_reset',
           single_click: g.single_click || 'disabled',
           double_click: g.double_click || 'toggle_ap_mode',
@@ -24700,6 +26879,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         const dispProf = document.getElementById('disp_led_profile');
         if (dispProf) dispProf.textContent = formatLedProfileLabel(_cachedHwGestures.led_profile);
+
+        const dispQuiet = document.getElementById('disp_led_quiet_hours');
+        if (dispQuiet) {
+          dispQuiet.textContent = _cachedHwGestures.led_quiet.enabled
+            ? `Active daily ${_cachedHwGestures.led_quiet.start} - ${_cachedHwGestures.led_quiet.end}`
+            : 'Disabled • LEDs active 24/7';
+        }
 
         const badge = document.getElementById('ledStatusBadge');
         if (badge) badge.textContent = (_cachedHwGestures.led_profile !== 'auto') ? _cachedHwGestures.led_profile.toUpperCase() : ((data.led_auto !== false) ? 'AUTOMATIC' : 'MANUAL');
@@ -24752,8 +26938,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!overlay || !listEl) return;
 
       listEl.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text-dim); font-size:12px; font-family:var(--font-mono);"><span class="m-spinner" style="width:14px;height:14px;display:inline-block;vertical-align:middle;margin-right:6px;"></span> Reading DHCP history ledger...</div>';
-      overlay.style.display = 'flex';
-      requestAnimationFrame(() => overlay.classList.add('active'));
+      openModalOverlay(overlay);
 
       try {
         const res = await fetch('/cgi-bin/hardware_gestures?action=get_dhcp_history');
@@ -24785,7 +26970,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                   <span class="card-badge sky" style="font-size:9px; font-weight:700;">${escapeHtml(ip)}</span>
                 </div>
                 <div class="setting-label-sub" style="font-size:10.5px; margin-top:2px;">
-                  MAC: ${mac} &bull; First: ${firstSeen} &bull; Last: ${lastSeen}
+                  MAC: ${escapeHtml(mac)} &bull; First: ${escapeHtml(firstSeen)} &bull; Last: ${escapeHtml(lastSeen)}
                 </div>
               </div>
               <div style="text-align:right; flex-shrink:0;">
@@ -24801,17 +26986,13 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function closeDhcpHistoryModal() {
-      const overlay = document.getElementById('dhcpHistoryModalOverlay');
-      if (overlay) {
-        overlay.classList.remove('active');
-        overlay.style.display = 'none';
-      }
+      closeModalOverlay(document.getElementById('dhcpHistoryModalOverlay'));
     }
 
     async function clearDhcpHistoryLedger() {
       if (!(await customConfirm('Clear all historical offline DHCP records and reset consumption counters?', 'Reset Ledger', 'Reset', true))) return;
       try {
-        await fetch('/cgi-bin/hardware_gestures?action=clear_dhcp_history');
+        await apiFetch('/cgi-bin/hardware_gestures?action=clear_dhcp_history', { method: 'POST' });
         showToast('DHCP history ledger reset', 'success');
         openDhcpHistoryModal();
         fetchHwGesturesConfig();
@@ -24920,7 +27101,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               const id = String(src.ap_id || 'root');
               const active = String(_wifiActiveApFilter).toLowerCase() === id.toLowerCase();
               const lbl = src.ap_role === 'Main Router' ? `Main Router (${countFor(id)})` : `Mesh: ${escapeHtml(src.ap_name || src.ap_ip || 'Mesh Node')} (${countFor(id)})`;
-              return `<button type="button" class="wifi-ap-filter-btn ${active ? 'active' : ''}" onclick="setWifiApFilter('${escapeHtml(id)}')">${lbl}</button>`;
+              return `<button type="button" class="wifi-ap-filter-btn ${active ? 'active' : ''}" data-ap-id="${escapeHtml(id)}" onclick="setWifiApFilter(this.dataset.apId)">${lbl}</button>`;
             })
           ].join('');
         } else {
@@ -24961,9 +27142,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           ? `Mesh: ${station.ap_name || 'Mesh Node'}${station.ap_ip ? ` (${station.ap_ip})` : ''}`
           : (station.ap_role === 'Mesh Node' || station.ap_role === 'AP Mode' ? 'This Node' : 'Main Router');
         const safeMac = escapeHtml(mac || 'Unknown MAC');
-        const actionMac = validMac ? `'${mac}'` : "''";
-        const safeApId = `'${escapeHtml(apId)}'`;
-        const safeNameArg = `'${escapeHtml(String(name).replace(/'/g, ''))}'`;
         const subMeta = [
           isBlocked ? '<span style="color:#ef4444; font-weight:700;">Blocked</span>' : null,
           ip ? escapeHtml(ip) : null,
@@ -24981,8 +27159,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <span class="setting-label-sub" style="overflow-wrap:anywhere;">${subMeta}</span>
             </div>
             <div style="display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-shrink:0;">
-              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac}, false, ${safeApId})" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px;">Kick</button>` : ''}
-              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked}, ${safeApId}, ${safeNameArg})" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px; ${isBlocked ? '' : 'color:#ef4444; border-color:rgba(239,68,68,0.28);'}">${isBlocked ? 'Unblock' : 'Block'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
+              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" data-mac="${escapeHtml(mac)}" data-ap-id="${escapeHtml(apId)}" onclick="wifiClientAction('client_kick', this.dataset.mac, false, this.dataset.apId)" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px;">Kick</button>` : ''}
+              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" data-mac="${escapeHtml(mac)}" data-block="${!isBlocked ? '1' : '0'}" data-ap-id="${escapeHtml(apId)}" data-name="${escapeHtml(name)}" onclick="wifiClientAction('client_block', this.dataset.mac, this.dataset.block === '1', this.dataset.apId, this.dataset.name)" style="padding:5px 11px; font-size:11px; font-weight:700; border-radius:999px; ${isBlocked ? '' : 'color:#ef4444; border-color:rgba(239,68,68,0.28);'}">${isBlocked ? 'Unblock' : 'Block'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
             </div>
           </div>
         `;
@@ -24996,6 +27174,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const he160Conf = document.getElementById('wifi5gHe160Confirmed')?.value === '1' ? 1 : 0;
         const baseHt5 = document.getElementById('wifi5gBaseHtmode')?.value || 'HE80';
         const effHt5 = he160En ? (baseHt5.startsWith('VHT') ? 'VHT160' : 'HE160') : baseHt5;
+        const dnsEl = document.getElementById('netDns');
+        const strictEl = document.getElementById('netStrictDnsToggle');
+        const wanDnsEl = document.getElementById('wanCustomDnsInput');
+        if (strictEl && strictEl.checked && !(dnsEl && dnsEl.value.trim()) && !(wanDnsEl && wanDnsEl.value.trim())) {
+          strictEl.checked = false;
+          if (typeof showToast === 'function') showToast('Configure custom LAN or WAN DNS servers before enabling Strict Custom DNS.', 'warning');
+          isNetworkSaving = false;
+          setSettingSaveStatus('idle', '');
+          return null;
+        }
         const payload = {
           action: 'set',
           country: curCC,
@@ -25130,7 +27318,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
-    // AUTO-REFRESH & THEME & UPI
+    // AUTO-REFRESH & THEME
     function toggleAutoRefresh(enabled) {
       try { localStorage.setItem('maxnet_auto_refresh', enabled ? '1' : '0'); } catch(e){}
       if (timer) clearInterval(timer);
@@ -25138,6 +27326,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function initMaxnetWebSocket(attempt = 0) {
+      if (localStorage.getItem('maxnet_lite_mode') === '1') {
+        return;
+      }
       if (window._maxnetWs && (window._maxnetWs.readyState === WebSocket.OPEN || window._maxnetWs.readyState === WebSocket.CONNECTING)) {
         return;
       }
@@ -25249,7 +27440,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             initMaxnetWebSocket(attempt + 1);
             return;
           }
-          if (dash && dash.style.display !== 'none' && localStorage.getItem('maxnet_token')) {
+          if (dash && dash.style.display !== 'none' && localStorage.getItem('maxnet_token') && localStorage.getItem('maxnet_lite_mode') !== '1') {
             setTimeout(() => initMaxnetWebSocket(0), 3000);
           }
         };
@@ -25280,6 +27471,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         timer = null;
       }
       try {
+        if (localStorage.getItem('maxnet_lite_mode') === '1') return;
         const autoRefreshPref = localStorage.getItem('maxnet_auto_refresh');
         if (autoRefreshPref === '0') return;
       } catch (e) {}
@@ -25341,36 +27533,40 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setThemeMode(nextMode);
     }
 
-    function copyUpi() {
-      const upi = '9824584454@ybl';
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(upi).then(showCopied).catch(fallbackCopy);
-      } else {
-        fallbackCopy();
+    function initAboutSupportLink() {
+      const row = document.getElementById('aboutSupportRow');
+      const link = document.getElementById('aboutSupportLink');
+      const btn = document.getElementById('aboutSupportBtn');
+      const raw = String(SUPPORT_URL || '').trim();
+      let safeUrl = '';
+      if (raw) {
+        try {
+          const parsed = new URL(raw);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            safeUrl = parsed.href;
+          }
+        } catch (e) {
+          safeUrl = '';
+        }
       }
-    }
-
-    function fallbackCopy() {
-      const ta = document.createElement('textarea');
-      ta.value = '9824584454@ybl';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); showCopied(); } catch (e) {}
-      document.body.removeChild(ta);
-    }
-
-    function showCopied() {
-      if (typeof showToast === 'function') {
-        showToast('Copied UPI ID: 9824584454@ybl to clipboard!', 'success');
-      } else if (typeof showNotificationToast === 'function') {
-        showNotificationToast('Copied UPI ID: 9824584454@ybl to clipboard!');
+      if (!row) return;
+      if (!safeUrl) {
+        row.style.display = 'none';
+        if (link) {
+          link.removeAttribute('href');
+          link.textContent = '--';
+        }
+        if (btn) btn.removeAttribute('href');
+        return;
       }
-      const btns = document.querySelectorAll('button[onclick*="copyUpi"]');
-      btns.forEach(b => {
-        b.style.color = '#10b981';
-        setTimeout(() => { b.style.color = ''; }, 2000);
-      });
+      if (link) {
+        link.href = safeUrl;
+        link.textContent = safeUrl;
+      }
+      if (btn) btn.href = safeUrl;
+      row.style.display = '';
     }
+    initAboutSupportLink();
 
     function escapeHtml(str) {
       if (!str) return '';
@@ -25395,26 +27591,73 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       document.body.classList.toggle('dense-mode', !!enabled);
       try { localStorage.setItem('maxnet_dense_mode', enabled ? '1' : '0'); } catch(e){}
     }
+    function toggleLiteMode(enabled) {
+      const on = !!enabled;
+      try {
+        if (on) {
+          const prev = {
+            ar: localStorage.getItem('maxnet_auto_refresh') !== '0',
+            anim: localStorage.getItem('maxnet_anim_flow') !== '0',
+            glow: localStorage.getItem('maxnet_cyber_glow') !== '0'
+          };
+          localStorage.setItem('maxnet_lite_prev', JSON.stringify(prev));
+          localStorage.setItem('maxnet_lite_mode', '1');
+        } else {
+          localStorage.setItem('maxnet_lite_mode', '0');
+        }
+      } catch(e){}
+      document.body.classList.toggle('lite-mode', on);
+      if (on) {
+        toggleAutoRefresh(false);
+        toggleAnimFlow(false);
+        toggleCyberGlow(false);
+        if (window._maxnetWs) {
+          try { window._maxnetWs.close(1000, 'lite-mode'); } catch (e) {}
+          window._maxnetWs = null;
+        }
+        window._wsConnected = false;
+        if (document.getElementById('autoRefresh')) document.getElementById('autoRefresh').checked = false;
+        if (document.getElementById('toggleAnimFlow')) document.getElementById('toggleAnimFlow').checked = false;
+        if (document.getElementById('toggleCyberGlow')) document.getElementById('toggleCyberGlow').checked = false;
+      } else {
+        let prev = { ar: true, anim: true, glow: true };
+        try {
+          const raw = localStorage.getItem('maxnet_lite_prev');
+          if (raw) prev = { ...prev, ...JSON.parse(raw) };
+        } catch(e){}
+        toggleAutoRefresh(prev.ar);
+        toggleAnimFlow(prev.anim);
+        toggleCyberGlow(prev.glow);
+        if (document.getElementById('autoRefresh')) document.getElementById('autoRefresh').checked = !!prev.ar;
+        if (document.getElementById('toggleAnimFlow')) document.getElementById('toggleAnimFlow').checked = !!prev.anim;
+        if (document.getElementById('toggleCyberGlow')) document.getElementById('toggleCyberGlow').checked = !!prev.glow;
+        initMaxnetWebSocket(0);
+      }
+    }
 
     function initWebUiSettingsPage() {
       try {
         updateThemeTriButtons();
 
+        const liteToggle = document.getElementById('toggleLiteMode');
+        const isLite = localStorage.getItem('maxnet_lite_mode') === '1';
+        if (liteToggle) liteToggle.checked = isLite;
+
         const arToggle = document.getElementById('autoRefresh');
         if (arToggle) {
-          const isAr = localStorage.getItem('maxnet_auto_refresh') !== '0';
+          const isAr = !isLite && localStorage.getItem('maxnet_auto_refresh') !== '0';
           arToggle.checked = isAr;
         }
 
         const animToggle = document.getElementById('toggleAnimFlow');
         if (animToggle) {
-          const isAnim = localStorage.getItem('maxnet_anim_flow') !== '0';
+          const isAnim = !isLite && localStorage.getItem('maxnet_anim_flow') !== '0';
           animToggle.checked = isAnim;
         }
 
         const glowToggle = document.getElementById('toggleCyberGlow');
         if (glowToggle) {
-          const isGlow = localStorage.getItem('maxnet_cyber_glow') !== '0';
+          const isGlow = !isLite && localStorage.getItem('maxnet_cyber_glow') !== '0';
           glowToggle.checked = isGlow;
         }
 
@@ -25502,7 +27745,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function clearAllNotificationsWebui() {
       if (!confirm('Are you sure you want to clear all stored alerts?')) return;
       try {
-        const res = await apiFetch('/cgi-bin/webhooks?action=clear_notifications');
+        const res = await apiFetch('/cgi-bin/webhooks?action=clear_notifications', { method: 'POST' });
         const data = await res.json();
         if (data && data.status === 'ok') {
           showToast('All notifications cleared successfully', 'success');
@@ -25523,15 +27766,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     try {
-      if (localStorage.getItem('maxnet_anim_flow') === '0') {
-        const el = document.getElementById('toggleAnimFlow');
-        if (el) el.checked = false;
-        document.body.classList.add('no-anim');
-      }
-      if (localStorage.getItem('maxnet_cyber_glow') === '0') {
-        const el = document.getElementById('toggleCyberGlow');
-        if (el) el.checked = false;
-        document.body.classList.add('no-glow');
+      if (localStorage.getItem('maxnet_lite_mode') === '1') {
+        document.body.classList.add('lite-mode', 'no-anim', 'no-glow');
+        const lt = document.getElementById('toggleLiteMode');
+        if (lt) lt.checked = true;
+      } else {
+        if (localStorage.getItem('maxnet_anim_flow') === '0') {
+          const el = document.getElementById('toggleAnimFlow');
+          if (el) el.checked = false;
+          document.body.classList.add('no-anim');
+        }
+        if (localStorage.getItem('maxnet_cyber_glow') === '0') {
+          const el = document.getElementById('toggleCyberGlow');
+          if (el) el.checked = false;
+          document.body.classList.add('no-glow');
+        }
       }
       if (localStorage.getItem('maxnet_dense_mode') === '1') {
         const el = document.getElementById('toggleDenseMode');
@@ -25592,10 +27841,20 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     // ==================== DEVICE INFO FETCH & RENDER ====================
     async function fetchDeviceInfo() {
+      const setAboutBuildFallback = (label = 'Unavailable') => {
+        ['aboutBuildVersion', 'aboutBuildModel', 'aboutBuildSoc', 'aboutBuildKernel'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = label;
+        });
+      };
       try {
-        const res = await fetch('/cgi-bin/device_info');
+        const res = await apiFetch('/cgi-bin/device_info');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (data.status !== 'ok') return;
+        if (!data || data.status !== 'ok') {
+          setAboutBuildFallback();
+          return;
+        }
 
         // CPU & SoC
         const cpu = data.cpu || {};
@@ -25771,8 +28030,25 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const uptimeClockEl = document.getElementById('sysUptimeClock');
         if (uptimeClockEl) uptimeClockEl.textContent = `Uptime: ${sys.uptime_str || '--'} • Time: ${sys.local_time || '--'}`;
 
+        // About This Build (reuses authenticated /cgi-bin/device_info)
+        const buildVerEl = document.getElementById('aboutBuildVersion');
+        if (buildVerEl) {
+          const ver = String(sys.maxnet_version || '').trim();
+          const bld = String(sys.maxnet_build || '').trim();
+          const verLabel = ver && bld ? `${ver} (build #${bld})` : (ver || (bld ? `build #${bld}` : 'Unavailable'));
+          buildVerEl.textContent = verLabel;
+        }
+        const buildModelEl = document.getElementById('aboutBuildModel');
+        if (buildModelEl) buildModelEl.textContent = sys.model || 'Unavailable';
+        const buildSocEl = document.getElementById('aboutBuildSoc');
+        if (buildSocEl) buildSocEl.textContent = cpu.model || 'Unavailable';
+        const buildKernelEl = document.getElementById('aboutBuildKernel');
+        if (buildKernelEl) buildKernelEl.textContent = sys.kernel || 'Unavailable';
+        initAboutSupportLink();
+
       } catch (e) {
         console.error('fetchDeviceInfo error', e);
+        setAboutBuildFallback();
       }
     }
 
@@ -25793,7 +28069,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           <div class="setting-row-item">
             <div class="setting-label-col">
               <span class="setting-label-bold">${escapeHtml(t.name || t.type)}</span>
-              <span class="setting-label-sub" style="font-family:var(--font-mono);">${t.temp_c}&deg;C &bull; Sensor: ${escapeHtml(t.type)}</span>
+              <span class="setting-label-sub" style="font-family:var(--font-mono);">${escapeHtml(String(t.temp_c ?? '--'))}&deg;C &bull; Sensor: ${escapeHtml(t.type)}</span>
             </div>
           </div>
         `;
@@ -26051,6 +28327,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setApDisabledElement('rowNetDhcpLedger', isL2Only || isRepeater, 'disp_net_dhcp_history_sub', `Disabled in ${roleTitle} Mode`);
       setApDisabledElement('rowNetDhcpRetention', isL2Only || isRepeater, 'disp_dhcp_retention_days', `Disabled in ${roleTitle} Mode`);
       setApDisabledElement('rowNetDns', (isL2Only || isRepeater) && d.ap_ip_mode !== 'static', 'disp_custom_dns', 'Provided automatically by upstream router DHCP');
+      setApDisabledElement('rowNetStrictDns', (isL2Only || isRepeater) && d.ap_ip_mode !== 'static');
       setApDisabledElement('rowIpv6Master', isL2Only || isRepeater, 'disp_ipv6_master_sub', `Disabled in ${roleTitle} Mode`, false);
       setApDisabledElement('rowIpv6Addrs', isL2Only || isRepeater);
       setApDisabledElement('rowIpv6WanMode', isL2Only || isRepeater, 'disp_ipv6_wan_mode', `Disabled in ${roleTitle} Mode`);
@@ -26698,7 +28975,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function triggerMeshJoinNow() {
       showToast('Sending Mesh Join Request to Main Router...', 'info');
       try {
-        const res = await apiFetch('/cgi-bin/operation_mode?action=join_now');
+        const res = await apiFetch('/cgi-bin/operation_mode?action=join_now', { method: 'POST' });
         const data = await res.json();
         if (data && data.status === 'ok') {
           showToast('Mesh Join Request sent cleanly', 'success');
@@ -26952,7 +29229,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           ? `${escapeHtml(ipShow)} &bull; ${escapeHtml(bhLabel)} &bull; ${clientsCount} client${clientsCount === 1 ? '' : 's'} &bull; ${t.temp_c ?? '--'}&deg;C`
           : `${escapeHtml(ipShow)} &bull; Offline &bull; Tap for details or remove`;
         return `
-          <div class="setting-row-item setting-clickable-row" onclick="openApDetailPage('${safeId}')">
+          <div class="setting-row-item setting-clickable-row" data-ap-id="${safeId}" onclick="openApDetailPage(this.dataset.apId)">
             <div class="setting-label-col" style="min-width:0;">
               <div style="display:flex; align-items:center; gap:8px;">
                 <span class="opmode-status-dot ${isOnline ? 'online' : 'offline'}"></span>
@@ -27010,7 +29287,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     async function resyncMeshAps() {
       showToast('Syncing Mesh Nodes...', 'info');
       try {
-        const res = await apiFetch('/cgi-bin/operation_mode?action=resync');
+        const res = await apiFetch('/cgi-bin/operation_mode?action=resync', { method: 'POST' });
         const data = await res.json();
         if (data.status === 'ok') {
           _apDevicesCache = Array.isArray(data.devices) ? data.devices : _apDevicesCache;
@@ -27886,6 +30163,8 @@ if (typeof window !== 'undefined') {
     onSearchClients,
     clearDhcpClientSearch,
     renderClientsCards,
+    setDhcpFilterMode,
+    openDhcpSortModal,
     getClientHostOrDnsName,
     getClientStatusInfo,
     isGatewayDevice,
@@ -28030,6 +30309,9 @@ if (typeof window !== 'undefined') {
     selectAdbDevice,
     updateSelectedAdbDeviceControls,
     enableWirelessAdb,
+    toggleAdbUsbTethering,
+    loadUsbVbusStatus,
+    toggleUsbVbusPower,
     parseUserAgentSecurityDetails,
     formatSessionDateTime,
     fetchActiveSessions,
@@ -28044,6 +30326,10 @@ if (typeof window !== 'undefined') {
     clearDiagResults,
     toggleDiagExecution,
     stopDiagExecution,
+    generateSupportReport,
+    downloadActiveSupportReport,
+    shareActiveSupportReport,
+    discardActiveSupportReport,
     startDiagExecution,
     executeNextPing,
     executeTraceroute,
@@ -28130,11 +30416,34 @@ if (typeof window !== 'undefined') {
     downloadCurrentLog,
     fetchPackages,
     renderPackagesList,
+    fetchDiscoveredIntegrations,
+    controlDiscoveredService,
+    switchDiscoveredFilter,
+    onSearchServices,
+    clearServiceSearch,
+    openServiceSortModal,
+    setServiceSortMode,
+    openServiceDetail,
+    closeServiceDetail,
+    toggleServicesLivePoll,
     switchPackageTab,
+    switchPkgCategoryFilter,
+    quickSearchPackage,
     handlePackageSearchInput,
+    clearPackageSearch,
+    openPackageDetailModal,
+    openPkgSubView,
+    closePkgSubView,
+    syncPkgViewFromHash,
+    onSearchInstalledPackages,
+    clearInstalledPkgSearch,
+    runInlinePkgUpdate,
+    runInlinePkgUpgrade,
+    toggleDhcpIndicatorTooltip,
+    closeDhcpIndicatorTooltip,
     updatePackageRepositories,
     installPackage,
-    installPackageDirect,
+    upgradePackage,
     uninstallPackage,
     getTerminalResponsiveFontSize,
     getTerminalTheme,
@@ -28205,6 +30514,9 @@ if (typeof window !== 'undefined') {
     customPrompt,
     updateWifiDisplayLabels,
     toggleAutoUpdate,
+    toggleBetaTesterChannel,
+    closeBetaWarningModal,
+    confirmBetaTesterEnable,
     checkLatestFirmwareUpdate,
     installSysupgradeUpdate,
     onManualFirmwareSelected,
@@ -28268,13 +30580,12 @@ if (typeof window !== 'undefined') {
     updateToggleBadge,
     updateThemeUI,
     toggleTheme,
-    copyUpi,
-    fallbackCopy,
-    showCopied,
+    initAboutSupportLink,
     escapeHtml,
     toggleAnimFlow,
     toggleCyberGlow,
     toggleDenseMode,
+    toggleLiteMode,
     downloadActiveLog,
     toggleHapticFeedback,
     triggerHaptic,
@@ -28513,6 +30824,8 @@ export {
   onSearchClients,
   clearDhcpClientSearch,
   renderClientsCards,
+  setDhcpFilterMode,
+  openDhcpSortModal,
   getClientHostOrDnsName,
   getClientStatusInfo,
   isGatewayDevice,
@@ -28651,6 +30964,9 @@ export {
   selectAdbDevice,
   updateSelectedAdbDeviceControls,
   enableWirelessAdb,
+  toggleAdbUsbTethering,
+  loadUsbVbusStatus,
+  toggleUsbVbusPower,
   parseUserAgentSecurityDetails,
   formatSessionDateTime,
   fetchActiveSessions,
@@ -28665,6 +30981,10 @@ export {
   clearDiagResults,
   toggleDiagExecution,
   stopDiagExecution,
+  generateSupportReport,
+  downloadActiveSupportReport,
+  shareActiveSupportReport,
+  discardActiveSupportReport,
   startDiagExecution,
   executeNextPing,
   executeTraceroute,
@@ -28751,11 +31071,34 @@ export {
   downloadCurrentLog,
   fetchPackages,
   renderPackagesList,
+  fetchDiscoveredIntegrations,
+  controlDiscoveredService,
+  switchDiscoveredFilter,
+  onSearchServices,
+  clearServiceSearch,
+  openServiceSortModal,
+  setServiceSortMode,
+  openServiceDetail,
+  closeServiceDetail,
+  toggleServicesLivePoll,
   switchPackageTab,
+  switchPkgCategoryFilter,
+  quickSearchPackage,
   handlePackageSearchInput,
+  clearPackageSearch,
+  openPackageDetailModal,
+  openPkgSubView,
+  closePkgSubView,
+  syncPkgViewFromHash,
+  onSearchInstalledPackages,
+  clearInstalledPkgSearch,
+  runInlinePkgUpdate,
+  runInlinePkgUpgrade,
+  toggleDhcpIndicatorTooltip,
+  closeDhcpIndicatorTooltip,
   updatePackageRepositories,
   installPackage,
-  installPackageDirect,
+  upgradePackage,
   uninstallPackage,
   getTerminalResponsiveFontSize,
   getTerminalTheme,
@@ -28826,6 +31169,9 @@ export {
   customPrompt,
   updateWifiDisplayLabels,
   toggleAutoUpdate,
+  toggleBetaTesterChannel,
+  closeBetaWarningModal,
+  confirmBetaTesterEnable,
   checkLatestFirmwareUpdate,
   installSysupgradeUpdate,
   onManualFirmwareSelected,
@@ -28870,13 +31216,12 @@ export {
   updateToggleBadge,
   updateThemeUI,
   toggleTheme,
-  copyUpi,
-  fallbackCopy,
-  showCopied,
+  initAboutSupportLink,
   escapeHtml,
   toggleAnimFlow,
   toggleCyberGlow,
   toggleDenseMode,
+  toggleLiteMode,
   downloadActiveLog,
   toggleHapticFeedback,
   triggerHaptic,

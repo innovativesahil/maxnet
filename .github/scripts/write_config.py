@@ -61,6 +61,7 @@ common_packages = [
     "CONFIG_PACKAGE_smartmontools=y",
     "CONFIG_PACKAGE_psmisc=y",
     "CONFIG_PACKAGE_ntfs-3g=y",
+    "CONFIG_PACKAGE_ntfs-3g-utils=y",
     "CONFIG_PACKAGE_samba4-server=y",
     "CONFIG_PACKAGE_samba4-libs=y",
     "CONFIG_PACKAGE_samba4-utils=y",

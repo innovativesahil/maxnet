@@ -1,0 +1,50 @@
+#!/bin/sh /etc/rc.common
+# MAXNET Post-Upgrade Boot-Health Watchdog & Known-Good Config Fallback Guard
+
+START=98
+STOP=10
+
+PENDING_FILE="/etc/maxnet_ota_pending"
+PREBACKUP_FILE="/etc/maxnet_ota_prebackup.tar.gz"
+LOG_TAG="maxnet_ota_guard"
+
+start() {
+    [ -f "$PENDING_FILE" ] || return 0
+    (
+        # Allow boot services & network up to 75 seconds to settle cleanly
+        sleep 45
+        healthy=0
+        i=0
+        while [ "$i" -lt 6 ]; do
+            lan_up=0
+            web_up=0
+            br_ip=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4; exit}')
+            [ -n "$br_ip" ] && lan_up=1
+            if pgrep -x uhttpd >/dev/null 2>&1 && pgrep -x dnsmasq >/dev/null 2>&1; then
+                web_up=1
+            fi
+            if [ "$lan_up" -eq 1 ] && [ "$web_up" -eq 1 ]; then
+                healthy=1
+                break
+            fi
+            sleep 8
+            i=$((i + 1))
+        done
+
+        if [ "$healthy" -eq 1 ]; then
+            logger -t "$LOG_TAG" "Post-OTA health check passed (br-lan=$br_ip); committing upgrade state."
+            rm -f "$PENDING_FILE"
+        elif [ -s "$PREBACKUP_FILE" ]; then
+            logger -t "$LOG_TAG" "CRITICAL: Post-OTA LAN/WebUI health failed! Auto-restoring pre-upgrade known-good configuration backup..."
+            if sysupgrade -r "$PREBACKUP_FILE" >/dev/null 2>&1; then
+                uci commit >/dev/null 2>&1 || true
+                /etc/init.d/network reload >/dev/null 2>&1 || true
+                /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+                /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+                /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                logger -t "$LOG_TAG" "Pre-upgrade configuration fallback restored cleanly."
+            fi
+            rm -f "$PENDING_FILE"
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+}

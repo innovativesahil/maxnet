@@ -5,10 +5,12 @@
 if [ "$ACTION" = "add" ] || [ "$ACTION" = "change" ]; then
     carrier=$(cat /sys/class/net/wan/carrier 2>/dev/null || echo "0")
     if [ "$carrier" = "1" ]; then
-        # Check if already bridged into br-lan
+        # Only bridge WAN port into br-lan when explicitly operating in wan_as_lan mode
         if [ ! -d "/sys/class/net/wan/brport" ]; then
-            wan_disabled=$(uci get network.wan.disabled 2>/dev/null)
-            if [ "$wan_disabled" = "1" ]; then
+            wan_port_mode=$(uci -q get maxnet_mesh.local.wan_port_mode || echo "standard")
+            op_mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
+            wan_disabled=$(uci -q get network.wan.disabled 2>/dev/null)
+            if [ "$wan_disabled" = "1" ] && [ "$wan_port_mode" = "wan_as_lan" ] && [ "$op_mode" = "router" ]; then
                 brctl addif br-lan wan 2>/dev/null || true
                 ip link set wan up 2>/dev/null || true
                 logger -t maxnet_wan "WAN port cable connected: auto-bridged into br-lan (WAN-as-LAN mode)"

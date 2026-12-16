@@ -30,6 +30,8 @@ check_ip_rate_limit() {
     if [ -f "$ip_tmp" ]; then
         fail_count=$(awk 'NR==1{print $1}' "$ip_tmp" 2>/dev/null || echo 0)
         lock_time=$(awk 'NR==1{print $2}' "$ip_tmp" 2>/dev/null || echo 0)
+        case "$fail_count" in ''|*[!0-9]*) fail_count=0 ;; esac
+        case "$lock_time" in ''|*[!0-9]*) lock_time=0 ;; esac
         if [ "$fail_count" -ge 5 ]; then
             remain=$((lock_time + 900 - NOW))
             if [ "$remain" -gt 0 ]; then
@@ -52,6 +54,7 @@ record_ip_failure() {
     if [ -f "$ip_tmp" ]; then
         fail_count=$(awk 'NR==1{print $1}' "$ip_tmp" 2>/dev/null || echo 0)
     fi
+    case "$fail_count" in ''|*[!0-9]*) fail_count=0 ;; esac
     fail_count=$((fail_count + 1))
     # Cap ceiling to prevent unbounded growth
     [ "$fail_count" -gt 100 ] && fail_count=100
@@ -86,18 +89,44 @@ clear_ip_failure() {
     rm -f "$LOGIN_ATTEMPTS_DIR/$ip_clean" "$PERSIST_LOCKOUT_DIR/$ip_clean" 2>/dev/null
 }
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+case "${REQUEST_METHOD:-}" in
+    POST|PUT|DELETE|PATCH)
+        if [ -n "${HTTP_ORIGIN:-}" ] && [ -n "${HTTP_HOST:-}" ]; then
+            _orig_host="${HTTP_ORIGIN#http://}"
+            _orig_host="${_orig_host#https://}"
+            _orig_host="${_orig_host%%/*}"
+            _orig_lc=$(printf '%s' "$_orig_host" | tr 'A-Z' 'a-z')
+            _host_lc=$(printf '%s' "$HTTP_HOST" | tr 'A-Z' 'a-z')
+            if [ "$_orig_lc" != "$_host_lc" ]; then
+                printf "Status: 403 Forbidden\r\n"
+                printf "Content-Type: application/json\r\n"
+                printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+                printf '{"error":"Forbidden","message":"Cross-origin request blocked by CSRF policy"}\n'
+                exit 0
+            fi
+        fi
+        ;;
+esac
+
+POST_DATA=""
+if [ "$REQUEST_METHOD" = "POST" ]; then
+    case "${CONTENT_LENGTH:-}" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le 65536 ] 2>/dev/null; then
+                POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+            fi
+            ;;
+    esac
+fi
 
 # Extract params
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | sed -n 's/.*"action"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
 
+# Gateway WebUI authenticates the administrative 'root' account strictly
 USER="root"
-if [ -n "$POST_DATA" ]; then
-    _U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
-    [ -n "$_U" ] && USER="$_U"
-fi
 
 PASS=""
 if [ -n "$POST_DATA" ]; then
@@ -187,9 +216,13 @@ dispatch_login_alert() {
     _level="$3"
     _ev_type="$4"
     if [ -x "/www/cgi-bin/webhooks" ]; then
-        payload=$(jq -n --arg t "$_title" --arg m "$_msg" --arg l "$_level" --arg et "$_ev_type" \
+        payload=$(jq -c -n --arg t "$_title" --arg m "$_msg" --arg l "$_level" --arg et "$_ev_type" \
             '{action:"dispatch", title:$t, message:$m, level:$l, event_type:$et}')
-        POST_DATA="$payload" REQUEST_METHOD="POST" CONTENT_LENGTH=${#payload} /www/cgi-bin/webhooks >/dev/null 2>&1 &
+        (
+            ikey=$(type get_internal_webhook_key >/dev/null 2>&1 && get_internal_webhook_key || true)
+            unset GATEWAY_INTERFACE HTTP_X_REAL_IP HTTP_X_FORWARDED_FOR
+            REMOTE_ADDR="127.0.0.1" HTTP_X_MAXNET_INTERNAL="$ikey" POST_DATA="$payload" REQUEST_METHOD="POST" CONTENT_LENGTH=${#payload} /www/cgi-bin/webhooks
+        ) </dev/null >/dev/null 2>&1 &
     fi
 }
 
@@ -211,7 +244,7 @@ require_valid_session() {
     fi
 
     # Refresh last_active
-    _tmp="$SESS_DIR/.tmp_$TOKEN"
+    _tmp="$SESS_DIR/.tmp_${TOKEN}_$$"
     jq --argjson now "$NOW" '.last_active = $now' "$SESS_DIR/$TOKEN" > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$SESS_DIR/$TOKEN"
 }
 
@@ -245,8 +278,8 @@ if [ "$ACTION" = "login_encrypted" ]; then
         exit 0
     fi
 
-    # Verify and immediately consume nonce
-    if [ ! -f "$NONCE_DIR/$NONCE" ]; then
+    # Strictly validate 32-hex nonce before touching NONCE_DIR to block path traversal
+    if ! printf '%s' "$NONCE" | grep -Eq '^[a-f0-9]{32}$' || [ ! -f "$NONCE_DIR/$NONCE" ]; then
         send_json_str '{"status": "error", "message": "Challenge nonce expired or replayed. Please retry login."}'
         exit 0
     fi
@@ -260,9 +293,12 @@ if [ "$ACTION" = "login_encrypted" ]; then
         exit 0
     fi
 
-    USER=$(echo "$DECRYPTED_JSON" | jq -r '.user // empty' 2>/dev/null)
+    DEC_USER=$(echo "$DECRYPTED_JSON" | jq -r '.user // empty' 2>/dev/null)
     PASS=$(echo "$DECRYPTED_JSON" | jq -r '.pass // empty' 2>/dev/null)
-    [ -z "$USER" ] && USER="root"
+    if [ -n "$DEC_USER" ] && [ "$DEC_USER" != "root" ]; then
+        record_ip_failure
+    fi
+    USER="root"
 
     ROOT_SHADOW=$(awk -F: '$1=="root"{print $2}' /etc/shadow 2>/dev/null)
     AUTH_OK=0
@@ -276,21 +312,12 @@ if [ "$ACTION" = "login_encrypted" ]; then
     if [ "$AUTH_OK" -eq 1 ]; then
         clear_ip_failure
         T=$(head -c 16 /dev/urandom | md5sum | awk '{print $1}')
-        cat << SESS > "$SESS_DIR/$T"
-{
-  "token": "$T",
-  "user": "$USER",
-  "ip": "$CLIENT_IP",
-  "ua": "$UA",
-  "created": $NOW,
-  "last_active": $NOW,
-  "encrypted": true
-}
-SESS
+        jq -n --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" --arg ua "$UA" --argjson now "$NOW" \
+            '{token:$t, user:$u, ip:$ip, ua:$ua, created:$now, last_active:$now, encrypted:true}' > "$SESS_DIR/$T"
         chmod 600 "$SESS_DIR/$T"
         dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into MAXNET Gateway WebUI via RSA-OAEP encrypted session from IP $CLIENT_IP." "info" "router_login"
-        EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Lax; Max-Age=604800"
-        send_json_str "{\"status\": \"ok\", \"token\": \"$T\", \"user\": \"$USER\", \"ip\": \"$CLIENT_IP\", \"encrypted\": true}"
+        EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Strict; Max-Age=604800"
+        send_json_str "$(jq -cn --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" '{status:"ok", token:$t, user:$u, ip:$ip, encrypted:true}')"
     else
         record_ip_failure
     fi
@@ -299,6 +326,7 @@ fi
 
 # ==================== ACTION: LOGIN (FALLBACK / COMPATIBILITY) ====================
 if [ "$ACTION" = "login" ]; then
+    require_post_method
     check_ip_rate_limit
 
     ROOT_SHADOW=$(awk -F: '$1=="root"{print $2}' /etc/shadow 2>/dev/null)
@@ -313,21 +341,12 @@ if [ "$ACTION" = "login" ]; then
     if [ "$AUTH_OK" -eq 1 ]; then
         clear_ip_failure
         T=$(head -c 16 /dev/urandom | md5sum | awk '{print $1}')
-        cat << SESS > "$SESS_DIR/$T"
-{
-  "token": "$T",
-  "user": "$USER",
-  "ip": "$CLIENT_IP",
-  "ua": "$UA",
-  "created": $NOW,
-  "last_active": $NOW,
-  "encrypted": false
-}
-SESS
+        jq -n --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" --arg ua "$UA" --argjson now "$NOW" \
+            '{token:$t, user:$u, ip:$ip, ua:$ua, created:$now, last_active:$now, encrypted:false}' > "$SESS_DIR/$T"
         chmod 600 "$SESS_DIR/$T"
         dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into MAXNET Gateway WebUI from IP $CLIENT_IP." "info" "router_login"
-        EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Lax; Max-Age=604800"
-        send_json_str "{\"status\": \"ok\", \"token\": \"$T\", \"user\": \"$USER\", \"ip\": \"$CLIENT_IP\", \"encrypted\": false}"
+        EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Strict; Max-Age=604800"
+        send_json_str "$(jq -cn --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" '{status:"ok", token:$t, user:$u, ip:$ip, encrypted:false}')"
     else
         record_ip_failure
     fi
@@ -344,7 +363,7 @@ if [ "$ACTION" = "verify" ]; then
             rm -f "$SESS_DIR/$TOKEN"
             send_json_str '{"status": "unauthorized", "authenticated": false, "message": "Session expired due to inactivity"}'
         else
-            _tmp="$SESS_DIR/.tmp_$TOKEN"
+            _tmp="$SESS_DIR/.tmp_${TOKEN}_$$"
             jq --argjson now "$NOW" '.last_active = $now' "$SESS_DIR/$TOKEN" > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$SESS_DIR/$TOKEN"
             send_json_str '{"status": "ok", "authenticated": true}'
         fi
@@ -358,50 +377,57 @@ fi
 if [ "$ACTION" = "list_sessions" ]; then
     require_valid_session
 
-    SESSIONS_JSON=""
+    SESSIONS_LIST_TMP="/tmp/sess_list_$$.jsonl"
+    : > "$SESSIONS_LIST_TMP"
     for sf in "$SESS_DIR"/*; do
         [ ! -f "$sf" ] && continue
         bname=$(basename "$sf")
-        # Ensure only valid 32-hex token files are listed
-        if ! is_valid_token "$bname"; then
-            continue
-        fi
+        is_valid_token "$bname" || continue
 
         if [ -s "$sf" ] && grep -q '"token"' "$sf" 2>/dev/null; then
             s_ip=$(jq -r '.ip // "127.0.0.1"' "$sf" 2>/dev/null)
             s_user=$(jq -r '.user // "root"' "$sf" 2>/dev/null)
-            s_ua=$(jq -r '.ua // "Web Browser"' "$sf" 2>/dev/null)
+            s_ua=$(jq -r '.ua // "Web Browser"' "$sf" 2>/dev/null | cut -c 1-255)
             s_created=$(jq -r '.created // 0' "$sf" 2>/dev/null)
             s_last=$(jq -r '.last_active // 0' "$sf" 2>/dev/null)
         else
             continue
         fi
+        case "$s_created" in ''|*[!0-9]*) s_created=0 ;; esac
+        case "$s_last" in ''|*[!0-9]*) s_last=0 ;; esac
 
         is_curr="false"
         [ "$bname" = "$TOKEN" ] && is_curr="true"
 
-        s_ua_clean=$(echo "$s_ua" | tr '"\\' '  ' | cut -c 1-255)
-        SESSIONS_JSON="${SESSIONS_JSON}{\"token\": \"$bname\", \"user\": \"$s_user\", \"ip\": \"$s_ip\", \"ua\": \"$s_ua_clean\", \"created\": $s_created, \"last_active\": $s_last, \"is_current\": $is_curr},"
+        jq -cn \
+            --arg token "$bname" \
+            --arg user "$s_user" \
+            --arg ip "$s_ip" \
+            --arg ua "$s_ua" \
+            --argjson created "$s_created" \
+            --argjson last_active "$s_last" \
+            --argjson is_current "$is_curr" \
+            '{token:$token, user:$user, ip:$ip, ua:$ua, created:$created, last_active:$last_active, is_current:$is_current}' >> "$SESSIONS_LIST_TMP"
     done
 
-    SESSIONS_JSON=$(echo "$SESSIONS_JSON" | sed 's/,$//')
-    RESP=$(jq -n \
+    RESP=$(jq -s -c \
         --arg status "ok" \
         --arg current_ip "$CLIENT_IP" \
         --arg current_token "$TOKEN" \
-        --argjson sessions "[$SESSIONS_JSON]" \
-        '{status: $status, current_ip: $current_ip, current_token: $current_token, sessions: $sessions}' 2>/dev/null)
-    
+        '{status: $status, current_ip: $current_ip, current_token: $current_token, sessions: .}' "$SESSIONS_LIST_TMP" 2>/dev/null)
+    rm -f "$SESSIONS_LIST_TMP"
+
     if [ -n "$RESP" ]; then
         send_json_str "$RESP"
     else
-        send_json_str "{\"status\": \"ok\", \"current_ip\": \"$CLIENT_IP\", \"current_token\": \"$TOKEN\", \"sessions\": [${SESSIONS_JSON}]}"
+        send_json_str "$(jq -cn --arg cip "$CLIENT_IP" --arg ctok "$TOKEN" '{status:"ok",current_ip:$cip,current_token:$ctok,sessions:[]}')"
     fi
     exit 0
 fi
 
 # ==================== ACTION: LOGOUT_DEVICE ====================
 if [ "$ACTION" = "logout_device" ]; then
+    [ "$REQUEST_METHOD" = "POST" ] || { send_json_str '{"status": "error", "message": "POST required"}'; exit 0; }
     require_valid_session
     if is_valid_token "$TARGET_TOKEN"; then
         rm -f "$SESS_DIR/$TARGET_TOKEN"
@@ -414,6 +440,7 @@ fi
 
 # ==================== ACTION: LOGOUT_OTHERS ====================
 if [ "$ACTION" = "logout_others" ]; then
+    [ "$REQUEST_METHOD" = "POST" ] || { send_json_str '{"status": "error", "message": "POST required"}'; exit 0; }
     require_valid_session
     for sf in "$SESS_DIR"/*; do
         [ ! -f "$sf" ] && continue
@@ -426,6 +453,7 @@ fi
 
 # ==================== ACTION: LOGOUT_ALL ====================
 if [ "$ACTION" = "logout_all" ]; then
+    [ "$REQUEST_METHOD" = "POST" ] || { send_json_str '{"status": "error", "message": "POST required"}'; exit 0; }
     require_valid_session
     for sf in "$SESS_DIR"/*; do
         [ -f "$sf" ] && is_valid_token "$(basename "$sf")" && rm -f "$sf"
@@ -436,6 +464,7 @@ fi
 
 # ==================== ACTION: LOGOUT ====================
 if [ "$ACTION" = "logout" ]; then
+    [ "$REQUEST_METHOD" = "POST" ] || { send_json_str '{"status": "error", "message": "POST required"}'; exit 0; }
     if is_valid_token "$TOKEN"; then
         rm -f "$SESS_DIR/$TOKEN"
     fi
@@ -445,7 +474,13 @@ fi
 
 # ==================== ACTION: CHECK_ROOT_PASS ====================
 if [ "$ACTION" = "check_root_pass" ] || [ "$ACTION" = "has_password" ]; then
-    CURRENT_HASH=$(awk -F: -v u="${USER:-root}" '$1==u {print $2}' /etc/shadow 2>/dev/null)
+    REQ_USER=$(echo "$POST_DATA" | jq -r '.user // "root"' 2>/dev/null)
+    if [ -n "$REQ_USER" ] && [ "$REQ_USER" != "root" ]; then
+        send_json_str '{"status": "error", "message": "Only administrator account password changes are supported"}'
+        exit 0
+    fi
+    USER="root"
+    CURRENT_HASH=$(awk -F: '$1=="root" {print $2}' /etc/shadow 2>/dev/null)
     HAS_PASSWORD=false
     if [ -n "$CURRENT_HASH" ] && [ "$CURRENT_HASH" != "*" ] && [ "$CURRENT_HASH" != "!" ] && [ ${#CURRENT_HASH} -gt 5 ]; then
         HAS_PASSWORD=true
@@ -456,7 +491,14 @@ fi
 
 # ==================== ACTION: CHANGE_PASSWORD ====================
 if [ "$ACTION" = "change_password" ]; then
-    CURRENT_HASH=$(awk -F: -v u="${USER:-root}" '$1==u {print $2}' /etc/shadow 2>/dev/null)
+    [ "$REQUEST_METHOD" = "POST" ] || { send_json_str '{"status": "error", "message": "POST required"}'; exit 0; }
+    REQ_USER=$(echo "$POST_DATA" | jq -r '.user // "root"' 2>/dev/null)
+    if [ -n "$REQ_USER" ] && [ "$REQ_USER" != "root" ]; then
+        send_json_str '{"status": "error", "message": "Only administrator account password changes are supported"}'
+        exit 0
+    fi
+    USER="root"
+    CURRENT_HASH=$(awk -F: '$1=="root" {print $2}' /etc/shadow 2>/dev/null)
     HAS_PASSWORD=false
     if [ -n "$CURRENT_HASH" ] && [ "$CURRENT_HASH" != "*" ] && [ "$CURRENT_HASH" != "!" ] && [ ${#CURRENT_HASH} -gt 5 ]; then
         HAS_PASSWORD=true

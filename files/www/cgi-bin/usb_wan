@@ -2,11 +2,11 @@
 # ==============================================================================
 # MAXNET Router OS - Dedicated USB WAN & Multi-Device Load Balancing Engine
 # Developed by Mahendra Mali - Max
-# Support & Donation UPI: 9824584454@ybl
 # ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+. /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
 
 
 echo "Content-Type: application/json"
@@ -45,8 +45,10 @@ config device 'usb1'
 EOF
 fi
 
-ACTION="${QUERY_STRING#*action=}"
-ACTION="${ACTION%%&*}"
+case "$QUERY_STRING" in
+    *action=*) ACTION="${QUERY_STRING#*action=}"; ACTION="${ACTION%%&*}" ;;
+    *) ACTION="" ;;
+esac
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
     POST_DATA=$(read_post_body 65536 2>/dev/null || true)
@@ -56,7 +58,200 @@ fi
 
 [ -z "$ACTION" ] && ACTION="get"
 
+find_usb_vbus_gpios() {
+    local found="" pm pctrl_name c chip_dir base ngpio pin_num sys_gpio
+    for pm in /sys/kernel/debug/pinctrl/*/pinmux-pins; do
+        [ -r "$pm" ] || continue
+        chip_dir=""
+        pctrl_name=$(basename "$(dirname "$pm")")
+        for c in /sys/class/gpio/gpiochip*; do
+            [ -r "$c/label" ] || continue
+            if [ "$(cat "$c/label" 2>/dev/null)" = "$pctrl_name" ]; then
+                chip_dir="$c"
+                break
+            fi
+        done
+        [ -n "$chip_dir" ] || continue
+        base=$(cat "$chip_dir/base" 2>/dev/null || echo "")
+        ngpio=$(cat "$chip_dir/ngpio" 2>/dev/null || echo 0)
+        case "$base" in ''|*[!0-9]*) continue ;; esac
+        case "$ngpio" in ''|*[!0-9]*) continue ;; esac
+        for pin_num in $(awk 'tolower($0) ~ /8af8800\.usb|usb.*vbus|usb.*supply|usb_supply/ && match($0, /^pin [0-9]+/) { p=$2; gsub(/[^0-9]/,"",p); if(p!="") print p }' "$pm" 2>/dev/null); do
+            [ "$pin_num" -lt "$ngpio" ] 2>/dev/null || continue
+            sys_gpio=$((base + pin_num))
+            found="$found $sys_gpio"
+        done
+    done
+    # Fallback when debugfs pinctrl is unmounted on Qualcomm IPQ95xx (usb_supply_pin = gpio64)
+    if [ -z "$found" ] && grep -qi 'ipq95' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+        for c in /sys/class/gpio/gpiochip*; do
+            [ -r "$c/label" ] || continue
+            if [ "$(cat "$c/label" 2>/dev/null)" = "1000000.pinctrl" ]; then
+                base=$(cat "$c/base" 2>/dev/null || echo "")
+                ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+                if [ -n "$base" ] && [ "$ngpio" -gt 64 ] 2>/dev/null; then
+                    found="$((base + 64))"
+                fi
+                break
+            fi
+        done
+    fi
+    printf '%s' "$found" | awk '{for(i=1;i<=NF;i++) if(!seen[$i]++){printf "%s%s", (c++?" ":""), $i}}'
+}
+
+set_usb_vbus_gpio_state() {
+    local target="$1" gpios="" g cnt=0 cur_dir
+    gpios=$(find_usb_vbus_gpios)
+    for g in $gpios; do
+        if [ ! -e "/sys/class/gpio/gpio${g}" ] && [ -w /sys/class/gpio/export ]; then
+            echo "$g" > /sys/class/gpio/export 2>/dev/null || true
+        fi
+        [ -d "/sys/class/gpio/gpio${g}" ] || continue
+        cur_dir=$(cat "/sys/class/gpio/gpio${g}/direction" 2>/dev/null || echo "")
+        if [ "$cur_dir" != "out" ] && [ -w "/sys/class/gpio/gpio${g}/direction" ]; then
+            echo out > "/sys/class/gpio/gpio${g}/direction" 2>/dev/null || true
+        fi
+        if [ -w "/sys/class/gpio/gpio${g}/value" ] && echo "$target" > "/sys/class/gpio/gpio${g}/value" 2>/dev/null; then
+            cnt=$((cnt + 1))
+        fi
+    done
+    printf '%s' "$cnt"
+}
+
+set_usb_power_phase() {
+    # Usage: set_usb_power_phase <on|off>  -> prints "<cycled_count>|<method>|<vbus_supported>"
+    local target="$1" gpio_val="1" dis_val="0" auth_val="1"
+    local g_cnt=0 p_cnt=0 a_cnt=0 cnt=0 method="none" sup="false" pdis udev
+    if [ "$target" = "off" ]; then
+        gpio_val="0"; dis_val="1"; auth_val="0"
+    fi
+
+    g_cnt=$(set_usb_vbus_gpio_state "$gpio_val")
+    [ "$g_cnt" -gt 0 ] && sup="true"
+
+    for pdis in /sys/bus/usb/devices/*/usb*-port*/disable /sys/bus/usb/devices/*/*/usb*-port*/disable; do
+        [ -w "$pdis" ] || continue
+        if echo "$dis_val" > "$pdis" 2>/dev/null; then
+            p_cnt=$((p_cnt + 1))
+        fi
+    done
+
+    if [ "$g_cnt" -eq 0 ] && [ "$p_cnt" -eq 0 ]; then
+        for udev in /sys/bus/usb/devices/[0-9]*-[0-9]*; do
+            case "$(basename "$udev")" in *:*) continue ;; esac
+            [ -w "$udev/authorized" ] || continue
+            if echo "$auth_val" > "$udev/authorized" 2>/dev/null; then
+                a_cnt=$((a_cnt + 1))
+            fi
+        done
+    elif [ "$target" = "on" ]; then
+        for udev in /sys/bus/usb/devices/[0-9]*-[0-9]*; do
+            case "$(basename "$udev")" in *:*) continue ;; esac
+            [ -w "$udev/authorized" ] && echo 1 > "$udev/authorized" 2>/dev/null || true
+        done
+    fi
+
+    if [ "$g_cnt" -gt 0 ]; then
+        cnt="$g_cnt"; method="vbus_gpio"
+    elif [ "$p_cnt" -gt 0 ]; then
+        cnt="$p_cnt"; method="port_power"
+    elif [ "$a_cnt" -gt 0 ]; then
+        cnt="$a_cnt"; method="usb_reauthorize"
+    fi
+    printf '%s|%s|%s' "$cnt" "$method" "$sup"
+}
+
+get_usb_vbus_status() {
+    local gpios="" g val="" state="on" method="port_power" supported=false
+    gpios=$(find_usb_vbus_gpios)
+    if [ -n "$gpios" ]; then
+        supported=true
+        method="vbus_gpio"
+        for g in $gpios; do
+            if [ ! -e "/sys/class/gpio/gpio${g}" ] && [ -w /sys/class/gpio/export ]; then
+                echo "$g" > /sys/class/gpio/export 2>/dev/null || true
+            fi
+            if [ -r "/sys/class/gpio/gpio${g}/value" ]; then
+                val=$(tr -d '[:space:]' < "/sys/class/gpio/gpio${g}/value" 2>/dev/null || echo "")
+                [ "$val" = "0" ] && state="off"
+                break
+            fi
+        done
+    elif [ -f /tmp/maxnet_usb_vbus_off ]; then
+        state="off"
+    fi
+    jq -cn --argjson sup "$supported" --arg st "$state" --arg m "$method" --arg g "$gpios" \
+        '{status:"ok",action:"vbus_power",vbus_supported:$sup,state:$st,method:$m,gpios:$g}'
+}
+
+apply_usb_vbus_action() {
+    local mode="$1" res cnt method sup g_list
+    g_list=$(find_usb_vbus_gpios)
+    if [ "$mode" = "cycle" ]; then
+        res=$(set_usb_power_phase "off")
+        cnt="${res%%|*}"; res="${res#*|}"; method="${res%%|*}"; sup="${res#*|}"
+        sleep 2
+        rm -f /tmp/maxnet_usb_vbus_off 2>/dev/null || true
+        set_usb_power_phase "on" >/dev/null
+        if [ "${cnt:-0}" -gt 0 ]; then
+            jq -cn --argjson n "$cnt" --arg m "$method" --arg g "$g_list" --argjson sup "$sup" \
+                '{status:"ok",action:"power_cycle",state:"on",cycled:$n,method:$m,gpios:$g,vbus_supported:$sup,message:("Power-cycled " + ($n|tostring) + " USB control(s) via " + $m + ".")}'
+        else
+            echo '{"status":"ok","action":"power_cycle","state":"on","cycled":0,"method":"none","vbus_supported":false,"message":"USB reset complete (no external USB ports/devices attached)."}'
+        fi
+        return 0
+    fi
+
+    if [ "$mode" = "off" ]; then
+        touch /tmp/maxnet_usb_vbus_off 2>/dev/null || true
+    else
+        rm -f /tmp/maxnet_usb_vbus_off 2>/dev/null || true
+    fi
+    res=$(set_usb_power_phase "$mode")
+    cnt="${res%%|*}"; res="${res#*|}"; method="${res%%|*}"; sup="${res#*|}"
+    jq -cn --argjson n "${cnt:-0}" --arg st "$mode" --arg m "$method" --arg g "$g_list" --argjson sup "$sup" \
+        '{status:"ok",action:"vbus_power",state:$st,cycled:$n,method:$m,gpios:$g,vbus_supported:$sup,message:("USB port power turned " + ($st|ascii_upcase) + " (" + $m + ").")}'
+}
+
+if [ "$ACTION" = "vbus_power" ]; then
+    VBUS_ST=$(echo "$POST_DATA" | jq -r '.state // empty' 2>/dev/null)
+    [ -z "$VBUS_ST" ] && VBUS_ST=$(echo "$QUERY_STRING" | sed -n 's/^.*state=\([^&]*\).*$/\1/p')
+    [ -z "$VBUS_ST" ] && VBUS_ST="status"
+    case "$VBUS_ST" in
+        status|get)
+            get_usb_vbus_status
+            exit 0
+            ;;
+        on|1|true|enable)
+            require_post_method
+            apply_usb_vbus_action "on"
+            exit 0
+            ;;
+        off|0|false|disable)
+            require_post_method
+            apply_usb_vbus_action "off"
+            exit 0
+            ;;
+        cycle|reset)
+            require_post_method
+            apply_usb_vbus_action "cycle"
+            exit 0
+            ;;
+        *)
+            echo '{"status":"error","message":"Invalid state parameter (expected on, off, cycle, status)"}'
+            exit 0
+            ;;
+    esac
+fi
+
+if [ "$ACTION" = "power_cycle" ]; then
+    require_post_method
+    apply_usb_vbus_action "cycle"
+    exit 0
+fi
+
 if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart_modems" ]; then
+    require_post_method
     TARGET_IFACE=$(echo "$POST_DATA" | jq -r '.iface // .interface // empty' 2>/dev/null)
     [ -z "$TARGET_IFACE" ] && TARGET_IFACE=$(echo "$QUERY_STRING" | sed -n 's/^.*iface=\([^&]*\).*$/\1/p')
     [ -z "$TARGET_IFACE" ] && TARGET_IFACE="all"
@@ -66,14 +261,20 @@ if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart_modems" ]; then
 
     SERIAL=$(echo "$POST_DATA" | jq -r '.serial // empty' 2>/dev/null)
     [ -z "$SERIAL" ] && SERIAL=$(echo "$QUERY_STRING" | sed -n 's/^.*serial=\([^&]*\).*$/\1/p')
+    if [ -n "$SERIAL" ]; then
+        if ! printf '%s' "$SERIAL" | grep -Eq '^[A-Za-z0-9._:-]+$' || [ "${SERIAL#-}" != "$SERIAL" ]; then
+            echo '{"status":"error","message":"Invalid ADB device serial"}'
+            exit 0
+        fi
+    fi
 
     if [ "$REBOOT_ADB" = "true" ]; then
         if [ -n "$SERIAL" ]; then
-            adb -s "$SERIAL" reboot >/dev/null 2>&1 &
-            echo "{\"status\": \"ok\", \"action\": \"reboot_adb\", \"serial\": \"$SERIAL\", \"message\": \"ADB reboot signal dispatched to phone hardware ($SERIAL). Device is restarting.\"}"
+            adb -s "$SERIAL" reboot </dev/null >/dev/null 2>&1 &
+            jq -cn --arg s "$SERIAL" '{status:"ok",action:"reboot_adb",serial:$s,message:("ADB reboot signal dispatched to phone hardware (" + $s + "). Device is restarting.")}'
         else
-            adb reboot >/dev/null 2>&1 &
-            echo "{\"status\": \"ok\", \"action\": \"reboot_adb\", \"message\": \"ADB reboot signal dispatched to connected Android phone hardware.\"}"
+            adb reboot </dev/null >/dev/null 2>&1 &
+            echo '{"status": "ok", "action": "reboot_adb", "message": "ADB reboot signal dispatched to connected Android phone hardware."}'
         fi
         exit 0
     fi
@@ -82,43 +283,54 @@ if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart_modems" ]; then
         for uif in usb0 usb1 usb2 usb3 usb4 usb5; do
             [ -d "/sys/class/net/${uif}" ] || [ -n "$(uci -q get usb_wan.${uif})" ] || continue
             net_sec=$([ "$uif" = "usb0" ] && echo "wan_usb" || echo "wan_${uif}")
-            ifup "$net_sec" 2>/dev/null
-            udhcpc -i "$uif" -n -q 2>/dev/null &
+            ifup "$net_sec" >/dev/null 2>&1 || true
         done
-        /etc/init.d/network reload 2>/dev/null
+        /etc/init.d/network reload >/dev/null 2>&1 || true
         echo '{"status": "ok", "action": "restart_interfaces", "target": "all", "message": "All detected USB modem interfaces restarted and fresh DHCP leases acquired."}'
         exit 0
     else
+        case "$TARGET_IFACE" in ''|*[!a-zA-Z0-9_-]*) TARGET_IFACE="usb0" ;; esac
         if [ "$TARGET_IFACE" = "usb0" ]; then
-            ifdown wan_usb 2>/dev/null
+            ifdown wan_usb >/dev/null 2>&1 || true
             sleep 1
-            ifup wan_usb 2>/dev/null
-            udhcpc -i usb0 -n -q 2>/dev/null &
+            ifup wan_usb >/dev/null 2>&1 || true
         else
-            ifdown "wan_${TARGET_IFACE}" 2>/dev/null
+            ifdown "wan_${TARGET_IFACE}" >/dev/null 2>&1 || true
             sleep 1
-            ifup "wan_${TARGET_IFACE}" 2>/dev/null
-            udhcpc -i "$TARGET_IFACE" -n -q 2>/dev/null &
+            ifup "wan_${TARGET_IFACE}" >/dev/null 2>&1 || true
         fi
-        echo "{\"status\": \"ok\", \"action\": \"restart_interface\", \"target\": \"$TARGET_IFACE\", \"message\": \"USB interface $TARGET_IFACE soft-restarted and DHCP lease renewed successfully.\"}"
+        jq -cn --arg t "$TARGET_IFACE" '{status:"ok",action:"restart_interface",target:$t,message:("USB interface " + $t + " soft-restarted and DHCP lease renewed successfully.")}'
         exit 0
     fi
 fi
 
 if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     MODE=$(echo "$POST_DATA" | jq -r '.mode // "balanced"' 2>/dev/null)
     WATCHDOG=$(echo "$POST_DATA" | jq -r '.watchdog // 1' 2>/dev/null)
     PING_TARGET=$(echo "$POST_DATA" | jq -r '.ping_target // "1.1.1.1"' 2>/dev/null)
     PING_INT=$(echo "$POST_DATA" | jq -r '.ping_interval // 15' 2>/dev/null)
-    DNS_OVERRIDE=$(echo "$POST_DATA" | jq -r '.dns_override // "1.1.1.1 8.8.8.8"' 2>/dev/null)
+    case "$PING_INT" in ''|*[!0-9]*) PING_INT=15 ;; esac
+    PING_TARGET=$(echo "$PING_TARGET" | tr -cd 'a-zA-Z0-9.:_-')
+    [ -n "$PING_TARGET" ] || PING_TARGET="1.1.1.1"
+    DNS_OVERRIDE=$(echo "$POST_DATA" | jq -r 'if has("dns_override") then (.dns_override // "") else "__KEEP__" end' 2>/dev/null)
     AUTO_REC=$(echo "$POST_DATA" | jq -r '.auto_reconnect // 1' 2>/dev/null)
     TETHER_PROTO=$(echo "$POST_DATA" | jq -r '.tether_proto // "ncm"' 2>/dev/null)
+
+    if [ "$DNS_OVERRIDE" != "__KEEP__" ] && [ -n "$(printf '%s' "$DNS_OVERRIDE" | tr -d ' ,\t\r\n')" ]; then
+        DNS_OVERRIDE=$(normalize_dns_list "$DNS_OVERRIDE" 1) || {
+            echo '{"status":"error","message":"Invalid USB WAN DNS server IP address."}'
+            exit 0
+        }
+    elif [ "$DNS_OVERRIDE" != "__KEEP__" ]; then
+        DNS_OVERRIDE=""
+    fi
 
     uci -q set usb_wan.global.mode="$MODE"
     uci -q set usb_wan.global.watchdog="$WATCHDOG"
     uci -q set usb_wan.global.ping_target="$PING_TARGET"
     uci -q set usb_wan.global.ping_interval="$PING_INT"
-    uci -q set usb_wan.global.dns_override="$DNS_OVERRIDE"
+    [ "$DNS_OVERRIDE" != "__KEEP__" ] && uci -q set usb_wan.global.dns_override="$DNS_OVERRIDE"
     uci -q set usb_wan.global.auto_reconnect="$AUTO_REC"
     uci -q set usb_wan.global.tether_proto="$TETHER_PROTO"
 
@@ -127,14 +339,17 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
     if [ -n "$DEVS" ]; then
         echo "$DEVS" | while read -r d; do
             [ -z "$d" ] && continue
-            D_ID=$(echo "$d" | jq -r '.id' 2>/dev/null)
+            D_ID=$(echo "$d" | jq -r '.id' 2>/dev/null | tr -cd 'a-zA-Z0-9_')
             D_EN=$(echo "$d" | jq -r '.enabled' 2>/dev/null)
             D_WEIGHT=$(echo "$d" | jq -r '.weight // 50' 2>/dev/null)
             D_METRIC=$(echo "$d" | jq -r '.metric // 100' 2>/dev/null)
-            D_MTU=$(echo "$d" | jq -r '.mtu // 1420' 2>/dev/null)
+            D_MTU=$(echo "$d" | jq -r '.mtu // 1400' 2>/dev/null)
             D_NAME=$(echo "$d" | jq -r '.name // empty' 2>/dev/null)
 
             [ -z "$D_ID" ] && continue
+            case "$D_WEIGHT" in ''|*[!0-9]*) D_WEIGHT=50 ;; esac
+            case "$D_METRIC" in ''|*[!0-9]*) D_METRIC=100 ;; esac
+            case "$D_MTU" in ''|*[!0-9]*) D_MTU=1400 ;; esac
             if ! uci -q get "usb_wan.$D_ID" >/dev/null; then
                 uci -q set "usb_wan.$D_ID=device"
                 uci -q set "usb_wan.$D_ID.interface=$D_ID"
@@ -159,10 +374,18 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
     uci commit usb_wan
     uci commit network 2>/dev/null
 
-    # Apply DNS override if provided
-    if [ -n "$DNS_OVERRIDE" ]; then
-        uci -q set network.wan_usb.peerdns='0'
-        uci -q set network.wan_usb.dns="$DNS_OVERRIDE"
+    # Apply or clear DNS override when explicitly supplied
+    if [ "$DNS_OVERRIDE" != "__KEEP__" ]; then
+        if [ -n "$DNS_OVERRIDE" ]; then
+            uci -q set network.wan_usb.peerdns='0'
+            uci -q delete network.wan_usb.dns
+            for _ds in $DNS_OVERRIDE; do
+                uci -q add_list network.wan_usb.dns="$_ds"
+            done
+        else
+            uci -q delete network.wan_usb.dns
+            uci -q set network.wan_usb.peerdns='1'
+        fi
         uci commit network 2>/dev/null
     fi
 
@@ -189,6 +412,7 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
 fi
 
 if [ "$ACTION" = "add_device" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     NEW_DEV=$(echo "$POST_DATA" | jq -r '.device // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9')
     NEW_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null)
     [ -z "$NEW_NAME" ] && NEW_NAME="USB Modem ($NEW_DEV)"
@@ -204,21 +428,26 @@ if [ "$ACTION" = "add_device" ]; then
     uci -q set "usb_wan.$NEW_DEV.enabled=1"
     uci -q set "usb_wan.$NEW_DEV.metric=120"
     uci -q set "usb_wan.$NEW_DEV.weight=50"
-    uci -q set "usb_wan.$NEW_DEV.mtu=1420"
+    uci -q set "usb_wan.$NEW_DEV.mtu=1400"
     uci commit usb_wan
 
-    # Create network interface if not present
+    # Create network interface and bind into WAN firewall zone if not present
     IFNAME="wan_${NEW_DEV}"
     if ! uci -q get "network.$IFNAME" >/dev/null; then
         uci -q set "network.$IFNAME=interface"
         uci -q set "network.$IFNAME.device=$NEW_DEV"
         uci -q set "network.$IFNAME.proto=dhcp"
         uci -q set "network.$IFNAME.metric=120"
-        uci -q set "network.$IFNAME.mtu=1420"
+        uci -q set "network.$IFNAME.mtu=1400"
         uci commit network
     fi
+    if uci -q get firewall.@zone[1] >/dev/null 2>&1; then
+        uci -q del_list firewall.@zone[1].network="$IFNAME"
+        uci -q add_list firewall.@zone[1].network="$IFNAME"
+        uci commit firewall 2>/dev/null || true
+    fi
 
-    echo "{\"status\": \"ok\", \"message\": \"Interface $NEW_DEV registered successfully\"}"
+    jq -cn --arg d "$NEW_DEV" '{status:"ok",message:("Interface " + $d + " registered successfully")}'
     exit 0
 fi
 
@@ -233,7 +462,8 @@ MODE=$(uci -q get usb_wan.global.mode || echo "balanced")
 WATCHDOG=$(uci -q get usb_wan.global.watchdog || echo "1")
 PING_TARGET=$(uci -q get usb_wan.global.ping_target || echo "1.1.1.1")
 PING_INT=$(uci -q get usb_wan.global.ping_interval || echo "15")
-DNS_OVERRIDE=$(uci -q get usb_wan.global.dns_override || echo "1.1.1.1 8.8.8.8")
+case "$PING_INT" in ''|*[!0-9]*) PING_INT=15 ;; esac
+DNS_OVERRIDE=$(uci -q get usb_wan.global.dns_override || echo "")
 AUTO_REC=$(uci -q get usb_wan.global.auto_reconnect || echo "1")
 TETHER_PROTO=$(uci -q get usb_wan.global.tether_proto || echo "$DEFAULT_PROTO")
 [ -z "$TETHER_PROTO" ] && TETHER_PROTO="$DEFAULT_PROTO"
@@ -253,7 +483,10 @@ for dev in $ALL_DEVS; do
     ENABLED=$(uci -q get "usb_wan.$dev.enabled" || echo "1")
     METRIC=$(uci -q get "usb_wan.$dev.metric" || echo "100")
     WEIGHT=$(uci -q get "usb_wan.$dev.weight" || echo "50")
-    MTU_CONF=$(uci -q get "usb_wan.$dev.mtu" || echo "1420")
+    MTU_CONF=$(uci -q get "usb_wan.$dev.mtu" || echo "1400")
+    case "$METRIC" in ''|*[!0-9]*) METRIC=100 ;; esac
+    case "$WEIGHT" in ''|*[!0-9]*) WEIGHT=50 ;; esac
+    case "$MTU_CONF" in ''|*[!0-9]*) MTU_CONF=1400 ;; esac
 
     IP_ADDR="--"
     MAC_ADDR=""
@@ -270,6 +503,8 @@ for dev in $ALL_DEVS; do
         CARRIER=$(cat "$SYS_PATH/operstate" 2>/dev/null || echo "unknown")
         RX_BYTES=$(cat "$SYS_PATH/statistics/rx_bytes" 2>/dev/null || echo 0)
         TX_BYTES=$(cat "$SYS_PATH/statistics/tx_bytes" 2>/dev/null || echo 0)
+        case "$RX_BYTES" in ''|*[!0-9]*) RX_BYTES=0 ;; esac
+        case "$TX_BYTES" in ''|*[!0-9]*) TX_BYTES=0 ;; esac
         
         # Check driver
         DRIVER=$(readlink "$SYS_PATH/device/driver" 2>/dev/null | awk -F/ '{print $NF}')
@@ -294,22 +529,32 @@ for dev in $ALL_DEVS; do
         fi
     fi
 
-    DEVICES_JSON="${DEVICES_JSON}{\"id\": \"$dev\", \"name\": \"$NAME\", \"interface\": \"$dev\", \"ip\": \"$IP_ADDR\", \"mac\": \"$MAC_ADDR\", \"mtu\": $MTU_CONF, \"metric\": $METRIC, \"weight\": $WEIGHT, \"enabled\": $([ "$ENABLED" = "1" ] && echo true || echo false), \"present\": $PHYS_PRESENT, \"status\": \"$STATUS\", \"carrier\": \"$CARRIER\", \"speed\": \"$SPEED\", \"driver\": \"$DRIVER\", \"rx_bytes\": $RX_BYTES, \"tx_bytes\": $TX_BYTES},"
+    DEV_OBJ=$(jq -cn \
+        --arg id "$dev" --arg name "$NAME" --arg iface "$dev" \
+        --arg ip "$IP_ADDR" --arg mac "$MAC_ADDR" \
+        --argjson mtu "$MTU_CONF" --argjson metric "$METRIC" --argjson weight "$WEIGHT" \
+        --argjson enabled "$([ "$ENABLED" = "1" ] && echo true || echo false)" \
+        --argjson present "$PHYS_PRESENT" \
+        --arg status "$STATUS" --arg carrier "$CARRIER" \
+        --arg speed "$SPEED" --arg driver "$DRIVER" \
+        --argjson rx "$RX_BYTES" --argjson tx "$TX_BYTES" \
+        '{id:$id,name:$name,interface:$iface,ip:$ip,mac:$mac,mtu:$mtu,metric:$metric,weight:$weight,enabled:$enabled,present:$present,status:$status,carrier:$carrier,speed:$speed,driver:$driver,rx_bytes:$rx,tx_bytes:$tx}')
+    DEVICES_JSON="${DEVICES_JSON}${DEVICES_JSON:+,}${DEV_OBJ}"
 done
 
-DEVICES_JSON=$(echo "$DEVICES_JSON" | sed 's/,$//')
+DNS_J=$(jq -Rn --arg v "$DNS_OVERRIDE" '$v')
+PING_J=$(jq -Rn --arg v "$PING_TARGET" '$v')
 
 cat << JSON
 {
   "status": "ok",
   "developer": "Mahendra Mali - Max",
-  "upi_support": "9824584454@ybl",
   "load_balancing": {
     "mode": "$MODE",
     "watchdog": $([ "$WATCHDOG" = "1" ] && echo true || echo false),
-    "ping_target": "$PING_TARGET",
+    "ping_target": $PING_J,
     "ping_interval": $PING_INT,
-    "dns_override": "$DNS_OVERRIDE",
+    "dns_override": $DNS_J,
     "auto_reconnect": $([ "$AUTO_REC" = "1" ] && echo true || echo false),
     "tether_proto": "$TETHER_PROTO"
   },

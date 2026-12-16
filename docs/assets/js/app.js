@@ -888,7 +888,7 @@ function renderFlashingGuide(modelId) {
   }
 }
 
-// Universal snippet text copy (for UPI ID, specific tokens, etc.)
+// Universal snippet text copy (for command snippets, tokens, etc.)
 window.copySnippetText = function(text, btn) {
   if (!text) return;
   const originalHtml = btn.innerHTML;

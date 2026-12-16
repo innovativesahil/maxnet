@@ -22,7 +22,7 @@ on:
   workflow_run:
     workflows:
       - "MaxNet Universal Router Firmware Engine"
-      - "Build Specific Router Model Firmware"
+      - "MAXNET Model-Wise Build & Validation Engine"
     types:
       - completed
   schedule:

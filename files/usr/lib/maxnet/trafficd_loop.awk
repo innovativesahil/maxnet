@@ -19,9 +19,10 @@ BEGIN {
 
   hw_conf = "/etc/maxnet_hardware.json";
   while ((getline hline < hw_conf) > 0) {
-    if (hline ~ /"retention_days":/) {
-      gsub(/[^0-9]/, "", hline);
-      if (hline + 0 > 0) retention_days = hline + 0;
+    if (match(hline, /"retention_days"[ \t]*:[ \t]*[0-9]+/)) {
+      s = substr(hline, RSTART, RLENGTH);
+      sub(/^[^:]*:[ \t]*/, "", s);
+      if (s + 0 > 0) retention_days = s + 0;
     }
   }
   close(hw_conf);
@@ -30,13 +31,15 @@ BEGIN {
   lifetime_rx = 0;
   lifetime_tx = 0;
   while ((getline line < lifetime_json) > 0) {
-    if (line ~ /"lifetime_rx_bytes":/) {
-      gsub(/[^0-9]/, "", line);
-      if (line + 0 > 0) lifetime_rx = line + 0;
+    if (match(line, /"lifetime_rx_bytes"[ \t]*:[ \t]*[0-9]+/)) {
+      s = substr(line, RSTART, RLENGTH);
+      sub(/^[^:]*:[ \t]*/, "", s);
+      if (s + 0 > 0) lifetime_rx = s + 0;
     }
-    if (line ~ /"lifetime_tx_bytes":/) {
-      gsub(/[^0-9]/, "", line);
-      if (line + 0 > 0) lifetime_tx = line + 0;
+    if (match(line, /"lifetime_tx_bytes"[ \t]*:[ \t]*[0-9]+/)) {
+      s = substr(line, RSTART, RLENGTH);
+      sub(/^[^:]*:[ \t]*/, "", s);
+      if (s + 0 > 0) lifetime_tx = s + 0;
     }
   }
   close(lifetime_json);

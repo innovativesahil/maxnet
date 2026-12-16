@@ -122,10 +122,10 @@
           },
           {
             "@type": "Question",
-            "name": "How can I support MaxNet development?",
+            "name": "How can I follow or contribute to MaxNet development?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "MaxNet is an independent community project. You can support the developer via UPI at 9824584454@ybl or join @the_max_lab on Telegram."
+              "text": "MaxNet is an independent community project. You can follow releases and source code on GitHub at https://github.com/ohhmax/maxnet or join @the_max_lab on Telegram."
             }
           }
         ]
@@ -327,7 +327,7 @@
             <div class="editorial-entry">
               <h3 class="entry-title">First-Boot Defaults &amp; Known Security Notes</h3>
               <p class="entry-text">
-                Clean factory flashes boot with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a self-signed TLS cert for initial setup. Set a <code>root</code> password and WPA2/WPA3 key immediately after boot; note runtime OTA checks SHA-256 only (<code>SIG_URL</code> is unset in CGI).
+                Clean factory flashes boot with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a self-signed TLS cert for initial setup. Set a <code>root</code> password and WPA2/WPA3 key immediately after boot; note runtime OTA enforces HTTPS, SHA-256 checksums, hardware target matching, and <code>sysupgrade -T</code> (without separate detached signature files).
               </p>
             </div>
           </div>
@@ -688,40 +688,40 @@
             <div class="qa-entry">
               <div class="qa-q">Q: How do OTA updates work?</div>
               <div class="qa-a">
-                Existing MaxNet installs check per-model manifests in <code>updates/&lt;model&gt;.json</code> via WebUI Updates and verify <code>sha256sum</code> before <code>sysupgrade</code> (note: runtime OTA currently passes an empty <code>SIG_URL</code>, so <code>usign</code> signatures are not enforced automatically; verify manual uploads before flashing).
+                Existing MaxNet installs check per-model manifests in <code>updates/&lt;model&gt;.json</code> via WebUI Updates and verify HTTPS download, <code>sha256sum</code>, hardware board match, and <code>sysupgrade -T</code> compatibility before flashing (no separate detached signature file is used; verify manual uploads independently before flashing).
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Section 5: Support Independent Open-Source Development -->
+        <!-- Section 5: Community & Source Code -->
         <div class="about-section-group">
           <div class="about-subhead-row">
             <span class="about-subhead-num">05</span>
-            <h2 class="about-section-heading">SUPPORT INDEPENDENT DEVELOPMENT</h2>
+            <h2 class="about-section-heading">COMMUNITY &amp; SOURCE CODE</h2>
           </div>
 
           <div class="support-story-block">
             <p class="entry-text" style="font-size: 14px; line-height: 1.7; color: var(--text-main); margin-bottom: 12px;">
-              MaxNet is an independent community project created without corporate sponsorship. I work from home on building open-source OpenWrt-based firmware for Jio AirFiber IDU routers, replacing vendor firmware restrictions with direct user control without paywalls.
+              MaxNet is an independent community project built on OpenWrt for Jio AirFiber IDU routers, replacing vendor firmware restrictions with open source tooling and user control.
             </p>
             <p class="entry-text" style="font-size: 13.5px; line-height: 1.7; color: var(--text-muted); margin-bottom: 16px;">
-              Kernel compilations, build pipelines, and firmware packaging are currently done on a low-budget laptop. If MaxNet has been useful to you, community contributions help cover personal living expenses and hardware testing/development setup.
+              Follow repository updates, inspect kernel patches and WebUI source code, or report issues on GitHub and Telegram.
             </p>
 
-            <!-- UPI ID & Copy Card -->
+            <!-- Repository & Telegram Cards -->
             <div class="support-channels-row">
-              <div class="support-card upi-card">
+              <div class="support-card telegram-card">
                 <div class="support-card-header">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="support-icon"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
-                  <span class="support-card-title">DIRECT UPI CONTRIBUTION</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="support-icon"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
+                  <span class="support-card-title">GITHUB REPOSITORY</span>
                 </div>
                 <div class="support-card-body">
-                  <code class="upi-code-text" id="upiValue">9824584454@ybl</code>
-                  <button class="btn-copy-upi" onclick="copySnippetText('9824584454@ybl', this)" title="Copy UPI ID">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                    <span>Copy UPI</span>
-                  </button>
+                  <span class="telegram-handle">ohhmax/maxnet</span>
+                  <a href="https://github.com/ohhmax/maxnet" target="_blank" rel="noopener" class="btn-telegram-link" title="Open GitHub Repository">
+                    <span>View Source</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  </a>
                 </div>
               </div>
 

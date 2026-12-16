@@ -1,4 +1,5 @@
 #!/bin/sh
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -10,8 +11,8 @@ echo ""
 . /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 
-if [ "$REQUEST_METHOD" = "POST" ] && [ -z "${POST_DATA:-}" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
-    POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+if [ "$REQUEST_METHOD" = "POST" ]; then
+    POST_DATA=$(read_post_body 65536 2>/dev/null || printf '%s' "${POST_DATA:-}")
 fi
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
@@ -21,8 +22,16 @@ is_valid_mac() {
     echo "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
 }
 
+require_post_json() {
+    if [ "${REQUEST_METHOD:-}" != "POST" ]; then
+        echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'
+        exit 0
+    fi
+}
+
 # ACTION: ADD STATIC LEASE
 if [ "$ACTION" = "add_lease" ]; then
+    require_post_json
     L_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
     L_MAC=$(echo "$POST_DATA" | jq -r '.mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     L_IP=$(echo "$POST_DATA" | jq -r '.ip // empty' 2>/dev/null | tr -cd '0-9.')
@@ -38,7 +47,7 @@ if [ "$ACTION" = "add_lease" ]; then
         exit 0
     fi
 
-    for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2); do
+    for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2 | awk 'NR>0{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}'); do
         cur_mac=$(uci -q get "dhcp.$idx.mac")
         if [ "$cur_mac" = "$L_MAC" ]; then
             uci -q delete "dhcp.$idx"
@@ -50,23 +59,24 @@ if [ "$ACTION" = "add_lease" ]; then
     uci set "dhcp.$SEC.mac=$L_MAC"
     uci set "dhcp.$SEC.ip=$L_IP"
     uci commit dhcp
-    (/etc/init.d/dnsmasq restart >/dev/null 2>&1) &
+    (/etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
     echo '{"status": "ok", "message": "Static lease added successfully."}'
     exit 0
 fi
 
 # ACTION: DELETE STATIC LEASE
 if [ "$ACTION" = "del_lease" ]; then
+    require_post_json
     D_MAC=$(echo "$POST_DATA" | jq -r '.mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     if [ -n "$D_MAC" ]; then
-        for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2); do
+        for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2 | awk 'NR>0{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}'); do
             cur_mac=$(uci -q get "dhcp.$idx.mac")
             if [ "$cur_mac" = "$D_MAC" ]; then
                 uci -q delete "dhcp.$idx"
             fi
         done
         uci commit dhcp
-        (/etc/init.d/dnsmasq restart >/dev/null 2>&1) &
+        (/etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
         echo '{"status": "ok", "message": "Static lease removed."}'
         exit 0
     fi
@@ -76,6 +86,7 @@ fi
 
 # ACTION: CONFIGURE WAN INTERFACE (DHCP / PPPOE / STATIC WITH CUSTOM MAC)
 if [ "$ACTION" = "set_wan" ]; then
+    require_post_json
     WAN_P=$(echo "$POST_DATA" | jq -r '.proto // "dhcp"' 2>/dev/null)
     WAN_U=$(echo "$POST_DATA" | jq -r '.username // empty' 2>/dev/null)
     WAN_PW=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null)
@@ -86,13 +97,32 @@ if [ "$ACTION" = "set_wan" ]; then
     WAN_NM=$(echo "$POST_DATA" | jq -r '.netmask // empty' 2>/dev/null)
     WAN_GW=$(echo "$POST_DATA" | jq -r '.gateway // empty' 2>/dev/null)
     WAN_DNS=$(echo "$POST_DATA" | jq -r '.dns // empty' 2>/dev/null)
+    WAN_PEERDNS=$(echo "$POST_DATA" | jq -r 'if has("peerdns") then (.peerdns | tostring) else "" end' 2>/dev/null)
+    WAN_STRICT_DNS=$(echo "$POST_DATA" | jq -r 'if has("strict_dns") then (.strict_dns | tostring) else "" end' 2>/dev/null)
+    WAN_CLEAR_PW=$(echo "$POST_DATA" | jq -r 'if has("clear_password") then (.clear_password | tostring) else "false" end' 2>/dev/null)
+
+    if [ -n "$(printf '%s' "$WAN_DNS" | tr -d ' ,\t\r\n')" ]; then
+        WAN_DNS=$(normalize_dns_list "$WAN_DNS" 1) || {
+            echo '{"status":"error","message":"Invalid WAN DNS server IP address."}'
+            exit 0
+        }
+    else
+        WAN_DNS=""
+    fi
 
     if [ "$WAN_P" = "pppoe" ]; then
+        [ -n "$WAN_U" ] || WAN_U=$(uci -q get network.wan.username || true)
+        if [ -z "$WAN_PW" ] && [ "$WAN_CLEAR_PW" != "true" ] && [ "$WAN_CLEAR_PW" != "1" ]; then
+            WAN_PW=$(uci -q get network.wan.password || true)
+        fi
         uci set network.wan.proto="pppoe"
         uci set network.wan.username="$WAN_U"
-        uci set network.wan.password="$WAN_PW"
+        [ -n "$WAN_PW" ] && uci set network.wan.password="$WAN_PW" || uci -q delete network.wan.password
         [ -n "$WAN_SRV" ] && uci set network.wan.service="$WAN_SRV" || uci -q delete network.wan.service
-        [ -n "$WAN_MTU" ] && [ "$WAN_MTU" -ge 576 ] && [ "$WAN_MTU" -le 1500 ] && uci set network.wan.mtu="$WAN_MTU" || uci set network.wan.mtu="1492"
+        case "$WAN_MTU" in
+            ''|*[!0-9]*) uci set network.wan.mtu="1492" ;;
+            *) if [ "$WAN_MTU" -ge 576 ] && [ "$WAN_MTU" -le 1500 ]; then uci set network.wan.mtu="$WAN_MTU"; else uci set network.wan.mtu="1492"; fi ;;
+        esac
         uci -q delete network.wan.ipaddr
         uci -q delete network.wan.netmask
         uci -q delete network.wan.gateway
@@ -104,33 +134,48 @@ if [ "$ACTION" = "set_wan" ]; then
             jq -cn --arg msg "$REL_ERR" '{status:"error",message:$msg}'
             exit 0
         }
-        if [ -n "$(printf '%s' "$WAN_DNS" | tr -d ' ,\t\r\n')" ]; then
-            WAN_DNS=$(normalize_dns_list "$WAN_DNS" 1) || {
-                echo '{"status":"error","message":"Invalid WAN DNS server IP address."}'
-                exit 0
-            }
-        else
-            WAN_DNS=""
-        fi
         uci set network.wan.proto="static"
         uci set network.wan.ipaddr="$WAN_IP_VAL"
         uci set network.wan.netmask="$WAN_NM"
         [ -n "$WAN_GW" ] && uci set network.wan.gateway="$WAN_GW" || uci -q delete network.wan.gateway
-        if [ -n "$WAN_DNS" ]; then
-            uci -q delete network.wan.dns
-            for s in $WAN_DNS; do uci add_list network.wan.dns="$s"; done
-        fi
         uci -q delete network.wan.username
         uci -q delete network.wan.password
     else
         uci set network.wan.proto="dhcp"
-        [ -n "$WAN_MTU" ] && [ "$WAN_MTU" -ge 576 ] && [ "$WAN_MTU" -le 1500 ] && uci set network.wan.mtu="$WAN_MTU" || uci set network.wan.mtu="1500"
+        case "$WAN_MTU" in
+            ''|*[!0-9]*) uci set network.wan.mtu="1500" ;;
+            *) if [ "$WAN_MTU" -ge 576 ] && [ "$WAN_MTU" -le 1500 ]; then uci set network.wan.mtu="$WAN_MTU"; else uci set network.wan.mtu="1500"; fi ;;
+        esac
         uci -q delete network.wan.username
         uci -q delete network.wan.password
         uci -q delete network.wan.ipaddr
         uci -q delete network.wan.netmask
         uci -q delete network.wan.gateway
     fi
+
+    if [ -n "$WAN_DNS" ]; then
+        uci -q delete network.wan.dns
+        for s in $WAN_DNS; do uci add_list network.wan.dns="$s"; done
+        if [ "$WAN_STRICT_DNS" = "1" ] || [ "$WAN_STRICT_DNS" = "true" ] || [ "$WAN_PEERDNS" = "0" ] || [ "$WAN_PEERDNS" = "false" ]; then
+            uci set network.wan.peerdns='0'
+            type sync_dnsmasq_upstream_mode >/dev/null 2>&1 && sync_dnsmasq_upstream_mode 1 "$WAN_DNS"
+        elif [ "$WAN_STRICT_DNS" = "0" ] || [ "$WAN_STRICT_DNS" = "false" ] || [ "$WAN_PEERDNS" = "1" ] || [ "$WAN_PEERDNS" = "true" ]; then
+            uci set network.wan.peerdns='1'
+            type sync_dnsmasq_upstream_mode >/dev/null 2>&1 && sync_dnsmasq_upstream_mode 0 "$WAN_DNS"
+        else
+            CUR_WPEER=$(uci -q get network.wan.peerdns 2>/dev/null || echo '1')
+            CUR_W_STRICT=$([ "$CUR_WPEER" = "0" ] && echo 1 || echo 0)
+            type sync_dnsmasq_upstream_mode >/dev/null 2>&1 && sync_dnsmasq_upstream_mode "$CUR_W_STRICT" "$WAN_DNS"
+        fi
+    elif echo "$POST_DATA" | jq -e 'has("dns")' >/dev/null 2>&1; then
+        uci -q delete network.wan.dns
+        uci -q set network.wan.peerdns='1'
+        CUR_LAN_DNS=$(uci -q get network.lan.dns | tr '\n' ' ' | xargs 2>/dev/null || true)
+        CUR_STRICT=$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo '0')
+        type sync_dnsmasq_upstream_mode >/dev/null 2>&1 && sync_dnsmasq_upstream_mode "$CUR_STRICT" "$CUR_LAN_DNS"
+    fi
+    CUR_LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+    [ -n "$CUR_LAN_IP" ] && [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ] && type sync_lan_dhcp_options >/dev/null 2>&1 && sync_lan_dhcp_options "$CUR_LAN_IP" "" 0
 
     # Custom MAC address for WAN (MAC Clone)
     if [ "$WAN_MAC" = "reset" ] || [ "$WAN_MAC" = "default" ] || [ -z "$WAN_MAC" ]; then
@@ -140,52 +185,119 @@ if [ "$ACTION" = "set_wan" ]; then
     fi
 
     uci commit network
-    (/sbin/ifup wan >/dev/null 2>&1) &
+    uci commit dhcp
+    (/etc/init.d/network reload >/dev/null 2>&1; /sbin/ifup wan >/dev/null 2>&1; /etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
     echo '{"status": "ok", "message": "WAN interface configuration applied successfully."}'
     exit 0
 fi
 
-# ACTION: TOGGLE WAN AS LAN (BRIDGE WAN INTO BR-LAN OR RESTORE WAN UPLINK)
-if [ "$ACTION" = "set_wan_as_lan" ]; then
-    EN=$(echo "$POST_DATA" | jq -r '.enabled // empty' 2>/dev/null)
-    [ -z "$EN" ] && EN=$(echo "$QUERY_STRING" | sed -n 's/^.*enabled=\([^&]*\).*$/\1/p')
-
-    dev_sec=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'=' -f1 | head -n1)
-    [ -z "$dev_sec" ] && dev_sec="@device[0]"
-
-    if [ "$EN" = "1" ] || [ "$EN" = "true" ]; then
-        # ON: Bridge wan into br-lan and disable wan routing
-        if ! uci -q get "network.$dev_sec.ports" | grep -qw "wan"; then
-            uci -q add_list "network.$dev_sec.ports=wan"
+# ACTION: SET WAN PORT MODE (standard | wan_as_lan | lan_as_wan_1 | lan_as_wan_4) WITH SAFE VALIDATION & ROLLBACK
+if [ "$ACTION" = "set_wan_mode" ] || [ "$ACTION" = "set_wan_as_lan" ]; then
+    require_post_json
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    if [ "$ACTION" = "set_wan_as_lan" ]; then
+        EN=$(echo "$POST_DATA" | jq -r '.enabled // empty' 2>/dev/null)
+        [ -z "$EN" ] && EN=$(echo "$QUERY_STRING" | sed -n 's/^.*enabled=\([^&]*\).*$/\1/p')
+        if [ "$EN" = "1" ] || [ "$EN" = "true" ]; then
+            TARGET_MODE="wan_as_lan"
+        else
+            TARGET_MODE="standard"
         fi
-        uci -q set network.wan.disabled='1'
-        uci -q set network.wan6.disabled='1'
-        uci commit network
-
-        brctl addif br-lan wan 2>/dev/null || true
-        ip link set dev wan up 2>/dev/null || true
-        echo '{"status": "ok", "wan_as_lan": true, "message": "WAN port bridged into LAN (br-lan). WAN uplink disabled."}'
-        (sleep 1; /sbin/ifdown wan >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
-        exit 0
+        FORCE_APPLY="true"
+        AUTO_ROLLBACK="false"
     else
-        # OFF: Standard WAN uplink (Default)
-        uci -q del_list "network.$dev_sec.ports=wan"
-        uci -q delete network.wan.disabled
-        uci -q delete network.wan6.disabled
-        cur_proto=$(uci -q get network.wan.proto)
-        [ -z "$cur_proto" ] && uci -q set network.wan.proto='dhcp'
-        uci commit network
+        TARGET_MODE=$(echo "$POST_DATA" | jq -r '.mode // empty' 2>/dev/null)
+        [ -z "$TARGET_MODE" ] && TARGET_MODE=$(echo "$QUERY_STRING" | sed -n 's/^.*mode=\([^&]*\).*$/\1/p')
+        FORCE_APPLY=$(echo "$POST_DATA" | jq -r '.force // false' 2>/dev/null)
+        AUTO_ROLLBACK=$(echo "$POST_DATA" | jq -r '.auto_rollback // false' 2>/dev/null)
+    fi
 
-        brctl delif br-lan wan 2>/dev/null || true
-        echo '{"status": "ok", "wan_as_lan": false, "message": "Standard WAN uplink restored. WAN port unbridged from LAN."}'
-        (sleep 1; /sbin/ifup wan >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+    # Guard against cutting off the active admin cable on lan1 / lan4 without explicit confirmation
+    CHECK_PORT=""
+    [ "$TARGET_MODE" = "lan_as_wan_1" ] && CHECK_PORT="lan1"
+    [ "$TARGET_MODE" = "lan_as_wan_4" ] && CHECK_PORT="lan4"
+    CLIENT_IP="${REMOTE_ADDR:-}"
+    case "$CLIENT_IP" in
+        127.0.0.1|::1|::ffff:127.0.0.1|'')
+            [ -n "${HTTP_X_REAL_IP:-}" ] && CLIENT_IP="${HTTP_X_REAL_IP%%,*}"
+            ;;
+    esac
+    if [ -n "$CHECK_PORT" ] && [ "$FORCE_APPLY" != "true" ] && [ -n "$CLIENT_IP" ]; then
+        if is_client_on_bridge_port "$CLIENT_IP" "$CHECK_PORT"; then
+            jq -cn --arg port "$CHECK_PORT" --arg mode "$TARGET_MODE" \
+                '{status:"confirm_required", confirm_required:true, port:$port, mode:$mode, message:("Your admin session is connected on " + ($port | ascii_upcase) + ". Remapping it to WAN will disconnect this port. Confirm to apply with 45s auto-rollback.")}'
+            exit 0
+        fi
+    fi
+
+    WAN_PORT_ERR=""
+    if ! apply_wan_port_mode "$TARGET_MODE" 1; then
+        jq -cn --arg msg "${WAN_PORT_ERR:-Failed to apply WAN port mode.}" '{status:"error", message:$msg}'
         exit 0
+    fi
+
+    _rb_tok=""
+    if [ "$AUTO_ROLLBACK" = "true" ]; then
+        _rb_tok="${$}_$(date +%s 2>/dev/null || echo 0)"
+        printf '%s\n' "$_rb_tok" > /tmp/maxnet_wan_mode_pending
+    else
+        rm -f /tmp/maxnet_wan_mode_pending
+    fi
+
+    ACTUAL_MODE=$(detect_wan_port_mode)
+    IS_WAN_AS_LAN=false
+    [ "$ACTUAL_MODE" = "wan_as_lan" ] && IS_WAN_AS_LAN=true
+    jq -cn \
+        --arg mode "$ACTUAL_MODE" \
+        --argjson wan_as_lan "$IS_WAN_AS_LAN" \
+        --argjson rb "$([ "$AUTO_ROLLBACK" = "true" ] && echo true || echo false)" \
+        '{status:"ok", wan_mode:$mode, wan_as_lan:$wan_as_lan, rollback_pending:$rb, message:("WAN port mode applied: " + $mode)}'
+
+    # Flush HTTP JSON response cleanly before triggering live netifd/bridge/firewall reload
+    (
+        sleep 1
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        apply_wan_port_mode_live "$ACTUAL_MODE" >/dev/null 2>&1
+        if [ "$AUTO_ROLLBACK" = "true" ] && [ -n "$_rb_tok" ]; then
+            sleep 45
+            if [ "$(cat /tmp/maxnet_wan_mode_pending 2>/dev/null)" = "$_rb_tok" ]; then
+                rollback_wan_port_mode >/dev/null 2>&1
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
+
+if [ "$ACTION" = "confirm_wan_mode" ]; then
+    require_post_json
+    rm -f /tmp/maxnet_wan_mode_pending /tmp/maxnet_wan_mode_rollback_done
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    ACTUAL_MODE=$(detect_wan_port_mode)
+    jq -cn --arg mode "$ACTUAL_MODE" '{status:"ok", confirmed:true, wan_mode:$mode, message:"WAN/LAN port mapping confirmed and persisted."}'
+    exit 0
+fi
+
+if [ "$ACTION" = "rollback_wan_mode" ]; then
+    require_post_json
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    if rollback_wan_port_mode 1; then
+        ACTUAL_MODE=$(detect_wan_port_mode)
+        jq -cn --arg mode "$ACTUAL_MODE" '{status:"ok", rolled_back:true, wan_mode:$mode, message:("Reverted WAN/LAN port mapping to " + $mode)}'
+        (
+            sleep 1
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            /etc/init.d/firewall reload >/dev/null 2>&1 || true
+            [ -x /etc/init.d/multilinkd ] && /etc/init.d/multilinkd restart >/dev/null 2>&1 || true
+        ) </dev/null >/dev/null 2>&1 &
+    else
+        echo '{"status":"error","message":"No backup snapshot available to roll back."}'
     fi
     exit 0
 fi
 
 # ACTION: SET NETWORK SETTINGS
 if [ "$ACTION" = "set" ]; then
+    require_post_json
     OLD_LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1 | cut -d/ -f1)
     OLD_NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
     OLD_DEV_HOST=$(uci -q get system.@system[0].hostname || echo '')
@@ -214,6 +326,8 @@ if [ "$ACTION" = "set" ]; then
     FLOW_OFF_HW=$(echo "$POST_DATA" | jq -r '.flow_offloading_hw // empty' 2>/dev/null)
     MSS_CLAMP=$(echo "$POST_DATA" | jq -r '.mss_clamping // empty' 2>/dev/null)
     DNS_REBIND=$(echo "$POST_DATA" | jq -r '.dns_rebind // empty' 2>/dev/null)
+    STRICT_DNS=$(echo "$POST_DATA" | jq -r 'if has("strict_dns") then (.strict_dns | tostring) else "" end' 2>/dev/null)
+    HAS_DNS_FIELD=$(echo "$POST_DATA" | jq -r 'if has("dns") then "1" else "0" end' 2>/dev/null)
     DEV_HOST=$(echo "$POST_DATA" | jq -r '.hostname // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9.-')
     CUST_MAC=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     RESET_MAC=$(echo "$POST_DATA" | jq -r '.reset_mac // empty' 2>/dev/null)
@@ -281,12 +395,32 @@ if [ "$ACTION" = "set" ]; then
         for srv in $NORM_DNS; do
             [ -n "$srv" ] && uci add_list network.lan.dns="$srv"
         done
+    elif [ "$HAS_DNS_FIELD" = "1" ]; then
+        uci -q delete network.lan.dns
+    fi
+
+    if [ -n "$STRICT_DNS" ] || [ "$HAS_DNS_FIELD" = "1" ]; then
+        EFF_STRICT=$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo '0')
+        case "$STRICT_DNS" in 1|true) EFF_STRICT="1" ;; 0|false) EFF_STRICT="0" ;; esac
+        EFF_UP_DNS="$NORM_DNS"
+        [ -z "$EFF_UP_DNS" ] && [ "$HAS_DNS_FIELD" != "1" ] && EFF_UP_DNS=$(uci -q get network.lan.dns | tr '\n' ' ' | xargs 2>/dev/null || true)
+        [ -z "$EFF_UP_DNS" ] && EFF_UP_DNS=$(uci -q get network.wan.dns | tr '\n' ' ' | xargs 2>/dev/null || true)
+        if type sync_dnsmasq_upstream_mode >/dev/null 2>&1; then
+            sync_dnsmasq_upstream_mode "$EFF_STRICT" "$EFF_UP_DNS"
+        fi
+        if [ "$EFF_STRICT" = "1" ] && [ -n "$EFF_UP_DNS" ]; then
+            uci -q set network.wan.peerdns='0'
+        elif [ "$EFF_STRICT" = "0" ] && [ -z "$(uci -q get network.wan.dns 2>/dev/null)" ]; then
+            uci -q set network.wan.peerdns='1'
+        fi
     fi
 
     CUR_OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-    if [ "$CUR_OP_MODE" = "router" ] || [ "$CUR_OP_MODE" = "wisp" ] || { [ "$CUR_OP_MODE" = "repeater" ] && [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; }; then
+    case "$DHCP_IGN" in 0|1) uci set dhcp.lan.ignore="$DHCP_IGN" ;; esac
+    EFF_DHCP_IGN=$(uci -q get dhcp.lan.ignore || echo 0)
+    if [ "$EFF_DHCP_IGN" != "1" ] && [ "$CUR_OP_MODE" != "ap" ] && [ "$CUR_OP_MODE" != "bridge" ] && [ "$CUR_OP_MODE" != "mesh_node" ]; then
         if [ -n "$EFF_IP" ] && type sync_lan_dhcp_options >/dev/null 2>&1; then
-            sync_lan_dhcp_options "$EFF_IP" "$NORM_DNS"
+            sync_lan_dhcp_options "$EFF_IP" "" 0
         fi
     fi
     if [ -n "$EFF_IP" ]; then
@@ -296,10 +430,10 @@ if [ "$ACTION" = "set" ]; then
         fi
     fi
 
-    [ -n "$DHCP_START" ] && uci set dhcp.lan.start="$DHCP_START"
-    [ -n "$DHCP_LIMIT" ] && uci set dhcp.lan.limit="$DHCP_LIMIT"
+    case "$DHCP_START" in ''|*[!0-9]*) DHCP_START="" ;; *) uci set dhcp.lan.start="$DHCP_START" ;; esac
+    case "$DHCP_LIMIT" in ''|*[!0-9]*) DHCP_LIMIT="" ;; *) uci set dhcp.lan.limit="$DHCP_LIMIT" ;; esac
     [ -n "$DHCP_LEASE" ] && uci set dhcp.lan.leasetime="$DHCP_LEASE"
-    [ -n "$DHCP_IGN" ] && uci set dhcp.lan.ignore="$DHCP_IGN"
+    case "$DHCP_IGN" in 0|1) uci set dhcp.lan.ignore="$DHCP_IGN" ;; esac
 
     if [ -n "$MTU_VAL" ] && [ "$MTU_VAL" -ge 576 ] 2>/dev/null && [ "$MTU_VAL" -le 9000 ] 2>/dev/null; then
         uci set network.lan.mtu="$MTU_VAL"
@@ -354,7 +488,7 @@ if [ "$ACTION" = "set" ]; then
     fi
 
     if [ -n "$IPV6_ULA" ] && [ "$IPV6_ULA" != "null" ]; then
-        uci set network.globals.ula_prefix="$IPV6_ULA"
+        uci set network.@globals[0].ula_prefix="$IPV6_ULA" 2>/dev/null || uci set network.globals.ula_prefix="$IPV6_ULA" 2>/dev/null || true
         reload_v6=1
     fi
 
@@ -370,25 +504,14 @@ if [ "$ACTION" = "set" ]; then
 
     # Apply Firewall & Rocket Speed Flow Offload Settings
     reload_fw=0
-    if [ -n "$FLOW_OFF" ]; then
-        uci set firewall.@defaults[0].flow_offloading="$FLOW_OFF"
-        reload_fw=1
-    fi
-    if [ -n "$FLOW_OFF_HW" ]; then
-        uci set firewall.@defaults[0].flow_offloading_hw="$FLOW_OFF_HW"
-        reload_fw=1
-    fi
-    if [ -n "$MSS_CLAMP" ]; then
-        uci set firewall.@zone[1].mtu_fix="$MSS_CLAMP"
-        reload_fw=1
-    fi
-    if [ -n "$DNS_REBIND" ]; then
-        uci set dhcp.@dnsmasq[0].rebind_protection="$DNS_REBIND"
-    fi
+    case "$FLOW_OFF" in 0|1) uci set firewall.@defaults[0].flow_offloading="$FLOW_OFF"; reload_fw=1 ;; esac
+    case "$FLOW_OFF_HW" in 0|1) uci set firewall.@defaults[0].flow_offloading_hw="$FLOW_OFF_HW"; reload_fw=1 ;; esac
+    case "$MSS_CLAMP" in 0|1) uci set firewall.@zone[1].mtu_fix="$MSS_CLAMP"; reload_fw=1 ;; esac
+    case "$DNS_REBIND" in 0|1) uci set dhcp.@dnsmasq[0].rebind_protection="$DNS_REBIND" ;; esac
 
     uci commit network
     uci commit dhcp
-    [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) </dev/null &
+    [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
 
     reload_lan=0
     REDIRECT_IP=""
@@ -454,7 +577,11 @@ LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
 GATEWAY=$(uci -q get network.lan.gateway || echo '')
 DNS_LIST=$(uci -q get network.lan.dns | tr '\n' ' ' | sed 's/ *$//')
-[ -z "$DNS_LIST" ] && DNS_LIST="1.1.1.1 8.8.8.8"
+[ -z "$DNS_LIST" ] && DNS_LIST=$(uci -q get dhcp.@dnsmasq[0].server | tr '\n' ' ' | sed 's/ *$//')
+STRICT_DNS_VAL=$(uci -q get dhcp.@dnsmasq[0].noresolv || echo '0')
+[ "$STRICT_DNS_VAL" = "1" ] || STRICT_DNS_VAL="0"
+WAN_DNS_LIST=$(uci -q get network.wan.dns | tr '\n' ' ' | sed 's/ *$//')
+WAN_PEERDNS_VAL=$(uci -q get network.wan.peerdns || echo '1')
 DHCP_START=$(uci -q get dhcp.lan.start || echo '100')
 DHCP_LIMIT=$(uci -q get dhcp.lan.limit || echo '150')
 DHCP_LEASE=$(uci -q get dhcp.lan.leasetime || echo '12h')
@@ -528,22 +655,32 @@ wan_dis=$(uci -q get network.wan.disabled || echo "0")
 VLAN_FILT=$(uci -q get "network.${dev_sec}.vlan_filtering" || cat /sys/class/net/br-lan/bridge/vlan_filtering 2>/dev/null || echo '0')
 [ -z "$VLAN_FILT" ] && VLAN_FILT=0
 
-WAN_AS_LAN=false
-if echo "$br_ports" | grep -qw "wan" || [ "$wan_dis" = "1" ]; then
-    WAN_AS_LAN=true
+WAN_PORT_MODE="standard"
+if . /usr/lib/maxnet/net_helpers.sh 2>/dev/null; then
+    WAN_PORT_MODE=$(detect_wan_port_mode)
+elif echo "$br_ports" | grep -qw "wan" || [ -d /sys/class/net/wan/brport ]; then
+    WAN_PORT_MODE="wan_as_lan"
 fi
+
+WAN_AS_LAN=false
+[ "$WAN_PORT_MODE" = "wan_as_lan" ] && WAN_AS_LAN=true
 
 WAN_PROTO=$(uci -q get network.wan.proto || echo "dhcp")
 WAN_USER=$(uci -q get network.wan.username || echo "")
+WAN_HAS_PW=false
+[ -n "$(uci -q get network.wan.password || true)" ] && WAN_HAS_PW=true
 WAN_SRV_VAL=$(uci -q get network.wan.service || echo "")
 WAN_MTU_VAL=$(uci -q get network.wan.mtu || echo "1500")
-USB_MTU_VAL=$(uci -q get network.wan_usb.mtu || uci -q get usb_wan.usb0.mtu || echo "1420")
+USB_MTU_VAL=$(uci -q get network.wan_usb.mtu || uci -q get usb_wan.usb0.mtu || echo "1400")
 WAN_CUST_MAC=$(uci -q get network.wan.macaddr || echo "")
 WAN_HW_MAC=$(cat /sys/class/net/wan/address 2>/dev/null || cat /sys/class/net/eth1/address 2>/dev/null || echo "")
 WAN_STATUS=$(ubus -t 2 call network.interface.wan status 2>/dev/null || echo "{}")
 WAN_IP=$(echo "$WAN_STATUS" | jq -r '.["ipv4-address"][0].address // "--"' 2>/dev/null)
 [ -z "$WAN_IP" ] && WAN_IP="--"
 WAN_UP=$(echo "$WAN_STATUS" | jq -r '.up // false' 2>/dev/null)
+WAN6_DEV=$(ubus -t 1 call network.interface.wan6 status 2>/dev/null | jq -r '.l3_device // .device // empty' 2>/dev/null)
+[ -z "$WAN6_DEV" ] && WAN6_DEV=$(uci -q get network.wan6.device || echo "wan")
+WAN6_UP=$(ubus -t 1 call network.interface.wan6 status 2>/dev/null | jq -r '.up // false' 2>/dev/null || echo "false")
 
 USB_WAN_IP=$(ip -4 -o addr show dev usb0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
 [ -z "$USB_WAN_IP" ] && USB_WAN_IP="--"
@@ -555,49 +692,60 @@ DEV_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostnam
 HW_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null || cat /sys/class/net/eth0/address 2>/dev/null || echo '')
 CUST_MAC=$(uci -q get network.lan.macaddr || echo '')
 
+DEV_HOST_J=$(jq -Rn --arg v "$DEV_HOST" '$v')
+WAN_USER_J=$(jq -Rn --arg v "$WAN_USER" '$v')
+WAN_SRV_J=$(jq -Rn --arg v "$WAN_SRV_VAL" '$v')
+br_ports_J=$(jq -Rn --arg v "$br_ports" '$v')
+
 cat << JSON
 {
-  "hostname": "$DEV_HOST",
+  "hostname": $DEV_HOST_J,
   "custom_mac": "$CUST_MAC",
   "hw_mac": "$HW_MAC",
   "lan_ip": "$LAN_IP",
   "netmask": "$NETMASK",
   "gateway": "$GATEWAY",
   "dns": "$DNS_LIST",
-  "dhcp_start": $DHCP_START,
-  "dhcp_limit": $DHCP_LIMIT,
+  "strict_dns": $([ "$STRICT_DNS_VAL" = "1" ] && echo true || echo false),
+  "dhcp_start": ${DHCP_START:-100},
+  "dhcp_limit": ${DHCP_LIMIT:-150},
   "dhcp_leasetime": "$DHCP_LEASE",
-  "dhcp_ignore": $DHCP_IGN,
+  "dhcp_ignore": ${DHCP_IGN:-0},
   "dhcp_enabled": $([ "$DHCP_IGN" = "1" ] && echo false || echo true),
   "upstream_managed": $UPSTREAM_MANAGED,
   "mtu": "$MTU_VAL",
-  "ipv6_enabled": $IPV6_EN,
+  "ipv6_enabled": ${IPV6_EN:-0},
   "ipv6_wan_mode": "$IPV6_WAN_MODE",
   "ipv6_ra": $([ "$DHCP_RA" = "server" ] && echo 1 || echo 0),
   "ipv6_dhcp6": $([ "$DHCP_V6" = "server" ] && echo 1 || echo 0),
   "ipv6_ula": "$IPV6_ULA",
-  "ipv6_privacy": $IPV6_PRIV,
+  "ipv6_privacy": ${IPV6_PRIV:-0},
   "ipv6_lan_addr": "$IPV6_LAN_ADDR",
   "ipv6_wan_addr": "$IPV6_WAN_ADDR",
-  "flow_offloading": $FLOW_OFF,
-  "flow_offloading_hw": $FLOW_OFF_HW,
-  "mss_clamping": $MSS_CLAMP,
-  "dns_rebind": $DNS_REBIND,
+  "flow_offloading": ${FLOW_OFF:-0},
+  "flow_offloading_hw": ${FLOW_OFF_HW:-0},
+  "mss_clamping": ${MSS_CLAMP:-1},
+  "dns_rebind": ${DNS_REBIND:-1},
   "operation_mode": "$OP_ROLE",
-  "bridge_ports": "$br_ports",
-  "vlan_filtering": $VLAN_FILT,
-  "nat_enabled": $NAT_MASK,
-  "sqm_enabled": $SQM_EN_VAL,
+  "bridge_ports": $br_ports_J,
+  "vlan_filtering": ${VLAN_FILT:-0},
+  "nat_enabled": ${NAT_MASK:-1},
+  "sqm_enabled": ${SQM_EN_VAL:-0},
   "wan_as_lan": $WAN_AS_LAN,
+  "wan_mode": "$WAN_PORT_MODE",
   "static_leases": $LEASES_JSON,
   "wan": {
     "as_lan": $WAN_AS_LAN,
+    "mode": "$WAN_PORT_MODE",
     "proto": "$WAN_PROTO",
     "ip": "$WAN_IP",
-    "up": $WAN_UP,
+    "up": ${WAN_UP:-false},
     "mtu": "$WAN_MTU_VAL",
-    "username": "$WAN_USER",
-    "service": "$WAN_SRV_VAL",
+    "username": $WAN_USER_J,
+    "has_password": $WAN_HAS_PW,
+    "service": $WAN_SRV_J,
+    "dns": "$WAN_DNS_LIST",
+    "peerdns": ${WAN_PEERDNS_VAL:-1},
     "custom_mac": "$WAN_CUST_MAC",
     "hw_mac": "$WAN_HW_MAC"
   },
@@ -633,16 +781,16 @@ cat << JSON
       "custom_mac": "$WAN_CUST_MAC",
       "hw_mac": "$WAN_HW_MAC",
       "mtu": "$WAN_MTU_VAL",
-      "username": "$WAN_USER",
-      "up": $WAN_UP
+      "username": $WAN_USER_J,
+      "up": ${WAN_UP:-false}
     },
     {
       "id": "wan6",
       "name": "IPv6 WAN",
-      "device": "usb0",
-      "proto": "dhcpv6",
+      "device": "$WAN6_DEV",
+      "proto": "$IPV6_WAN_MODE",
       "ip6": "$IPV6_WAN_ADDR",
-      "up": true
+      "up": ${WAN6_UP:-false}
     }
   ]
 }

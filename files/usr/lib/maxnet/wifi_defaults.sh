@@ -130,11 +130,12 @@ apply_maxnet_wifi_defaults() {
             cur_ch2=$(uci -q get "wireless.${radio}.channel")
             cur_p2=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
             phy2=""
-            [ -n "$cur_p2" ] && [ -r /etc/board.json ] && phy2=$(jq -r --arg p "$cur_p2" '.wlan // {} | to_entries[] | select(.value.path == $p or .value.info.bands["2G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1)
+            [ -n "$cur_p2" ] && [ -r /etc/board.json ] && phy2=$(jq -r --arg p "$cur_p2" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
+            [ -n "$phy2" ] || { [ -r /etc/board.json ] && phy2=$(jq -r '.wlan // {} | to_entries[] | select(.value.info.bands["2G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1); }
             if [ -z "$phy2" ] && command -v iw >/dev/null 2>&1; then
                 for wpath in /sys/class/ieee80211/phy*; do
                     [ -d "$wpath" ] || continue
-                    if iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "2412(\.0)? MHz|Band 1:"; then
+                    if iw phy "$(basename "$wpath")" info 2>/dev/null | grep -qE "2412(\.0)? MHz|2462(\.0)? MHz"; then
                         phy2=$(basename "$wpath")
                         break
                     fi
@@ -189,7 +190,8 @@ apply_maxnet_wifi_defaults() {
             if [ "$is_mtk" -eq 1 ]; then
                 rpath=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
                 phy_name=""
-                [ -n "$rpath" ] && [ -r /etc/board.json ] && phy_name=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p or .value.info.bands["5G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                [ -n "$rpath" ] && [ -r /etc/board.json ] && phy_name=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                [ -n "$phy_name" ] || { [ -r /etc/board.json ] && phy_name=$(jq -r '.wlan // {} | to_entries[] | select(.value.info.bands["5G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1); }
                 if [ -z "$phy_name" ]; then
                     for wpath in /sys/class/ieee80211/phy*; do
                         [ -d "$wpath" ] || continue
@@ -213,7 +215,8 @@ apply_maxnet_wifi_defaults() {
             phy5="${phy_name:-}"
             if [ -z "$phy5" ]; then
                 rpath=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
-                [ -n "$rpath" ] && [ -r /etc/board.json ] && phy5=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p or .value.info.bands["5G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                [ -n "$rpath" ] && [ -r /etc/board.json ] && phy5=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
+                [ -n "$phy5" ] || { [ -r /etc/board.json ] && phy5=$(jq -r '.wlan // {} | to_entries[] | select(.value.info.bands["5G"] != null) | .key' /etc/board.json 2>/dev/null | head -n 1); }
                 if [ -z "$phy5" ] && command -v iw >/dev/null 2>&1; then
                     for wpath in /sys/class/ieee80211/phy*; do
                         [ -d "$wpath" ] || continue

@@ -3,22 +3,82 @@
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
-echo "Content-Type: application/json"
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
-
 [ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
 TOOL=$(echo "$QUERY_STRING" | sed -n 's/^.*tool=\([^&]*\).*$/\1/p')
 [ -z "$TOOL" ] && TOOL=$(echo "$POST_DATA" | jq -r '.tool // empty' 2>/dev/null)
 [ -z "$TOOL" ] && TOOL="ping"
 
+DIAG_PID_FILE="/tmp/maxnet_diag_active.pids"
+DIAG_MY_PIDS=""
+
+track_diag_cleanup() {
+    local p
+    if [ -f "$DIAG_PID_FILE" ] && [ -n "$DIAG_MY_PIDS" ]; then
+        for p in $DIAG_MY_PIDS; do
+            sed -i "/^${p}$/d" "$DIAG_PID_FILE" 2>/dev/null || true
+        done
+    fi
+}
+trap track_diag_cleanup EXIT TERM INT
+
+run_tracked_cmd() {
+    local out_file="/tmp/maxnet_diag_out.$$"
+    "$@" > "$out_file" 2>&1 &
+    local cpid=$!
+    echo "$cpid" >> "$DIAG_PID_FILE"
+    DIAG_MY_PIDS="${DIAG_MY_PIDS} ${cpid}"
+    wait "$cpid" 2>/dev/null
+    local rc=$?
+    cat "$out_file" 2>/dev/null
+    rm -f "$out_file"
+    sed -i "/^${cpid}$/d" "$DIAG_PID_FILE" 2>/dev/null || true
+    return $rc
+}
+
+kill_diag_children() {
+    local killed=0 pid ch
+    if [ -f "$DIAG_PID_FILE" ]; then
+        while IFS= read -r pid; do
+            pid=$(printf '%s' "$pid" | tr -cd '0-9')
+            [ -n "$pid" ] || continue
+            # Also find any direct child processes (e.g. inside timeout/subshell)
+            for st in /proc/[0-9]*/stat; do
+                [ -r "$st" ] || continue
+                ch=$(awk -v p="$pid" '{ sub(/.*\) /, ""); if ($2 == p) print FILENAME }' "$st" 2>/dev/null | tr -cd '0-9')
+                if [ -n "$ch" ]; then
+                    kill -TERM "$ch" 2>/dev/null && killed=$((killed + 1)) || true
+                fi
+            done
+            kill -TERM "$pid" 2>/dev/null && killed=$((killed + 1)) || true
+            sleep 0
+            kill -KILL "$pid" 2>/dev/null || true
+        done < "$DIAG_PID_FILE"
+        rm -f "$DIAG_PID_FILE"
+    fi
+    return 0
+}
+
+if [ "$TOOL" = "dmesg_download" ]; then
+    echo "Content-Type: text/plain; charset=utf-8"
+    echo "Content-Disposition: attachment; filename=\"maxnet-kernel-dmesg.log\""
+    echo "Cache-Control: no-cache, no-store, must-revalidate"
+    echo ""
+    dmesg 2>/dev/null || logread 2>/dev/null || echo "No kernel log output available."
+    exit 0
+fi
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
+
 TARGET=$(echo "$QUERY_STRING" | sed -n 's/^.*target=\([^&]*\).*$/\1/p')
 [ -z "$TARGET" ] && TARGET=$(echo "$POST_DATA" | jq -r '.target // empty' 2>/dev/null)
 [ -z "$TARGET" ] && TARGET="1.1.1.1"
 
-# Sanitize target (domain, IPv4, IPv6)
+# Sanitize target (domain, IPv4, IPv6) and block leading '-' option injection
 TARGET=$(echo "$TARGET" | tr -cd 'a-zA-Z0-9.:_-')
+case "$TARGET" in -*) TARGET="" ;; esac
 [ -z "$TARGET" ] && TARGET="1.1.1.1"
 
 IPV6=$(echo "$QUERY_STRING" | sed -n 's/^.*ipv6=\([^&]*\).*$/\1/p')
@@ -39,7 +99,7 @@ case "$TOOL" in
     PING_BIN="ping"
     [ "$IPV6" = "true" ] && PING_BIN="ping6"
 
-    OUT=$($PING_BIN -c 1 -W 2 -s "$SIZE" "$TARGET" 2>&1)
+    OUT=$(run_tracked_cmd $PING_BIN -c 1 -W 2 -s "$SIZE" -- "$TARGET")
     EXIT_CODE=$?
 
     TIME=$(echo "$OUT" | awk -F'time=' '/time=/ {print $2}' | awk '{print $1}')
@@ -87,7 +147,7 @@ JSON
     MODE_FLAG="-I"
     [ "$UDP" = "true" ] && MODE_FLAG=""
 
-    OUT=$($TR_BIN $MODE_FLAG -m 15 -w "$MAX_DELAY_INT" -q 1 "$TARGET" 2>&1)
+    OUT=$(run_tracked_cmd $TR_BIN $MODE_FLAG -m 15 -w "$MAX_DELAY_INT" -q 1 -- "$TARGET")
 
     HOPS_JSON=$(echo "$OUT" | awk '
       NR > 1 {
@@ -124,7 +184,7 @@ JSON
     [ -z "$PORTS_ARG" ] && PORTS_ARG="21,22,23,25,53,80,110,123,143,443,445,993,995,1723,3306,3389,7681,8080,8443"
 
     TMP_DIR=$(mktemp -d /tmp/pscan.XXXXXX)
-    PORT_LIST=$(echo "$PORTS_ARG" | tr ',' ' ')
+    PORT_LIST=$(echo "$PORTS_ARG" | tr ',' '\n' | awk 'NF && !seen[$1]++ { print $1; if (++c >= 32) exit }')
 
     for p in $PORT_LIST; do
       [ -z "$p" ] && continue
@@ -135,6 +195,9 @@ JSON
           echo "closed" > "$TMP_DIR/$p"
         fi
       ) &
+      cpid=$!
+      echo "$cpid" >> "$DIAG_PID_FILE"
+      DIAG_MY_PIDS="${DIAG_MY_PIDS} ${cpid}"
     done
     wait
 
@@ -224,6 +287,7 @@ JSON
     SERVER=$(echo "$QUERY_STRING" | sed -n 's/^.*server=\([^&]*\).*$/\1/p')
     [ -z "$SERVER" ] && SERVER=$(echo "$POST_DATA" | jq -r '.server // empty' 2>/dev/null)
     SERVER=$(echo "$SERVER" | tr -cd 'a-zA-Z0-9.:_-')
+    case "$SERVER" in -*) SERVER="" ;; esac
 
     whois_query() {
       printf '%s\r\n' "$2" | timeout 6 nc "$1" 43 2>/dev/null
@@ -284,13 +348,14 @@ JSON
     DNS_SERVER=$(echo "$QUERY_STRING" | sed -n 's/^.*server=\([^&]*\).*$/\1/p')
     [ -z "$DNS_SERVER" ] && DNS_SERVER=$(echo "$POST_DATA" | jq -r '.server // empty' 2>/dev/null)
     DNS_SERVER=$(echo "$DNS_SERVER" | tr -cd 'a-zA-Z0-9.:_-')
+    case "$DNS_SERVER" in -*) DNS_SERVER="" ;; esac
 
     run_nslookup() {
       local qtype="$1" qhost="$2" qsrv="$3"
       if [ -n "$qsrv" ]; then
-        /usr/bin/nslookup "-type=${qtype}" "$qhost" "$qsrv" 2>&1
+        run_tracked_cmd /usr/bin/nslookup "-type=${qtype}" "$qhost" "$qsrv"
       else
-        /usr/bin/nslookup "-type=${qtype}" "$qhost" 2>&1
+        run_tracked_cmd /usr/bin/nslookup "-type=${qtype}" "$qhost"
       fi
     }
 
@@ -349,6 +414,163 @@ ${PART}
 
     OUT_ESC=$(printf '%s' "$RAW_OUT" | jq -Rs .)
     echo "{\"status\": \"ok\", \"tool\": \"dns\", \"target\": \"$TARGET\", \"type\": \"$TYPE\", \"answers\": [${ANSWERS_JSON}], \"raw\": $OUT_ESC}"
+    ;;
+
+  stop)
+    kill_diag_children
+    echo '{"status":"ok","tool":"stop","message":"Active diagnostic probes terminated."}'
+    ;;
+
+  support_report)
+    RPT_TMP="/tmp/maxnet_support_report.$$.txt"
+    MODEL_RAW=$(cat /tmp/sysinfo/model 2>/dev/null || uci -q get system.@system[0].hostname || echo "maxnet")
+    BOARD_RAW=$(cat /tmp/sysinfo/board_name 2>/dev/null || echo "")
+    COMPAT_RAW=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || echo "")
+    CPU_RAW=$(grep -iE 'Hardware|model name|CPU' /proc/cpuinfo 2>/dev/null | tr '\n' ' ')
+    ALL_HW="${BOARD_RAW} ${MODEL_RAW} ${COMPAT_RAW} ${CPU_RAW}"
+
+    SOC_SHORT="arm64"
+    if printf '%s' "$ALL_HW" | grep -qiE 'ipq|qualcomm|qcom'; then
+        SOC_SHORT="qcom"
+    elif printf '%s' "$ALL_HW" | grep -qiE 'mt79|mediatek|filogic'; then
+        SOC_SHORT="mtk"
+    fi
+
+    DEV_SLUG=$(printf '%s' "$BOARD_RAW" | tr 'A-Z' 'a-z' | sed 's/.*,//' | tr -cd 'a-z0-9-')
+    [ -z "$DEV_SLUG" ] && DEV_SLUG=$(printf '%s' "$MODEL_RAW" | tr 'A-Z' 'a-z' | tr ' ' '-' | tr -cd 'a-z0-9-')
+    [ -z "$DEV_SLUG" ] && DEV_SLUG="maxnet"
+    TS_NOW=$(date '+%Y%m%d-%H%M%S')
+    RPT_FILE="${DEV_SLUG}-${SOC_SHORT}-${TS_NOW}.txt"
+
+    redact_stream() {
+        awk '
+        {
+            line = $0
+            # Redact UCI credentials, keys, tokens, PSKs, passwords
+            if (tolower(line) ~ /(\.|_)(key|password|passwd|secret|psk|token|authkey|private_key|preshared_key|encryption_key|wpapsk|dufs_pass|pass)[ \t]*=/ ||
+                tolower(line) ~ /option[ \t]+(key|password|passwd|secret|psk|token|authkey|private_key|preshared_key)[ \t]+/) {
+                sub(/=.*/, "=\x27[REDACTED]\x27", line)
+            }
+            gsub(/tskey-[A-Za-z0-9_-]+/, "[REDACTED-TSKEY]", line)
+            if (tolower(line) ~ /(authorization|cookie|set-cookie):/) {
+                sub(/:.*/, ": [REDACTED]", line)
+            }
+            print line
+        }'
+    }
+
+    {
+        echo "========================================================================"
+        echo "MAXNET OS DEEP DIAGNOSTIC SUPPORT REPORT (SECRETS REDACTED)"
+        echo "Generated : $(date -u '+%Y-%m-%d %H:%M:%S UTC') (Local: $(date '+%Y-%m-%d %H:%M:%S'))"
+        echo "Filename  : ${RPT_FILE}"
+        echo "Device    : ${MODEL_RAW} (${BOARD_RAW})"
+        echo "Platform  : ${SOC_SHORT} | $(uname -a 2>/dev/null)"
+        echo "========================================================================"
+        echo ""
+        echo "--- [1] VERSION & HARDWARE ---"
+        cat /etc/maxnet_version 2>/dev/null || echo "maxnet_version: N/A"
+        cat /etc/openwrt_release 2>/dev/null || true
+        echo "Uptime: $(uptime 2>/dev/null)"
+        echo "Thermal Zones:"
+        for tz in /sys/class/thermal/thermal_zone*; do
+            [ -d "$tz" ] || continue
+            tname=$(cat "$tz/type" 2>/dev/null || basename "$tz")
+            ttemp=$(cat "$tz/temp" 2>/dev/null || echo "0")
+            echo "  ${tname}: $((ttemp / 1000)) C (${ttemp} mC)"
+        done
+        echo ""
+        echo "--- [2] MEMORY, ZRAM & STORAGE ---"
+        free -m 2>/dev/null || true
+        if [ -r /sys/block/zram0/mm_stat ]; then
+            echo "ZRAM mm_stat: $(cat /sys/block/zram0/mm_stat 2>/dev/null)"
+        fi
+        df -h 2>/dev/null || true
+        mount 2>/dev/null | head -n 40 || true
+        echo ""
+        echo "--- [3] NETWORK INTERFACES & ROUTING ---"
+        ip -brief addr 2>/dev/null || ip addr 2>/dev/null | head -n 80
+        echo "IPv4 Routes:"
+        ip -4 route show table all 2>/dev/null | head -n 80
+        echo "IPv6 Routes:"
+        ip -6 route show table all 2>/dev/null | head -n 80
+        echo "Policy Rules:"
+        ip rule show 2>/dev/null || true
+        echo "Bridges:"
+        bridge link show 2>/dev/null || brctl show 2>/dev/null || true
+        echo ""
+        echo "--- [4] WIRELESS STATE ---"
+        iw dev 2>/dev/null || true
+        iwinfo 2>/dev/null | head -n 60 || true
+        echo ""
+        echo "--- [5] USB / MULTI-WAN / ADB ---"
+        lsusb 2>/dev/null || true
+        for ud in /sys/bus/usb/devices/*/product; do
+            [ -r "$ud" ] && echo "  USB: $(dirname "$ud" | xargs basename) = $(cat "$ud" 2>/dev/null)"
+        done
+        cat /tmp/multilink_state.json 2>/dev/null || true
+        echo ""
+        echo "--- [6] UCI CONFIG SUMMARY (SECRETS REDACTED) ---"
+        for cfg in system network wireless dhcp firewall maxnet tailscale dufs samba4; do
+            if [ -f "/etc/config/$cfg" ]; then
+                echo "## /etc/config/$cfg ##"
+                uci show "$cfg" 2>/dev/null | redact_stream
+            fi
+        done
+        echo ""
+        echo "--- [7] FIREWALL & CONNTRACK ---"
+        echo "Conntrack count: $(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A) / $(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo N/A)"
+        nft list table inet fw4 2>/dev/null | head -n 120 || true
+        echo ""
+        echo "--- [8] PROCESSES, PORTS & SERVICES ---"
+        ps w 2>/dev/null | head -n 100
+        netstat -tulnp 2>/dev/null | head -n 80 || true
+        ubus -t 2 call service list 2>/dev/null | head -n 120 || true
+        echo ""
+        echo "--- [9] SYSTEM LOGS (logread tail 350) ---"
+        logread -l 350 2>/dev/null | redact_stream || true
+        echo ""
+        echo "--- [10] KERNEL LOGS (dmesg tail 250) ---"
+        dmesg 2>/dev/null | tail -n 250 | redact_stream || true
+        echo ""
+        echo "--- [11] WATCHDOG / CUSTOM LOGS ---"
+        for lf in /tmp/maxnet_health.log /tmp/multilink.log /tmp/usb_tether_watchdog.log /tmp/tailscale.log; do
+            if [ -r "$lf" ]; then
+                echo "## $lf (tail 80) ##"
+                tail -n 80 "$lf" 2>/dev/null | redact_stream
+            fi
+        done
+    } > "$RPT_TMP" 2>/dev/null
+
+    RPT_SIZE=$(wc -c < "$RPT_TMP" 2>/dev/null | tr -cd '0-9')
+    [ -z "$RPT_SIZE" ] && RPT_SIZE=0
+    jq -cn --arg fn "$RPT_FILE" --argjson sz "$RPT_SIZE" --rawfile content "$RPT_TMP" \
+        '{status:"ok",tool:"support_report",filename:$fn,size_bytes:$sz,content:$content}' 2>/dev/null \
+        || echo '{"status":"error","message":"Failed to encode support report."}'
+    rm -f "$RPT_TMP"
+    ;;
+
+  restart_network)
+    require_post_method
+    (
+      sleep 1
+      /etc/init.d/network reload >/dev/null 2>&1 || true
+      [ -x /etc/init.d/multilinkd ] && /etc/init.d/multilinkd restart >/dev/null 2>&1 || true
+    ) </dev/null >/dev/null 2>&1 &
+    echo '{"status":"ok","tool":"restart_network","message":"Network reload and Multi-Link daemon restart triggered."}'
+    ;;
+
+  flush_cache)
+    require_post_method
+    DNS_MSG="dnsmasq skipped"
+    CT_MSG="conntrack table retained"
+    if killall -HUP dnsmasq >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+      DNS_MSG="DNS cache cleared"
+    fi
+    if command -v conntrack >/dev/null 2>&1 && conntrack -F >/dev/null 2>&1; then
+      CT_MSG="conntrack flushed"
+    fi
+    jq -cn --arg m "${DNS_MSG}; ${CT_MSG}." '{status:"ok",tool:"flush_cache",message:$m}'
     ;;
 
   *)

@@ -10,6 +10,7 @@ echo ""
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 
 if [ "$ACTION" = "reset" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","message":"POST method required."}'; exit 0; }
     rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     echo '{"status": "ok", "message": "Factory reset initiated. Gateway rebooting..."}'
     ( sleep 2 && firstboot -y && reboot ) >/dev/null 2>&1 &
@@ -17,15 +18,20 @@ if [ "$ACTION" = "reset" ]; then
 fi
 
 if [ "$ACTION" = "reboot" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","message":"POST method required."}'; exit 0; }
     rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     echo '{"status": "ok", "message": "Reboot initiated. Gateway restarting..."}'
     ( sleep 1 && /etc/init.d/trafficd stop && sync && sleep 1 && reboot ) >/dev/null 2>&1 &
     exit 0
 fi
 
-RESTORE_FILE="/tmp/restore_upload.tar.gz"
-RESTORE_LIST="/tmp/restore_list.txt"
-cat > "$RESTORE_FILE"
+RESTORE_FILE="/tmp/restore_upload_$$.tar.gz"
+RESTORE_LIST="/tmp/restore_list_$$.txt"
+if [ -n "${POST_DATA:-}" ]; then
+    printf '%s' "$POST_DATA" > "$RESTORE_FILE"
+else
+    cat > "$RESTORE_FILE"
+fi
 
 if [ -s "$RESTORE_FILE" ]; then
     # 1. Validate tar archive format and read file listing
@@ -73,20 +79,23 @@ if [ -s "$RESTORE_FILE" ]; then
             etc/blocked_clients.json) ;;
             etc/tailscale_prefs.json) ;;
             etc/traffic_totals.tsv) ;;
+            etc/device_history_30d.json) ;;
+            etc/traffic_lifetime.json) ;;
             *)
                 rm -f "$RESTORE_FILE" "$RESTORE_LIST"
-                echo "{\"status\": \"error\", \"message\": \"Security error: Archive contains unauthorized file outside allowlist: $clean_entry\"}"
+                jq -cn --arg entry "$clean_entry" '{status:"error",message:("Security error: Archive contains unauthorized file outside allowlist: " + $entry)}'
                 exit 0
                 ;;
         esac
     done < "$RESTORE_LIST"
 
-    # All security checks passed: perform extraction
+    # All security checks passed: stop trafficd BEFORE extracting so shutdown flush does not overwrite restored ledgers
     rm -f "$RESTORE_LIST"
+    /etc/init.d/trafficd stop >/dev/null 2>&1 || true
     tar -xzf "$RESTORE_FILE" -C / >/dev/null 2>&1
     rm -f "$RESTORE_FILE"
     echo '{"status": "ok", "message": "Configuration restored successfully. Gateway rebooting..."}'
-    ( sleep 1 && /etc/init.d/trafficd stop && sync && sleep 1 && reboot ) >/dev/null 2>&1 &
+    ( sleep 1 && sync && sleep 1 && reboot ) </dev/null >/dev/null 2>&1 &
     exit 0
 fi
 

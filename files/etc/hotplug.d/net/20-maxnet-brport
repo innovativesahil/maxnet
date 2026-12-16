@@ -1,0 +1,25 @@
+#!/bin/sh
+# Keep br-lan wireless AP bridge ports on multicast_to_unicast=0 and hairpin_mode=0
+# across Main Router, Mesh, AP, and Repeater modes so broadcast ARP/DHCP works cleanly.
+[ "$ACTION" = "add" ] || [ "$ACTION" = "register" ] || exit 0
+case "$INTERFACE" in
+    phy*-ap*|wlan*|wl*) ;;
+    *) exit 0 ;;
+esac
+
+apply_brport_clean() {
+    local brp="/sys/class/net/${INTERFACE}/brport"
+    if [ -d "$brp" ]; then
+        [ -w "${brp}/multicast_to_unicast" ] && echo 0 > "${brp}/multicast_to_unicast" 2>/dev/null || true
+        [ -w "${brp}/hairpin_mode" ] && echo 0 > "${brp}/hairpin_mode" 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+if ! apply_brport_clean; then
+    (
+        sleep 2
+        apply_brport_clean || { sleep 3; apply_brport_clean || true; }
+    ) </dev/null >/dev/null 2>&1 &
+fi

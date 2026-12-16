@@ -24,7 +24,7 @@ is_disk_busy_locked() {
     local lock_ts now_ts
     lock_ts=$(awk '{print $1}' "$BUSY_LOCK" 2>/dev/null)
     now_ts=$(date +%s 2>/dev/null || echo 0)
-    [ -n "$lock_ts" ] && [ $((now_ts - lock_ts)) -lt 120 ] 2>/dev/null
+    [ -n "$lock_ts" ] && [ $((now_ts - lock_ts)) -lt 200 ] 2>/dev/null
 }
 
 discover_block_targets() {
@@ -95,7 +95,23 @@ update_samba_shares() {
 	force user = root"
     fi
 
-    cat << EOF > "$SMB_CONF.tmp"
+    local st_lock="/tmp/.maxnet_storage.lock" _li=0 _now_lk _ts_lk
+    while ! mkdir "$st_lock" 2>/dev/null; do
+        if [ -f "$st_lock/ts" ]; then
+            _now_lk=$(date +%s 2>/dev/null || echo 0)
+            _ts_lk=$(cat "$st_lock/ts" 2>/dev/null || echo 0)
+            if [ "$_now_lk" -gt 0 ] && [ $((_now_lk - _ts_lk)) -ge 45 ] 2>/dev/null; then
+                rm -rf "$st_lock" 2>/dev/null || true
+                continue
+            fi
+        fi
+        _li=$((_li + 1))
+        [ "$_li" -ge 15 ] && { rm -rf "$st_lock" 2>/dev/null || true; break; }
+        sleep 1
+    done
+    date +%s > "$st_lock/ts" 2>/dev/null || true
+
+    cat << EOF > "${SMB_CONF}.tmp.$$"
 [global]
 	netbios name = $nb_host
 	server string = MAXNET High-Speed Multi-Drive Storage
@@ -123,7 +139,7 @@ EOF
         vol_lbl=$(awk -v mp="$m" '$2==mp{print $1; exit}' /proc/mounts 2>/dev/null)
         [ -n "$vol_lbl" ] && vol_lbl=$(get_block_vol_meta "$vol_lbl" | cut -d'|' -f1)
         has_shares=1
-        cat << EOF >> "$SMB_CONF.tmp"
+        cat << EOF >> "${SMB_CONF}.tmp.$$"
 
 [$sname]
 	comment = USB Drive $sname${vol_lbl:+ ($vol_lbl)}
@@ -137,7 +153,8 @@ $valid_line
 EOF
     done
 
-    mv "$SMB_CONF.tmp" "$SMB_CONF"
+    mv -f "${SMB_CONF}.tmp.$$" "$SMB_CONF"
+    rm -rf "$st_lock" 2>/dev/null || true
 
     local samba_user_enabled=0
     [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" = "1" ] && samba_user_enabled=1
@@ -150,6 +167,10 @@ EOF
             killall -HUP smbd 2>/dev/null || true
         else
             /etc/init.d/samba4 start 2>/dev/null || smbd -D 2>/dev/null || true
+            # Re-apply custom per-drive shares if init.d/samba4 regenerated smb.conf from UCI
+            if [ -s "${SMB_CONF}" ] && ! grep -q '^\[sd\|^\[nvme' "${SMB_CONF}" 2>/dev/null; then
+                killall -HUP smbd 2>/dev/null || true
+            fi
         fi
     elif [ "$has_shares" -eq 0 ] || [ "$samba_user_enabled" -eq 0 ]; then
         if pgrep smbd >/dev/null; then
@@ -164,7 +185,36 @@ if [ "$1" = "--update" ] || [ "$1" = "-u" ]; then
     exit 0
 fi
 
+get_existing_external_mount() {
+    local dev="$1" uuid="$2" mp fstab_tgt=""
+    mp=$(awk -v dev="$dev" '$1 == dev && index($2, "/mnt/storage/") != 1 && $2 != "/mnt/storage" && $2 != "/mnt/pendrive" { print $2; exit }' /proc/mounts 2>/dev/null)
+    if [ -n "$mp" ]; then
+        printf '%s\n' "$mp"
+        return 0
+    fi
+    if [ -n "$uuid" ] && [ -f /etc/config/fstab ]; then
+        for s in $(uci -q show fstab 2>/dev/null | sed -n 's/^fstab\.\([^.=]*\)=mount$/\1/p'); do
+            [ "$(uci -q get "fstab.${s}.enabled" 2>/dev/null || echo 1)" = "0" ] && continue
+            if [ "$(uci -q get "fstab.${s}.uuid" 2>/dev/null)" = "$uuid" ] || [ "$(uci -q get "fstab.${s}.device" 2>/dev/null)" = "$dev" ]; then
+                fstab_tgt=$(uci -q get "fstab.${s}.target" 2>/dev/null || true)
+                case "$fstab_tgt" in
+                    ""|/mnt/storage|/mnt/storage/*) ;;
+                    *)
+                        grep -qs " ${fstab_tgt} " /proc/mounts 2>/dev/null && {
+                            printf '%s\n' "$fstab_tgt"
+                            return 0
+                        }
+                        ;;
+                esac
+            fi
+        done
+    fi
+    return 1
+}
+
 rm -f "$PREV_DISKS_FILE" 2>/dev/null || true
+CACHED_LAN_IP=""
+IDLE_TICK=0
 
 while true; do
     if is_disk_busy_locked; then
@@ -173,6 +223,13 @@ while true; do
     fi
 
     DEV_LIST=$(discover_block_targets)
+    if [ -z "$DEV_LIST" ] && [ -f "$STATUS_FILE" ] && [ "$IDLE_TICK" -lt 4 ]; then
+        IDLE_TICK=$((IDLE_TICK + 1))
+        sleep 12
+        continue
+    fi
+    IDLE_TICK=0
+
     for ef in /tmp/maxnet_ejected_*; do
         [ -e "$ef" ] || continue
         en="${ef#/tmp/maxnet_ejected_}"
@@ -226,11 +283,21 @@ while true; do
         vol_uuid=$(printf '%s' "$meta" | cut -d'|' -f2)
         probe_fs=$(printf '%s' "$meta" | cut -d'|' -f3)
 
+        ext_mp=$(get_existing_external_mount "$part" "$vol_uuid" || true)
+        active_mp="$mount_target"
+
         if [ -f "$eject_flag" ]; then
             if grep -qs " ${mount_target} " /proc/mounts; then
                 umount "$mount_target" 2>/dev/null || true
             fi
             rmdir "$mount_target" 2>/dev/null || true
+        elif [ -n "$ext_mp" ]; then
+            # Partition is already mounted by user fstab outside /mnt/storage; never double-mount it
+            if grep -qs " ${mount_target} " /proc/mounts; then
+                umount "$mount_target" 2>/dev/null || true
+            fi
+            rmdir "$mount_target" 2>/dev/null || true
+            active_mp="$ext_mp"
         else
             mkdir -p "$mount_target"
             if ! grep -qs " ${mount_target} " /proc/mounts && [ "$AUTO_MOUNT" != "0" ]; then
@@ -265,7 +332,7 @@ while true; do
         fi
 
         is_mounted=false
-        if grep -qs " ${mount_target} " /proc/mounts; then
+        if grep -qs " ${active_mp} " /proc/mounts; then
             is_mounted=true
             MOUNTED_DISKS="$MOUNTED_DISKS $pname"
         fi
@@ -282,13 +349,13 @@ while true; do
             [ "$hw_max" -gt "${cur_ms:-0}" ] 2>/dev/null && echo "$hw_max" > "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || true
         fi
 
-        fstype=$(awk -v mp="$mount_target" '$2==mp{print $3; exit}' /proc/mounts 2>/dev/null)
+        fstype=$(awk -v mp="$active_mp" '$2==mp{print $3; exit}' /proc/mounts 2>/dev/null)
         [ -z "$fstype" ] && fstype="${probe_fs:-unknown}"
 
         tot_sp="--"; free_sp="--"; used_pct="0"
         if [ "$is_mounted" = "true" ]; then
-            chmod 0775 "$mount_target" 2>/dev/null || true
-            df_out=$(df -h "$mount_target" 2>/dev/null | tail -n 1)
+            [ "$active_mp" = "$mount_target" ] && chmod 0775 "$mount_target" 2>/dev/null || true
+            df_out=$(df -h "$active_mp" 2>/dev/null | tail -n 1)
             tot_sp=$(echo "$df_out" | awk '{print $2}')
             free_sp=$(echo "$df_out" | awk '{print $4}')
             used_pct=$(echo "$df_out" | awk '{print $5}' | tr -d '%')
@@ -297,13 +364,14 @@ while true; do
             [ -z "$used_pct" ] && used_pct="0"
         fi
 
-        LAN_IP=""
-        if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
-            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-            LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "")
+        if [ -z "$CACHED_LAN_IP" ]; then
+            if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+                . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+                CACHED_LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "")
+            fi
+            [ -z "$CACHED_LAN_IP" ] && CACHED_LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
         fi
-        [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
-        [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+        LAN_IP="${CACHED_LAN_IP:-10.0.0.1}"
         share_unc="\\\\${LAN_IP}\\${pname}"
         disp_label="${vol_label:-$pname}"
 
@@ -313,7 +381,7 @@ while true; do
             --arg lbl "$disp_label" \
             --arg vol "$vol_label" \
             --arg uuid "$vol_uuid" \
-            --arg mnt "$mount_target" \
+            --arg mnt "$active_mp" \
             --arg fs "$fstype" \
             --argjson mounted "$is_mounted" \
             --arg tot "$tot_sp" \
@@ -347,30 +415,26 @@ while true; do
     STATE_KEY="${CURR_DISKS}__${MOUNTED_DISKS}__${samba_user_enabled}"
 
     if [ "$STATE_KEY" != "$PREV_STATE_KEY" ]; then
+        CACHED_LAN_IP=""
         echo "$STATE_KEY" > "$PREV_DISKS_FILE"
         if [ -n "$CURR_DISKS" ]; then
             type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
+            # Only auto-start Samba/DuFS on fresh unconfigured devices; never override explicit user disable choices
             if [ -z "$PREV_DISKS_PART" ]; then
-                if [ ! -f /etc/maxnet_smb_manual_off ]; then
+                if [ ! -f /etc/maxnet_smb_manual_off ] && [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" != "0" ] && /etc/init.d/samba4 enabled 2>/dev/null; then
                     uci -q set samba4.@samba[0].enabled="1" 2>/dev/null || true
                     uci commit samba4 2>/dev/null || true
-                    /etc/init.d/samba4 enable >/dev/null 2>&1 || true
                 fi
-                if ! jq -e '.manual_disabled == true' /etc/dufs.json >/dev/null 2>&1; then
+                if ! jq -e '.manual_disabled == true or .enabled == false' /etc/dufs.json >/dev/null 2>&1; then
                     if [ -f /etc/dufs.json ]; then
                         jq '. + {enabled:true, manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
                     fi
                     /etc/init.d/dufs enable >/dev/null 2>&1 || true
                 fi
             fi
-        else
-            rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
-            if [ -f /etc/dufs.json ] && jq -e '.manual_disabled == true' /etc/dufs.json >/dev/null 2>&1; then
-                jq '. + {manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
-            fi
         fi
         update_samba_shares
-        if [ -n "$CURR_DISKS" ] && jq -e '.enabled == true' /etc/dufs.json >/dev/null 2>&1; then
+        if [ -n "$CURR_DISKS" ] && jq -e '.enabled == true and (.manual_disabled != true)' /etc/dufs.json >/dev/null 2>&1; then
             /etc/init.d/dufs restart >/dev/null 2>&1 || /etc/init.d/dufs start >/dev/null 2>&1 || true
         elif [ -z "$CURR_DISKS" ] && ! jq -e '.force_local == true' /etc/dufs.json >/dev/null 2>&1; then
             /etc/init.d/dufs stop >/dev/null 2>&1 || true
@@ -380,14 +444,14 @@ while true; do
         update_samba_shares
     fi
 
-    cat << JSON > "$STATUS_FILE.tmp"
+    cat << JSON > "${STATUS_FILE}.tmp.$$"
 {
   "updated_at": $(date +%s),
   "total_drives": $([ -n "$CURR_DISKS" ] && echo "$CURR_DISKS" | wc -w || echo 0),
   "drives": $DISKS_JSON
 }
 JSON
-    mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+    mv -f "${STATUS_FILE}.tmp.$$" "$STATUS_FILE"
 
-    sleep 5
+    sleep 10
 done

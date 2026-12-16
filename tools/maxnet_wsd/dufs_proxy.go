@@ -28,25 +28,46 @@ import (
 
 var thumbDecodeSem = make(chan struct{}, 2)
 
+func withTrustedStorageMutation(h http.HandlerFunc, jsonOnly bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND":
+		default:
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isTrustedStorageOrigin(r, origin) {
+				http.Error(w, `{"status":"error","message":"Cross-origin mutation blocked"}`, http.StatusForbidden)
+				return
+			}
+			if jsonOnly {
+				ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+				if strings.HasPrefix(ct, "application/x-www-form-urlencoded") || strings.HasPrefix(ct, "text/plain") || strings.HasPrefix(ct, "multipart/form-data") {
+					http.Error(w, `{"status":"error","message":"Unsupported cross-site form Content-Type"}`, http.StatusUnsupportedMediaType)
+					return
+				}
+			}
+		}
+		h(w, r)
+	}
+}
+
 // registerStorageRoutes mounts all Storage APIs, thumbnails, public shares, and TLS cert download on mux.
 func registerStorageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/files/stream", handleFileStream)
 	mux.HandleFunc("/files/zip", handleFileZip)
 	mux.HandleFunc("/files/info", handleFileInfo)
-	mux.HandleFunc("/files/transfer", handleFileTransfer)
-	mux.HandleFunc("/files/session", handleFileSession)
+	mux.HandleFunc("/files/transfer", withTrustedStorageMutation(handleFileTransfer, true))
+	mux.HandleFunc("/files/session", withTrustedStorageMutation(handleFileSession, false))
 	mux.HandleFunc("/files/hash", handleFileHash)
 	mux.HandleFunc("/files/thumb", handleFileThumb)
 	mux.HandleFunc("/files/trash/list", handleFileTrashList)
-	mux.HandleFunc("/files/trash/move", handleFileTrashMove)
-	mux.HandleFunc("/files/trash/restore", handleFileTrashRestore)
-	mux.HandleFunc("/files/trash/purge", handleFileTrashPurge)
-	mux.HandleFunc("/files/share", handleFileShare)
+	mux.HandleFunc("/files/trash/move", withTrustedStorageMutation(handleFileTrashMove, true))
+	mux.HandleFunc("/files/trash/restore", withTrustedStorageMutation(handleFileTrashRestore, true))
+	mux.HandleFunc("/files/trash/purge", withTrustedStorageMutation(handleFileTrashPurge, true))
+	mux.HandleFunc("/files/share", withTrustedStorageMutation(handleFileShare, true))
 	mux.HandleFunc("/files/drives", handleFileDrives)
-	mux.HandleFunc("/files/disk/rename", handleFileDiskRename)
-	mux.HandleFunc("/files/disk/format", handleFileDiskFormat)
-	mux.HandleFunc("/files/disk/eject", handleFileDiskEject)
-	mux.HandleFunc("/files/disk/mount", handleFileDiskMount)
+	mux.HandleFunc("/files/disk/rename", withTrustedStorageMutation(handleFileDiskRename, true))
+	mux.HandleFunc("/files/disk/format", withTrustedStorageMutation(handleFileDiskFormat, true))
+	mux.HandleFunc("/files/disk/eject", withTrustedStorageMutation(handleFileDiskEject, true))
+	mux.HandleFunc("/files/disk/mount", withTrustedStorageMutation(handleFileDiskMount, true))
 	mux.HandleFunc("/s/", handlePublicShareDownload)
 	mux.HandleFunc("/maxnet-root-ca.crt", handleRootCACertDownload)
 	mux.HandleFunc("/favicon.ico", handleStorageFavicon)
@@ -132,7 +153,9 @@ func authorizeStorageProxyRequest(r *http.Request, cfg dufsDiskConfig) bool {
 	if cfg.User != "" && cfg.Pass != "" && !isBrowserHTMLRequest(r) {
 		// Allow explicit Basic auth ONLY for non-browser WebDAV/CLI tools
 		if u, p, ok := r.BasicAuth(); ok {
-			return u == cfg.User && p == cfg.Pass
+			uOk := subtle.ConstantTimeCompare([]byte(u), []byte(cfg.User)) == 1
+			pOk := subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Pass)) == 1
+			return uOk && pOk
 		}
 	}
 	return false
@@ -569,11 +592,13 @@ func buildStorageProxyMux() http.Handler {
 		user := strings.TrimSpace(r.FormValue("username"))
 		pass := r.FormValue("password")
 		nextPath := r.FormValue("next")
-		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") {
+		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") || strings.Contains(nextPath, "\\") {
 			nextPath = "/"
 		}
 		cfg := loadDufsDiskConfig()
-		if !cfg.Enabled || cfg.User == "" || cfg.Pass == "" || user != cfg.User || pass != cfg.Pass {
+		uOk := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.User)) == 1
+		pOk := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.Pass)) == 1
+		if !cfg.Enabled || cfg.User == "" || cfg.Pass == "" || !uOk || !pOk {
 			recordFilesLoginFail(clientIP)
 			writeStorageLoginPage(w, r, "Invalid username or password.", false, http.StatusUnauthorized)
 			return
@@ -602,7 +627,7 @@ func buildStorageProxyMux() http.Handler {
 			return
 		}
 		nextPath := r.URL.Query().Get("next")
-		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") {
+		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") || strings.Contains(nextPath, "\\") {
 			nextPath = "/"
 		}
 		tok := strings.TrimSpace(r.URL.Query().Get("t"))
@@ -643,7 +668,7 @@ func buildStorageProxyMux() http.Handler {
 		if serveDufsFastStaticAsset(w, r) {
 			return
 		}
-		if !isSafeAssetPrefix(r.URL.Path) && !authorizeStorageProxyRequest(r, cfg) {
+		if (!isSafeAssetPrefix(r.URL.Path) || (r.Method != http.MethodGet && r.Method != http.MethodHead)) && !authorizeStorageProxyRequest(r, cfg) {
 			if !isBrowserHTMLRequest(r) {
 				w.Header().Set("WWW-Authenticate", `Basic realm="MAXNET Storage"`)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -723,6 +748,20 @@ func handleFileThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	imgCfg, _, cfgErr := image.DecodeConfig(f)
+	if cfgErr != nil || imgCfg.Width <= 0 || imgCfg.Height <= 0 || imgCfg.Width > 6000 || imgCfg.Height > 6000 || int64(imgCfg.Width)*int64(imgCfg.Height) > 16000000 {
+		ct := mime.TypeByExtension(ext)
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		_, _ = f.Seek(0, 0)
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=1800")
+		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+		return
+	}
+	_, _ = f.Seek(0, 0)
 	srcImg, _, err := image.Decode(f)
 	if err != nil {
 		// Fallback to raw image with nosniff if progressive/CMYK decode unsupported by stdlib
@@ -794,7 +833,7 @@ func startStorageProxy(tlsCfg *tls.Config) {
 			if p <= 0 {
 				p = 5000
 			}
-			hostOnly := strings.Trim(hostWithoutPort(r.Host), "[]")
+			hostOnly := sanitizeRedirectHost(r.Host)
 			target := "https://" + net.JoinHostPort(hostOnly, strconv.Itoa(p)) + r.URL.RequestURI()
 			http.Redirect(w, r, target, http.StatusFound)
 			return
@@ -805,10 +844,16 @@ func startStorageProxy(tlsCfg *tls.Config) {
 	var (
 		mu         sync.Mutex
 		activePort int
+		launching  bool
 		activeSrv  *http.Server
 	)
 
 	launch := func(port int) {
+		defer func() {
+			mu.Lock()
+			launching = false
+			mu.Unlock()
+		}()
 		addr := fmt.Sprintf(":%d", port)
 		var ln net.Listener
 		var err error
@@ -832,6 +877,7 @@ func startStorageProxy(tlsCfg *tls.Config) {
 		mu.Lock()
 		activePort = port
 		activeSrv = srv
+		launching = false
 		mu.Unlock()
 		fmt.Printf("[MAXNET-STORAGE] Unified TLS+Auth Storage Proxy listening on %s\n", addr)
 		if sErr := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); sErr != nil && sErr != http.ErrServerClosed {
@@ -854,13 +900,16 @@ func startStorageProxy(tlsCfg *tls.Config) {
 		mu.Lock()
 		curPort := activePort
 		curSrv := activeSrv
-		mu.Unlock()
-
-		if curPort != targetPort {
+		alreadyLaunching := launching
+		if curPort != targetPort && !alreadyLaunching {
+			launching = true
+			mu.Unlock()
 			if curSrv != nil {
 				_ = curSrv.Close()
 			}
 			go launch(targetPort)
+		} else {
+			mu.Unlock()
 		}
 		time.Sleep(2 * time.Second)
 	}

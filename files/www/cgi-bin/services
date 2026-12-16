@@ -1,0 +1,50 @@
+#!/bin/sh
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+# Require administrator authentication
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+. /usr/lib/maxnet/pkg_discovery.sh 2>/dev/null || . "$(dirname "$0")/../../usr/lib/maxnet/pkg_discovery.sh" 2>/dev/null || true
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
+
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+
+get_qs_param() {
+    key="$1"
+    printf '%s' "$QUERY_STRING" | tr '&' '\n' | awk -F= -v k="$key" '$1 == k { print substr($0, index($0, "=") + 1); exit }'
+}
+
+ACTION=$(get_qs_param "action")
+[ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(printf '%s' "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+ACTION=$(printf '%s' "$ACTION" | tr -cd 'a-zA-Z0-9_-')
+[ -z "$ACTION" ] && ACTION="discover"
+
+SVC=$(get_qs_param "service")
+[ -z "$SVC" ] && SVC=$(get_qs_param "svc")
+[ -z "$SVC" ] && [ -n "$POST_DATA" ] && SVC=$(printf '%s' "$POST_DATA" | jq -r '(.service // .svc // empty)' 2>/dev/null)
+SVC=$(printf '%s' "$SVC" | tr -cd 'a-zA-Z0-9._-')
+
+case "$ACTION" in
+  discover|list)
+    discover_packages_json
+    ;;
+  live_stats)
+    collect_live_stats_json
+    ;;
+  start|stop|restart|reload|enable|disable)
+    if [ "${REQUEST_METHOD:-}" != "POST" ]; then
+        echo '{"status":"error","message":"POST method required for state-changing service actions."}'
+        exit 0
+    fi
+    control_discovered_service "$SVC" "$ACTION"
+    ;;
+  status)
+    control_discovered_service "$SVC" "$ACTION"
+    ;;
+  *)
+    echo '{"status":"error","message":"Unsupported action."}'
+    ;;
+esac

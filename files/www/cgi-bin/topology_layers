@@ -1,6 +1,9 @@
 #!/bin/sh
+# Require administrator authentication
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
 echo "Content-Type: application/json"
-echo "Access-Control-Allow-Origin: *"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
@@ -18,35 +21,39 @@ init_default() {
   local root_type="router"
   [ "$op_mode" = "mesh_node" ] && root_type="mesh_node"
   [ "$op_mode" = "ap" ] || [ "$op_mode" = "bridge" ] && root_type="ap"
-  cat <<JSON
-{
-  "status": "ok",
-  "version": 2,
-  "tree": {
-    "id": "root",
-    "type": "${root_type}",
-    "operation_mode": "${op_mode}",
-    "discovery_mode": "live",
-    "name": "$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname || echo 'MAXNET Router')",
-    "ip": "$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1 || echo '10.0.0.1')",
-    "mac": "$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo '00:00:00:00:00:00')",
-    "uplinkPort": null,
-    "numPorts": 4,
-    "wan_mode": "standard",
-    "wan_speed": "unknown",
-    "usb_config": { "mode": "direct", "num_ports": 1, "speed_std": "usb3", "ports": [
-      { "id": "usb-1", "label": "USB 1", "role": "empty", "name": "", "speed": "usb3" }
-    ] },
-    "ports": [
-      { "id": "root-lan1", "label": "LAN 1", "role": "empty", "child": null },
-      { "id": "root-lan2", "label": "LAN 2", "role": "empty", "child": null },
-      { "id": "root-lan3", "label": "LAN 3", "role": "empty", "child": null },
-      { "id": "root-lan4", "label": "LAN 4", "role": "empty", "child": null }
-    ],
-    "wireless_clients": []
-  }
-}
-JSON
+  local sys_name sys_ip sys_mac
+  sys_name=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'MAXNET Router')
+  sys_ip=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+  [ -n "$sys_ip" ] || sys_ip='10.0.0.1'
+  sys_mac=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]')
+  [ -n "$sys_mac" ] || sys_mac='00:00:00:00:00:00'
+  jq -n --arg rt "$root_type" --arg om "$op_mode" --arg nm "$sys_name" --arg ip "$sys_ip" --arg mac "$sys_mac" '{
+    status: "ok",
+    version: 2,
+    tree: {
+      id: "root",
+      type: $rt,
+      operation_mode: $om,
+      discovery_mode: "live",
+      name: $nm,
+      ip: $ip,
+      mac: $mac,
+      uplinkPort: null,
+      numPorts: 4,
+      wan_mode: "standard",
+      wan_speed: "unknown",
+      usb_config: { mode: "direct", num_ports: 1, speed_std: "usb3", ports: [
+        { id: "usb-1", label: "USB 1", role: "empty", name: "", speed: "usb3" }
+      ] },
+      ports: [
+        { id: "root-lan1", label: "LAN 1", role: "empty", child: null },
+        { id: "root-lan2", label: "LAN 2", role: "empty", child: null },
+        { id: "root-lan3", label: "LAN 3", role: "empty", child: null },
+        { id: "root-lan4", label: "LAN 4", role: "empty", child: null }
+      ],
+      wireless_clients: []
+    }
+  }'
 }
 
 refresh_ram_tree() {
@@ -58,23 +65,23 @@ refresh_ram_tree() {
 
 # Handle POST JSON body (user config save from UI Settings)
 if [ "$REQUEST_METHOD" = "POST" ]; then
-  if [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null; then
-    POST_DATA=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+  POST_DATA=$(read_post_body 131072 2>/dev/null || true)
+  if [ -n "$POST_DATA" ]; then
     if printf '%s' "$POST_DATA" | jq -e '.tree' >/dev/null 2>&1; then
-      printf '%s\n' "$POST_DATA" | jq . > "${CONF_FILE}.tmp" 2>/dev/null
-      if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp" ]; then
-        mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+      printf '%s\n' "$POST_DATA" | jq . > "${CONF_FILE}.tmp.$$" 2>/dev/null
+      if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp.$$" ]; then
+        mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
         sync
         DISC_MODE=$(jq -r '.tree.discovery_mode // .discovery_mode // "live"' "$CONF_FILE" 2>/dev/null)
         if [ "$DISC_MODE" = "manual" ]; then
-          cp -f "$CONF_FILE" "${RAM_FILE}.tmp" && mv -f "${RAM_FILE}.tmp" "$RAM_FILE"
+          cp -f "$CONF_FILE" "${RAM_FILE}.tmp.$$" && mv -f "${RAM_FILE}.tmp.$$" "$RAM_FILE"
         else
           refresh_ram_tree ""
         fi
         echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
         exit 0
       fi
-      rm -f "${CONF_FILE}.tmp"
+      rm -f "${CONF_FILE}.tmp.$$"
     fi
   fi
 fi
@@ -102,19 +109,22 @@ case "$QS" in
     exit 0
     ;;
   *action=save*)
-    DATA=$(echo "$QS" | sed -n 's/.*data=\([^&]*\).*/\1/p')
+    DATA=$(printf '%s' "$QS" | sed -n 's/.*data=\([^&]*\).*/\1/p')
     if [ -n "$DATA" ]; then
-      DECODED=$(printf '%b' "${DATA//%/\\x}")
+      DECODED=$(printf '%s' "$DATA" | awk '{ s=$0; gsub(/\+/," ",s); while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) { hex=substr(s, RSTART+1, 2); cmd="printf \\\\x" hex; cmd | getline ch; close(cmd); s=substr(s, 1, RSTART-1) ch substr(s, RSTART+3) } print s }' 2>/dev/null)
+      if [ -z "$DECODED" ] && command -v jq >/dev/null 2>&1; then
+        DECODED=""
+      fi
       if printf '%s' "$DECODED" | jq -e '.tree' >/dev/null 2>&1; then
-        printf '%s\n' "$DECODED" | jq . > "${CONF_FILE}.tmp" 2>/dev/null
-        if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp" ]; then
-          mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        printf '%s\n' "$DECODED" | jq . > "${CONF_FILE}.tmp.$$" 2>/dev/null
+        if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp.$$" ]; then
+          mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
           sync
           refresh_ram_tree ""
           echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
           exit 0
         fi
-        rm -f "${CONF_FILE}.tmp"
+        rm -f "${CONF_FILE}.tmp.$$"
       fi
     fi
     ;;

@@ -22,9 +22,35 @@ echo "$$" > "$PIDFILE"
 trap 'rm -f "$PIDFILE"; exit' INT TERM EXIT
 
 TICK=0
+WROTE_DISCONNECTED=0
+
+has_usb_adb_device() {
+    local d cls sub
+    for d in /sys/bus/usb/devices/*/*:*/bInterfaceClass; do
+        [ -r "$d" ] || continue
+        IFS= read -r cls < "$d" 2>/dev/null || cls=""
+        if [ "$cls" = "ff" ]; then
+            IFS= read -r sub < "${d%/*}/bInterfaceSubClass" 2>/dev/null || sub=""
+            [ "$sub" = "42" ] && return 0
+        fi
+    done
+    return 1
+}
 
 while true; do
-    ADB_DEVS_ATTACHED=$(adb devices 2>/dev/null | awk '$2 == "device" {print $1}')
+    if ! has_usb_adb_device; then
+        if [ "$WROTE_DISCONNECTED" -eq 0 ] || [ ! -s "$OUT_FILE" ]; then
+            cat << JSON > "$TMP_FILE"
+{"connected":false,"model":"No Device","brand":"","soc":"","os":"--","battery":{"level":0,"status":"Disconnected","temp_c":0,"voltage_mv":0},"cpu":{"temp_c":0},"cellular":{"operator":"Offline","network":"Offline","band":"--","frequency":"--","pci":0,"arfcn":"--","rsrp_dbm":0,"sinr_db":0,"bars":0,"pa_temp_c":0,"neighbors":[]},"storage":{"total":"0G","used":"0G","avail":"0G","used_pct":"0%"},"memory":{"total_mb":0,"available_mb":0,"used_mb":0,"used_pct":0}}
+JSON
+            mv -f "$TMP_FILE" "$OUT_FILE"
+            WROTE_DISCONNECTED=1
+        fi
+        sleep 6
+        continue
+    fi
+    WROTE_DISCONNECTED=0
+    ADB_DEVS_ATTACHED=$(timeout 3 adb devices 2>/dev/null | awk '$2 == "device" {print $1}')
 
     # 1. Identify which device is bound to an active ONLINE tether interface (from multilink)
     ONLINE_IFACE=$(jq -r '.links[] | select(.status == "CONNECTED") | .id' /tmp/multilink_status.json 2>/dev/null | head -n 1)
@@ -35,14 +61,14 @@ while true; do
     [ -n "$TETHER_DEV_PATH" ] && TETHER_SERIAL=$(cat "$TETHER_DEV_PATH/../serial" 2>/dev/null)
 
     ADB_DEV=""
-    if [ -n "$TETHER_SERIAL" ] && echo "$ADB_DEVS_ATTACHED" | grep -q "$TETHER_SERIAL"; then
+    if [ -n "$TETHER_SERIAL" ] && printf '%s\n' "$ADB_DEVS_ATTACHED" | grep -qxF -- "$TETHER_SERIAL"; then
         ADB_DEV="$TETHER_SERIAL"
     fi
 
     # Fallback to device with active SIM if tether not in ADB
     if [ -z "$ADB_DEV" ]; then
         for s in $ADB_DEVS_ATTACHED; do
-            s_state=$(adb -s "$s" shell getprop gsm.sim.state 2>/dev/null | tr -d '\r\n')
+            s_state=$(timeout 3 adb -s "$s" shell getprop gsm.sim.state 2>/dev/null | tr -d '\r\n')
             if echo "$s_state" | grep -qE "LOADED|READY"; then
                 ADB_DEV="$s"
                 break
@@ -52,6 +78,7 @@ while true; do
 
     # Final fallback to first device
     [ -z "$ADB_DEV" ] && ADB_DEV=$(echo "$ADB_DEVS_ATTACHED" | head -n 1)
+    ADB_DEV_SAFE=$(printf '%s' "$ADB_DEV" | tr -cd 'a-zA-Z0-9.:_-')
 
     if [ -z "$ADB_DEV" ]; then
         cat << JSON > "$TMP_FILE"
@@ -62,11 +89,11 @@ JSON
         continue
     fi
 
-    STATIC_FILE="/tmp/phone_static_${ADB_DEV}.json"
+    STATIC_FILE="/tmp/phone_static_${ADB_DEV_SAFE:-unknown}.json"
 
     # 2. Fetch static properties once every 300 cycles (50 minutes) or if missing for this device
     if [ ! -f "$STATIC_FILE" ] || [ $((TICK % 300)) -eq 0 ]; then
-        STATIC_OUT=$(adb -s "$ADB_DEV" shell '
+        STATIC_OUT=$(timeout 5 adb -s "$ADB_DEV" shell '
 getprop ro.product.model
 getprop ro.product.brand
 soc=$(getprop ro.soc.model 2>/dev/null); [ -z "$soc" ] && soc=$(getprop ro.board.platform 2>/dev/null); echo "$soc"
@@ -102,25 +129,23 @@ getprop gsm.sim.state
         P_RAM_TOT=$(echo "$STATIC_OUT" | awk '/MemTotal:/ {print int($2/1024); exit}')
         [ -z "$P_RAM_TOT" ] && P_RAM_TOT=0
 
-        cat << JSON > "$STATIC_FILE"
-{
-  "full_model": "${P_FULL_MODEL}",
-  "brand": "${P_BRAND}",
-  "model": "${P_MODEL}",
-  "soc": "${P_SOC}",
-  "android": "${P_ANDROID}",
-  "sdk": "${P_SDK}",
-  "stor_tot": "${P_STOR_TOT}",
-  "stor_used": "${P_STOR_USED}",
-  "stor_avail": "${P_STOR_AVAIL}",
-  "stor_pct": "${P_STOR_PCT}",
-  "ram_tot": ${P_RAM_TOT:-0}
-}
-JSON
+        jq -cn \
+            --arg full_model "${P_FULL_MODEL}" \
+            --arg brand "${P_BRAND}" \
+            --arg model "${P_MODEL}" \
+            --arg soc "${P_SOC}" \
+            --arg android "${P_ANDROID}" \
+            --arg sdk "${P_SDK}" \
+            --arg stor_tot "${P_STOR_TOT}" \
+            --arg stor_used "${P_STOR_USED}" \
+            --arg stor_avail "${P_STOR_AVAIL}" \
+            --arg stor_pct "${P_STOR_PCT}" \
+            --argjson ram_tot "${P_RAM_TOT:-0}" \
+            '{full_model:$full_model,brand:$brand,model:$model,soc:$soc,android:$android,sdk:$sdk,stor_tot:$stor_tot,stor_used:$stor_used,stor_avail:$stor_avail,stor_pct:$stor_pct,ram_tot:$ram_tot}' > "$STATIC_FILE"
     fi
 
     # 3. Fast Dynamic Query
-    DYN_OUT=$(adb -s "$ADB_DEV" shell '
+    DYN_OUT=$(timeout 5 adb -s "$ADB_DEV" shell '
 dumpsys battery 2>/dev/null | head -n 22
 dumpsys thermalservice 2>/dev/null | grep -E "mName=(AP|PATHM|BAT)"
 dumpsys telephony.registry 2>/dev/null | grep -m 1 "mSignalStrength="
@@ -260,58 +285,59 @@ awk "/^MemTotal:|^MemAvailable:/ {print \$1, int(\$2/1024)}" /proc/meminfo 2>/de
         P_RAM_PCT=0
     fi
 
-    # Write full primary JSON atomically
-    cat << JSON > "$TMP_FILE"
-{
-  "connected": true,
-  "device_id": "${ADB_DEV}",
-  "has_sim": ${P_HAS_SIM},
-  "lan_ip": "${LAN_IP}",
-  "usb_ip": "${USB_IP}",
-  "model": "${P_FULL_MODEL}",
-  "os": "Android ${P_ANDROID}",
-  "sdk": "${P_SDK}",
-  "uptime": "${P_UPTIME_FMT}",
-  "uptime_seconds": ${P_UPTIME_RAW:-0},
-  "battery": {
-    "level": ${P_LEVEL:-0},
-    "status": "${P_STATUS}",
-    "temp_c": ${P_TEMP:-0},
-    "voltage_mv": ${P_VOLT:-0}
-  },
-  "cpu": {
-    "temp_c": ${P_CPU_TEMP:-0}
-  },
-  "cellular": {
-    "has_sim": ${P_HAS_SIM},
-    "operator": "${P_OPERATOR}",
-    "network": "${P_NETWORK}",
-    "band": "${P_BAND_STR}",
-    "frequency": "${P_FREQ_STR}",
-    "pci": ${P_PCI:-0},
-    "arfcn": "${P_ARFCN:---}",
-    "rsrp_dbm": ${P_RSRP:-0},
-    "rsrq_db": ${P_RSRQ:-0},
-    "sinr_db": ${P_SINR:-0},
-    "bars": ${P_BARS:-0},
-    "neighbors": ${P_NEIGHBORS},
-    "pa_temp_c": ${P_PA_TEMP:-0}
-  },
-  "storage": {
-    "total": "${P_STOR_TOT}",
-    "used": "${P_STOR_USED}",
-    "avail": "${P_STOR_AVAIL}",
-    "used_pct": "${P_STOR_PCT}"
-  },
-  "memory": {
-    "total_mb": ${P_RAM_TOT:-0},
-    "available_mb": ${P_RAM_AVAIL:-0},
-    "used_mb": ${P_RAM_USED:-0},
-    "used_pct": ${P_RAM_PCT:-0}
-  }
-}
-JSON
-    mv -f "$TMP_FILE" "$OUT_FILE"
+    # Write full primary JSON atomically via jq so carrier/model strings cannot corrupt JSON
+    jq -cn \
+      --arg device_id "${ADB_DEV}" \
+      --argjson has_sim "${P_HAS_SIM:-false}" \
+      --arg lan_ip "${LAN_IP}" \
+      --arg usb_ip "${USB_IP}" \
+      --arg model "${P_FULL_MODEL}" \
+      --arg os "Android ${P_ANDROID}" \
+      --arg sdk "${P_SDK}" \
+      --arg uptime "${P_UPTIME_FMT}" \
+      --argjson uptime_seconds "${P_UPTIME_RAW:-0}" \
+      --argjson b_lvl "${P_LEVEL:-0}" \
+      --arg b_st "${P_STATUS}" \
+      --argjson b_temp "${P_TEMP:-0}" \
+      --argjson b_volt "${P_VOLT:-0}" \
+      --argjson cpu_temp "${P_CPU_TEMP:-0}" \
+      --arg op "${P_OPERATOR}" \
+      --arg net "${P_NETWORK}" \
+      --arg band "${P_BAND_STR}" \
+      --arg freq "${P_FREQ_STR}" \
+      --argjson pci "${P_PCI:-0}" \
+      --arg arfcn "${P_ARFCN:---}" \
+      --argjson rsrp "${P_RSRP:-0}" \
+      --argjson rsrq "${P_RSRQ:-0}" \
+      --argjson sinr "${P_SINR:-0}" \
+      --argjson bars "${P_BARS:-0}" \
+      --argjson neighbors "${P_NEIGHBORS:-[]}" \
+      --argjson pa_temp "${P_PA_TEMP:-0}" \
+      --arg stor_tot "${P_STOR_TOT}" \
+      --arg stor_used "${P_STOR_USED}" \
+      --arg stor_avail "${P_STOR_AVAIL}" \
+      --arg stor_pct "${P_STOR_PCT}" \
+      --argjson ram_tot "${P_RAM_TOT:-0}" \
+      --argjson ram_avail "${P_RAM_AVAIL:-0}" \
+      --argjson ram_used "${P_RAM_USED:-0}" \
+      --argjson ram_pct "${P_RAM_PCT:-0}" \
+      '{
+        connected: true,
+        device_id: $device_id,
+        has_sim: $has_sim,
+        lan_ip: $lan_ip,
+        usb_ip: $usb_ip,
+        model: $model,
+        os: $os,
+        sdk: $sdk,
+        uptime: $uptime,
+        uptime_seconds: $uptime_seconds,
+        battery: {level:$b_lvl,status:$b_st,temp_c:$b_temp,voltage_mv:$b_volt},
+        cpu: {temp_c:$cpu_temp},
+        cellular: {has_sim:$has_sim,operator:$op,network:$net,band:$band,frequency:$freq,pci:$pci,arfcn:$arfcn,rsrp_dbm:$rsrp,rsrq_db:$rsrq,sinr_db:$sinr,bars:$bars,neighbors:$neighbors,pa_temp_c:$pa_temp},
+        storage: {total:$stor_tot,used:$stor_used,avail:$stor_avail,used_pct:$stor_pct},
+        memory: {total_mb:$ram_tot,available_mb:$ram_avail,used_mb:$ram_used,used_pct:$ram_pct}
+      }' > "$TMP_FILE" && mv -f "$TMP_FILE" "$OUT_FILE"
 
     TICK=$((TICK + 1))
     sleep 6

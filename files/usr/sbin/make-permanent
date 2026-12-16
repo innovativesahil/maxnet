@@ -4,7 +4,8 @@ echo "  MaxNet Permanent NAND Setup   "
 echo "========================================="
 
 . /lib/functions.sh
-if [ -z "$(find_mtd_index 0:APPSBLENV 2>/dev/null)" ]; then
+APPSBLENV_IDX=$(find_mtd_index 0:APPSBLENV 2>/dev/null)
+if [ -z "$APPSBLENV_IDX" ]; then
 	echo "[!] Unsupported board: 0:APPSBLENV not found (Qualcomm IPQ boards only)."
 	exit 1
 fi
@@ -19,8 +20,8 @@ fi
 echo "[1/3] Flashing firmware to NAND (ubi partition)..."
 mtd write /tmp/initramfs.itb ubi || { echo "[!] Flash failed"; exit 1; }
 
-echo "[2/3] Configuring U-Boot autoboot environment..."
-echo '/dev/mtd17 0x0 0x40000 0x20000' > /etc/fw_env.config
+echo "[2/3] Configuring U-Boot autoboot environment (/dev/mtd${APPSBLENV_IDX})..."
+echo "/dev/mtd${APPSBLENV_IDX} 0x0 0x40000 0x20000" > /etc/fw_env.config
 fw_setenv bootcmd 'dcache off; icache off; nand read 0x44000000 0x1700000 0x1100000; bootm 0x44000000'
 fw_setenv bootargs 'console=ttyMSM0,115200n8 earlycon'
 fw_setenv fdt_high ''

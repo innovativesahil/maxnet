@@ -2689,51 +2689,6 @@ button.btn-3d:disabled svg {
   gap: 12px;
 }
 
-.upi-code-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13.5px;
-  font-weight: 800;
-  letter-spacing: 0.5px;
-  color: var(--text-main);
-  background: var(--bg-recessed);
-  border: 1px solid var(--border);
-  padding: 6px 10px;
-  border-radius: 6px;
-}
-
-.btn-copy-upi {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--text-main);
-  color: var(--bg-page);
-  border: none;
-  border-radius: 6px;
-  padding: 7px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.18s ease;
-  flex-shrink: 0;
-}
-
-.btn-copy-upi:hover {
-  opacity: 0.9;
-  transform: translateY(-1px);
-}
-
-.btn-copy-upi.copied {
-  background: #10b981;
-  color: #ffffff;
-}
-
-.btn-copy-upi svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 2.2;
-}
-
 .telegram-handle {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13.5px;

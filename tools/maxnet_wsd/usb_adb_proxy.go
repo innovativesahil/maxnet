@@ -254,6 +254,32 @@ func writeFull(w io.Writer, b []byte) error {
 	return nil
 }
 
+var adbTCPIPRearmMu sync.Mutex
+var adbTCPIPRearmAt = map[string]time.Time{}
+
+func tryRearmADBTCPIP5555(ctx context.Context, adbAddr, serial string) {
+	adbTCPIPRearmMu.Lock()
+	last := adbTCPIPRearmAt[serial]
+	if time.Since(last) < 1500*time.Millisecond {
+		adbTCPIPRearmMu.Unlock()
+		return
+	}
+	adbTCPIPRearmAt[serial] = time.Now()
+	adbTCPIPRearmMu.Unlock()
+
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	c, err := dialer.DialContext(ctx, "tcp", adbAddr)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := writeADBCommand(c, "host:transport:"+serial); err != nil {
+		return
+	}
+	_ = writeADBCommand(c, "tcpip:5555")
+}
+
 // dialADBDeviceTCP opens a raw TCP tunnel via ADB server (host:transport:<serial> -> tcp:<port>).
 func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint16) (net.Conn, error) {
 	if serial == "" {
@@ -263,19 +289,41 @@ func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint1
 		return nil, errors.New("invalid zero destination port")
 	}
 
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
-	adbConn, err := dialer.DialContext(ctx, "tcp", adbAddr)
-	if err != nil {
-		return nil, err
-	}
-	_ = adbConn.SetDeadline(time.Now().Add(5 * time.Second))
+	dialOnce := func() (net.Conn, error) {
+		dialer := &net.Dialer{Timeout: 3 * time.Second}
+		adbConn, err := dialer.DialContext(ctx, "tcp", adbAddr)
+		if err != nil {
+			return nil, err
+		}
+		_ = adbConn.SetDeadline(time.Now().Add(5 * time.Second))
 
-	if err := writeADBCommand(adbConn, "host:transport:"+serial); err != nil {
-		adbConn.Close()
-		return nil, err
+		if err := writeADBCommand(adbConn, "host:transport:"+serial); err != nil {
+			adbConn.Close()
+			return nil, err
+		}
+		if err := writeADBCommand(adbConn, "tcp:"+strconv.Itoa(int(dstPort))); err != nil {
+			adbConn.Close()
+			return nil, err
+		}
+		return adbConn, nil
 	}
-	if err := writeADBCommand(adbConn, "tcp:"+strconv.Itoa(int(dstPort))); err != nil {
-		adbConn.Close()
+
+	adbConn, err := dialOnce()
+	if err != nil && dstPort == 5555 {
+		tryRearmADBTCPIP5555(ctx, adbAddr, serial)
+		for i := 0; i < 12; i++ {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+			adbConn, err = dialOnce()
+			if err == nil {
+				break
+			}
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 

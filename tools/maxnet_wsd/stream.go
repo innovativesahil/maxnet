@@ -65,11 +65,28 @@ var (
 	filesSessions  = map[string]time.Time{}
 	filesFailMu    sync.Mutex
 	filesFailByIP  = map[string][]time.Time{}
+	dufsCfgMu      sync.RWMutex
+	dufsCfgPath    string
+	dufsCfgModNS   int64
+	dufsCfgCached  dufsDiskConfig
 )
 
 func loadDufsDiskConfig() dufsDiskConfig {
+	path := streamDufsConfPath
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		modNS := info.ModTime().UnixNano()
+		dufsCfgMu.RLock()
+		if dufsCfgPath == path && dufsCfgModNS == modNS && dufsCfgCached.Path != "" {
+			cached := dufsCfgCached
+			dufsCfgMu.RUnlock()
+			return cached
+		}
+		dufsCfgMu.RUnlock()
+	}
+
 	cfg := dufsDiskConfig{Port: 5000, Path: "/mnt/storage"}
-	data, err := os.ReadFile(streamDufsConfPath)
+	data, err := os.ReadFile(path)
 	if err == nil {
 		_ = json.Unmarshal(data, &cfg)
 	}
@@ -78,6 +95,14 @@ func loadDufsDiskConfig() dufsDiskConfig {
 	}
 	if strings.TrimSpace(cfg.Path) == "" {
 		cfg.Path = "/mnt/storage"
+	}
+
+	if statErr == nil {
+		dufsCfgMu.Lock()
+		dufsCfgPath = path
+		dufsCfgModNS = info.ModTime().UnixNano()
+		dufsCfgCached = cfg
+		dufsCfgMu.Unlock()
 	}
 	return cfg
 }
@@ -88,6 +113,9 @@ func isTrustedStorageOrigin(r *http.Request, origin string) bool {
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
 		return false
 	}
 	reqHost := strings.ToLower(strings.TrimSpace(r.Host))
@@ -103,7 +131,7 @@ func isTrustedStorageOrigin(r *http.Request, origin string) bool {
 	// Same router hostname/IP across router WebUI/Share/Storage ports
 	_, origPort, errP := net.SplitHostPort(origHost)
 	if errP != nil {
-		return u.Scheme == "https" || u.Scheme == "http"
+		return true
 	}
 	cfg := loadDufsDiskConfig()
 	return origPort == "80" || origPort == "443" || origPort == "7682" || origPort == fmt.Sprintf("%d", cfg.Port)
@@ -1294,23 +1322,49 @@ func resolveSafeDestinationPath(root, relPath string) (string, string, error) {
 	if err != nil || relCheck == "." || strings.HasPrefix(relCheck, "..") {
 		return "", "", fmt.Errorf("destination outside root")
 	}
-	// Resolve parent if it exists so symlink escapes on existing parent directories are rejected
-	parent := filepath.Dir(joined)
-	if evalParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
-		if relP, rErr := filepath.Rel(absRoot, evalParent); rErr != nil || strings.HasPrefix(relP, "..") {
-			return "", "", fmt.Errorf("destination parent outside root")
+	// Walk ancestor directories up to absRoot to prevent creating subdirs through an existing symlink outside root
+	cursor := filepath.Dir(joined)
+	var tail []string
+	for {
+		if evalCursor, pErr := filepath.EvalSymlinks(cursor); pErr == nil {
+			if relP, rErr := filepath.Rel(absRoot, evalCursor); rErr != nil || strings.HasPrefix(relP, "..") {
+				return "", "", fmt.Errorf("destination parent outside root")
+			}
+			rebuilt := evalCursor
+			for i := len(tail) - 1; i >= 0; i-- {
+				rebuilt = filepath.Join(rebuilt, tail[i])
+			}
+			joined = filepath.Join(rebuilt, filepath.Base(joined))
+			break
 		}
-		joined = filepath.Join(evalParent, filepath.Base(joined))
+		if cursor == absRoot || cursor == string(filepath.Separator) || cursor == "." {
+			break
+		}
+		tail = append(tail, filepath.Base(cursor))
+		parentUp := filepath.Dir(cursor)
+		if parentUp == cursor {
+			break
+		}
+		cursor = parentUp
+	}
+	if linfo, lErr := os.Lstat(joined); lErr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+		return "", "", fmt.Errorf("destination cannot be a symlink")
 	}
 	return joined, normRel, nil
 }
 
 func copyRecursiveFS(srcPath, dstPath string) error {
-	info, err := os.Stat(srcPath)
+	info, err := os.Lstat(srcPath)
 	if err != nil {
 		return err
 	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("symlinks cannot be transferred")
+	}
 	if !info.IsDir() {
+		if linfo, lErr := os.Lstat(dstPath); lErr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink destination")
+		}
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return err
 		}
@@ -1338,6 +1392,9 @@ func copyRecursiveFS(srcPath, dstPath string) error {
 	return filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks cannot be transferred")
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil

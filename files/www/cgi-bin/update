@@ -1,11 +1,9 @@
 #!/bin/sh
 # ==============================================================================
 # MAXNET UNIVERSAL MULTI-DEVICE OTA FIRMWARE ENGINE
-# Automated board-specific firmware resolution, verification & sysupgrade
-# Supports all Jio router models: JIDU6811, JIDU6911, JIDU6611, JIDU6411, JIDU6111,
-# JIDU6801, JIDU6401, JIDU6601, JIDU6701, JIDU6101, JIDU6J01
+# Supports Stable Public Push (.push_update / .tested) + Beta Tester Track
+# No .sig requirement; verified via HTTPS + SHA-256 + Hardware Target + sysupgrade -T
 # ==============================================================================
-# Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
@@ -29,33 +27,48 @@ fi
 
 # Auto-update toggle handler
 if [ "$ACTION" = "set_auto_update" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     AUTO_UPD=$(echo "$QUERY_STRING" | sed -n 's/^.*enabled=\([^&]*\).*$/\1/p')
+    if [ -z "$AUTO_UPD" ] && [ "${REQUEST_METHOD:-}" = "POST" ]; then
+        REQ_BODY=$(read_post_body 4096 2>/dev/null || true)
+        [ -n "$REQ_BODY" ] && AUTO_UPD=$(echo "$REQ_BODY" | jq -r 'if has("enabled") then (.enabled | tostring) else empty end' 2>/dev/null)
+    fi
     [ "$AUTO_UPD" != "0" ] && [ "$AUTO_UPD" != "false" ] && AUTO_UPD="1" || AUTO_UPD="0"
     echo "$AUTO_UPD" > /etc/maxnet_auto_update
     echo "{\"status\": \"ok\", \"auto_update\": $AUTO_UPD, \"message\": \"Auto-update preference saved\"}"
     exit 0
 fi
 
-# Channel switching handler
+# Channel switching handler (stable | beta; staging accepted as alias for beta)
 if [ "$ACTION" = "set_channel" ]; then
+    require_post_method
     REQ_BODY=""
-    [ "$REQUEST_METHOD" = "POST" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null && read -n "$CONTENT_LENGTH" REQ_BODY
+    if [ "$REQUEST_METHOD" = "POST" ]; then
+        REQ_BODY=$(read_post_body 4096 2>/dev/null || true)
+    fi
     NEW_CHAN=$(echo "$QUERY_STRING" | sed -n 's/^.*channel=\([^&]*\).*$/\1/p')
     [ -z "$NEW_CHAN" ] && [ -n "$REQ_BODY" ] && NEW_CHAN=$(echo "$REQ_BODY" | jq -r '.channel // empty' 2>/dev/null)
-    if [ "$NEW_CHAN" != "stable" ] && [ "$NEW_CHAN" != "staging" ]; then
-        echo '{"status": "error", "message": "Invalid channel. Allowed: stable, staging"}'
-        exit 0
-    fi
+    case "$NEW_CHAN" in
+        stable) ;;
+        beta|staging) NEW_CHAN="beta" ;;
+        *)
+            echo '{"status": "error", "message": "Invalid channel. Allowed: stable, beta"}'
+            exit 0
+            ;;
+    esac
     echo "$NEW_CHAN" > /etc/maxnet_ota_channel
-    rm -f /tmp/updates.json
+    rm -f /tmp/updates.json /tmp/update_*.json /tmp/ota_auto_manifest.json
     echo "{\"status\": \"ok\", \"channel\": \"$NEW_CHAN\", \"message\": \"Firmware update channel switched to $NEW_CHAN\"}"
     exit 0
 fi
 
-# Resolve active channel (staging is strictly isolated unless explicitly opted-in)
+# Resolve active channel (beta is strictly opt-in; default stable keeps 11k+ public users safe)
 ACTIVE_CHANNEL=$(echo "$QUERY_STRING" | sed -n 's/^.*channel=\([^&]*\).*$/\1/p')
 [ -z "$ACTIVE_CHANNEL" ] && [ -f /etc/maxnet_ota_channel ] && ACTIVE_CHANNEL=$(cat /etc/maxnet_ota_channel 2>/dev/null | tr -d '\r\n ')
-[ "$ACTIVE_CHANNEL" != "staging" ] && ACTIVE_CHANNEL="stable"
+case "$ACTIVE_CHANNEL" in
+    beta|staging) ACTIVE_CHANNEL="beta" ;;
+    *) ACTIVE_CHANNEL="stable" ;;
+esac
 
 BOARD_NAME=$(cat /tmp/sysinfo/board_name 2>/dev/null || tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n 1)
 MODEL_NAME=$(cat /tmp/sysinfo/model 2>/dev/null || cat /proc/device-tree/model 2>/dev/null | tr -d '\0' || echo "JioRouter AX6000")
@@ -69,19 +82,10 @@ if [ -f /etc/maxnet_version ]; then
     CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"'\')
 fi
 
-if [ -z "$CURRENT_VER" ]; then
-    CURRENT_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1)
-fi
-
-if [ -z "$CURRENT_BUILD" ]; then
-    CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
-fi
-
-# Fallback for initial legacy installs or non-numeric local build stamps
+[ -z "$CURRENT_VER" ] && CURRENT_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1)
+[ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
 [ -z "$CURRENT_VER" ] && CURRENT_VER="v2.2.0"
-case "$CURRENT_BUILD" in
-    ''|*[!0-9]*) CURRENT_BUILD=0 ;;
-esac
+case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
 
 # Resolve router model key strictly from hardware board_name
 DEV_KEY=""
@@ -100,44 +104,78 @@ case "$BOARD_NAME" in
     *) DEV_KEY="unknown" ;;
 esac
 
-# ==================== VERIFIED UPDATE MANIFEST PIPELINE ====================
-# Model-wise JSON manifest: updates/<model>.json
-UPDATES_URL="https://raw.githubusercontent.com/ohhmax/maxnet/main/updates/${DEV_KEY}.json"
-UPDATES_FILE="/tmp/update_${DEV_KEY}.json"
-
 # ==================== ACTION: MANUAL FIRMWARE UPLOAD & FLASH ====================
 if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
+    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
+    if ! mkdir /tmp/maxnet_ota.lock 2>/dev/null; then
+        LOCK_PID=$(cat /tmp/maxnet_ota.lock/pid 2>/dev/null | tr -dc '0-9')
+        if [ -n "$LOCK_PID" ] && kill -0 "$LOCK_PID" 2>/dev/null; then
+            echo '{"status": "error", "message": "Another firmware update is already running in background."}'
+            exit 0
+        fi
+        rm -rf /tmp/maxnet_ota.lock 2>/dev/null
+        if ! mkdir /tmp/maxnet_ota.lock 2>/dev/null; then
+            echo '{"status": "error", "message": "Another firmware update is already running in background."}'
+            exit 0
+        fi
+    fi
+    echo "$$" > /tmp/maxnet_ota.lock/pid 2>/dev/null || true
+    OTA_FLASH_HANDOFF=0
+    trap '[ "$OTA_FLASH_HANDOFF" = "1" ] || rm -rf /tmp/maxnet_ota.lock' EXIT INT TERM
+
     UPLOAD_DEST="/tmp/sysupgrade_manual.bin"
     KEEP_CFG=$(echo "$QUERY_STRING" | sed -n 's/^.*keep=\([^&]*\).*$/\1/p')
     [ -z "$KEEP_CFG" ] && KEEP_CFG="1"
 
-    # Stream the raw payload from standard input directly to /tmp
-    cat > "$UPLOAD_DEST"
+    # Stream raw payload from stdin directly to /tmp (unless require_auth already captured it)
+    if [ -n "${POST_DATA:-}" ]; then
+        printf '%s' "$POST_DATA" > "$UPLOAD_DEST"
+    else
+        cat > "$UPLOAD_DEST"
+    fi
 
     if [ ! -s "$UPLOAD_DEST" ]; then
+        rm -f "$UPLOAD_DEST"
         echo '{"status": "error", "message": "Uploaded firmware file is empty."}'
         exit 0
     fi
 
-    # 1. Structural check: OpenWrt FIT header magic (0xd00dfeed) or sysupgrade test
-    MAGIC=$(hexdump -n 4 -e '1/1 "%02x"' "$UPLOAD_DEST" 2>/dev/null)
-    if [ "$MAGIC" != "d00dfeed" ] && ! sysupgrade -T "$UPLOAD_DEST" >/dev/null 2>&1; then
+    FILE_SZ=$(wc -c < "$UPLOAD_DEST" 2>/dev/null | tr -d ' \r\n')
+    [ -z "$FILE_SZ" ] && FILE_SZ=0
+    if [ "$FILE_SZ" -lt 10485760 ]; then
         rm -f "$UPLOAD_DEST"
-        echo '{"status": "error", "message": "Invalid firmware: Magic byte 0xd00dfeed check failed. File is not a valid MAXNET sysupgrade binary."}'
+        echo '{"status": "error", "message": "Uploaded firmware image is invalid or too small (< 10 MB)."}'
+        exit 0
+    fi
+
+    # Mandatory Structural & Hardware Compatibility Check (sysupgrade -T)
+    if ! command -v sysupgrade >/dev/null 2>&1 || ! sysupgrade -T "$UPLOAD_DEST" >/dev/null 2>&1; then
+        rm -f "$UPLOAD_DEST"
+        echo '{"status": "error", "message": "Invalid firmware: sysupgrade -T compatibility verification failed for this hardware model."}'
         exit 0
     fi
 
     CALC_SUM=$(sha256sum "$UPLOAD_DEST" 2>/dev/null | awk '{print $1}')
-    FILE_SZ=$(wc -c < "$UPLOAD_DEST" 2>/dev/null | tr -d ' \r\n')
-    [ -z "$FILE_SZ" ] && FILE_SZ=0
 
-    # 2. Write initial status for progress poller
+    # Snapshot known-good config for boot health watchdog when keeping settings
+    if [ "$KEEP_CFG" != "0" ] && [ "$KEEP_CFG" != "clean" ] && [ "$KEEP_CFG" != "false" ]; then
+        sysupgrade -b "/etc/maxnet_ota_prebackup.tar.gz.tmp.$$" >/dev/null 2>&1 \
+            && mv -f "/etc/maxnet_ota_prebackup.tar.gz.tmp.$$" /etc/maxnet_ota_prebackup.tar.gz 2>/dev/null \
+            || rm -f "/etc/maxnet_ota_prebackup.tar.gz.tmp.$$" 2>/dev/null
+        jq -cn --arg prev "$CURRENT_BUILD" --arg target "manual" --arg ver "manual" \
+            --arg src "manual_upload" --argjson ts "$(date +%s)" \
+            '{prev_build:$prev,target_build:$target,target_ver:$ver,source:$src,ts:$ts}' > "/etc/maxnet_ota_pending.tmp.$$" 2>/dev/null \
+            && mv -f "/etc/maxnet_ota_pending.tmp.$$" /etc/maxnet_ota_pending 2>/dev/null \
+            || rm -f "/etc/maxnet_ota_pending.tmp.$$" 2>/dev/null
+        sync
+    fi
+
     rm -f /tmp/ota_status.json
     cat << EOF > /tmp/ota_status.json
 {"state":"flashing","progress":70,"message":"Writing verified manual firmware to flash memory..."}
 EOF
 
-    # 3. Trigger sysupgrade asynchronously
+    OTA_FLASH_HANDOFF=1
     (
         sleep 2
         logger -t maxnet_ota "Manual sysupgrade starting (keep=$KEEP_CFG, size=$FILE_SZ, sha256=$CALC_SUM)..."
@@ -146,15 +184,21 @@ EOF
         else
             sysupgrade "$UPLOAD_DEST" >/dev/null 2>&1
         fi
-    ) >/dev/null 2>&1 &
+        rm -rf /tmp/maxnet_ota.lock 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 &
 
     echo "{\"status\": \"started\", \"message\": \"Firmware verified successfully. Flashing initiated in background.\", \"sha256\": \"$CALC_SUM\", \"size\": $FILE_SZ, \"action\": \"manual_upload\"}"
     exit 0
 fi
 
-# Refresh model update json if missing or older than 180s
+# ==================== VERIFIED UPDATE MANIFEST PIPELINE ====================
+UPDATES_URL="https://raw.githubusercontent.com/ohhmax/maxnet/main/updates/${DEV_KEY}.json"
+UPDATES_FILE="/tmp/update_${DEV_KEY}.json"
+
+# Refresh model update json if missing or older than 180s (or when ?force=1)
+FORCE_REFRESH=$(echo "$QUERY_STRING" | sed -n 's/^.*force=\([^&]*\).*$/\1/p')
 FETCH_NOW=1
-if [ -s "$UPDATES_FILE" ] && jq -e . "$UPDATES_FILE" >/dev/null 2>&1; then
+if [ "$FORCE_REFRESH" != "1" ] && [ -s "$UPDATES_FILE" ] && jq -e . "$UPDATES_FILE" >/dev/null 2>&1; then
     FILE_TIME=$(date -r "$UPDATES_FILE" +%s 2>/dev/null || stat -c %Y "$UPDATES_FILE" 2>/dev/null || echo 0)
     [ -z "$FILE_TIME" ] && FILE_TIME=0
     AGE=$(( $(date +%s) - FILE_TIME ))
@@ -163,12 +207,11 @@ fi
 
 if [ "$FETCH_NOW" -eq 1 ]; then
     TMP_FILE="${UPDATES_FILE}.$$.tmp"
-    curl -s -L --connect-timeout 4 --max-time 8 -o "$TMP_FILE" "$UPDATES_URL" 2>/dev/null
+    curl -f -s -L --connect-timeout 4 --max-time 8 -o "$TMP_FILE" "$UPDATES_URL" 2>/dev/null
     if [ -s "$TMP_FILE" ] && jq -e . "$TMP_FILE" >/dev/null 2>&1; then
         mv -f "$TMP_FILE" "$UPDATES_FILE" 2>/dev/null
     else
         rm -f "$TMP_FILE" 2>/dev/null
-        # Local fallback if present
         if [ ! -s "$UPDATES_FILE" ] || ! jq -e . "$UPDATES_FILE" >/dev/null 2>&1; then
             [ -s "/etc/updates/${DEV_KEY}.json" ] && cp "/etc/updates/${DEV_KEY}.json" "$UPDATES_FILE" 2>/dev/null
             [ -s "/www/updates/${DEV_KEY}.json" ] && cp "/www/updates/${DEV_KEY}.json" "$UPDATES_FILE" 2>/dev/null
@@ -177,6 +220,8 @@ if [ "$FETCH_NOW" -eq 1 ]; then
 fi
 
 IS_PUSHED=false
+ENTRY_BETA=false
+ROLLOUT_PCT=100
 LATEST_VER=""
 LATEST_BUILD=0
 BIN_URL=""
@@ -184,7 +229,6 @@ EXPECTED_SUM=""
 FILE_SIZE=0
 UPDATE_TITLE=""
 UPDATE_DESC=""
-SIG_URL=""
 MIN_VER="2.2.0"
 COMPAT_STR=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
 TARGET_ARCH=""
@@ -200,34 +244,88 @@ case "$BOARD_NAME $COMPAT_STR" in
         ;;
 esac
 
-# Model-wise JSON: find the latest version where .tested == true
+DEV_MAC=$(cat /sys/class/net/br-lan/address /sys/class/net/eth0/address 2>/dev/null | head -n 1 | tr -cd '0-9a-fA-F:')
+ROLLOUT_BUCKET=0
+case "$DEV_MAC" in
+    ??:??:??:??:??:??)
+        _m5=${DEV_MAC#*:*:*:*:}; _m5=${_m5%:*}
+        _m6=${DEV_MAC##*:}
+        ROLLOUT_BUCKET=$(( ((0x${_m5:-0} * 31) + 0x${_m6:-0}) % 100 ))
+        ;;
+esac
+
+# Model-wise JSON resolution:
+# - beta channel: latest non-yanked GitHub build directly (no manual JSON flip needed!)
+# - stable channel: strictly .push_update == true OR .tested == true, not yanked, and matches rollout_pct canary
 if [ -s "$UPDATES_FILE" ] && command -v jq >/dev/null 2>&1; then
-    LATEST_ENTRY=$(jq -c '[.versions[]? | select(.tested == true)] | sort_by(.build) | last // empty' "$UPDATES_FILE" 2>/dev/null)
+    if [ "$ACTIVE_CHANNEL" = "beta" ]; then
+        LATEST_ENTRY=$(jq -c '[.versions[]? | select((.yanked // false) != true and (.disabled // false) != true)] | sort_by(.build) | last // empty' "$UPDATES_FILE" 2>/dev/null)
+    else
+        LATEST_ENTRY=$(jq -c --argjson bkt "$ROLLOUT_BUCKET" \
+            '[.versions[]? | select((.push_update == true or .tested == true) and (.yanked // false) != true and (.disabled // false) != true) | select(((.rollout_pct // 100) | tonumber) > $bkt)] | sort_by(.build) | last // empty' \
+            "$UPDATES_FILE" 2>/dev/null)
+    fi
+
     if [ -n "$LATEST_ENTRY" ]; then
-        IS_PUSHED=true
-        LATEST_VER=$(echo "$LATEST_ENTRY" | jq -r '.version // empty')
-        LATEST_BUILD=$(echo "$LATEST_ENTRY" | jq -r '.build // 0')
-        BIN_URL=$(echo "$LATEST_ENTRY" | jq -r '.url // empty')
-        EXPECTED_SUM=$(echo "$LATEST_ENTRY" | jq -r '.sha256 // empty')
-        FILE_SIZE=$(echo "$LATEST_ENTRY" | jq -r '.size // .size_bytes // 31457280')
-        UPDATE_TITLE=$(echo "$LATEST_ENTRY" | jq -r '.title // empty')
-        UPDATE_DESC=$(echo "$LATEST_ENTRY" | jq -r '.description // empty')
+        IS_PUSHED=$(printf '%s' "$LATEST_ENTRY" | jq -r '((.push_update == true) or (.tested == true))')
+        if [ "$IS_PUSHED" = "true" ]; then
+            ENTRY_BETA=false
+        else
+            ENTRY_BETA=true
+        fi
+        ROLLOUT_PCT=$(printf '%s' "$LATEST_ENTRY" | jq -r '.rollout_pct // 100')
+        LATEST_VER=$(printf '%s' "$LATEST_ENTRY" | jq -r '.version // empty')
+        LATEST_BUILD=$(printf '%s' "$LATEST_ENTRY" | jq -r '.build // 0')
+        BIN_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.url // empty')
+        EXPECTED_SUM=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sha256 // empty')
+        FILE_SIZE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.size // .size_bytes // 36700160')
+        UPDATE_TITLE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.title // empty')
+        UPDATE_DESC=$(printf '%s' "$LATEST_ENTRY" | jq -r '.description // empty')
         [ -z "$UPDATE_TITLE" ] && UPDATE_TITLE="MAXNET | V${LATEST_VER}"
-        [ -z "$UPDATE_DESC" ] && UPDATE_DESC="N/A"
+        [ -z "$UPDATE_DESC" ] && UPDATE_DESC=$([ "$ENTRY_BETA" = "true" ] && echo "Beta test build from GitHub CI" || echo "Verified stable release")
     fi
 fi
 
 RESOLVED_FILE="maxnet-${DEV_KEY}-sysupgrade.bin"
 [ -n "$BIN_URL" ] && RESOLVED_FILE=$(basename "$BIN_URL")
 
+if [ "$ACTION" = "ram_boot" ]; then
+    require_post_method
+    TFTP_CMD="tftpboot <loadaddr> maxnet-${DEV_KEY}-initramfs.itb; bootm <loadaddr>"
+    jq -cn \
+        --arg status "unsupported" \
+        --arg action "ram_boot" \
+        --arg board "$BOARD_NAME" \
+        --arg model "$DEV_KEY" \
+        --arg tftp_command "$TFTP_CMD" \
+        --arg message "Automated remote U-Boot RAM-boot mutation is disabled for hardware safety. Use serial U-Boot TFTP recovery: $TFTP_CMD" \
+        '{status:$status,supported:false,action:$action,board:$board,model_id:$model,tftp_command:$tftp_command,message:$message}'
+    exit 0
+fi
+
+if [ "$ACTION" = "ram_boot_reboot" ]; then
+    require_post_method
+    echo '{"status":"error","action":"ram_boot_reboot","message":"Safe RAM boot is not staged on bootloader; reboot aborted to prevent bootloop."}'
+    exit 0
+fi
+
 # Handle Background Asynchronous Flash Execution
 if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
+    require_post_method
+    if [ -d /tmp/maxnet_ota.lock ]; then
+        LOCK_PID=$(cat /tmp/maxnet_ota.lock/pid 2>/dev/null | tr -dc '0-9')
+        if [ -n "$LOCK_PID" ] && kill -0 "$LOCK_PID" 2>/dev/null; then
+            echo '{"status": "error", "message": "A firmware download or flash is already running in the background."}'
+            exit 0
+        fi
+    fi
     if [ -z "$BIN_URL" ] || [ -z "$EXPECTED_SUM" ]; then
-        echo '{"status": "error", "message": "No verified update URL or SHA256 checksum found in manifest for this hardware model"}'
+        echo '{"status": "error", "message": "Release manifest is missing required binary URL or SHA-256 checksum. Upgrade aborted."}'
         exit 0
     fi
+    case "$BIN_URL" in https://*) ;; *) echo '{"status":"error","message":"Security error: Firmware URL must use HTTPS."}'; exit 0 ;; esac
     rm -f /tmp/ota_status.json
-    /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$SIG_URL" "$MIN_VER" "$DEV_KEY" </dev/null >/dev/null 2>&1 &
+    MAXNET_OTA_SOURCE="manual" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" </dev/null >/dev/null 2>&1 &
     echo "{\"status\": \"started\", \"action\": \"$ACTION\", \"target\": \"$RESOLVED_FILE\", \"latest\": \"$LATEST_VER\", \"channel\": \"$ACTIVE_CHANNEL\", \"message\": \"Verified firmware upgrade started in background\"}"
     exit 0
 fi
@@ -235,8 +333,10 @@ fi
 # Query Update Availability Status
 case "$LATEST_BUILD" in ''|*[!0-9]*) LATEST_BUILD=0 ;; esac
 case "$FILE_SIZE" in ''|*[!0-9]*) FILE_SIZE=0 ;; esac
+case "$ROLLOUT_PCT" in ''|*[!0-9]*) ROLLOUT_PCT=100 ;; esac
+
 IS_UPDATE_AVAIL=0
-if [ "$IS_PUSHED" = "true" ] && [ "$LATEST_BUILD" -gt "$CURRENT_BUILD" ] 2>/dev/null; then
+if [ -n "$LATEST_ENTRY" ] && [ "$LATEST_BUILD" -gt "$CURRENT_BUILD" ] 2>/dev/null; then
     IS_UPDATE_AVAIL=1
 fi
 
@@ -245,11 +345,18 @@ STATUS_STR="up_to_date"
 
 AUTO_UPDATE=1
 [ -f /etc/maxnet_auto_update ] && [ "$(cat /etc/maxnet_auto_update 2>/dev/null | tr -d ' \r\n')" = "0" ] && AUTO_UPDATE=0
+HAS_PREBACKUP=false
+[ -s /etc/maxnet_ota_prebackup.tar.gz ] && HAS_PREBACKUP=true
 
 jq -n \
     --arg status "$STATUS_STR" \
     --argjson is_update "$IS_UPDATE_AVAIL" \
     --argjson auto_update "$AUTO_UPDATE" \
+    --argjson beta_enabled "$([ "$ACTIVE_CHANNEL" = "beta" ] && echo true || echo false)" \
+    --argjson is_beta "$ENTRY_BETA" \
+    --argjson push_update "$IS_PUSHED" \
+    --argjson rollout_pct "$ROLLOUT_PCT" \
+    --argjson has_prebackup "$HAS_PREBACKUP" \
     --arg channel "$ACTIVE_CHANNEL" \
     --arg current "$CURRENT_VER" \
     --arg latest "$LATEST_VER" \
@@ -264,7 +371,6 @@ jq -n \
     --arg file "$RESOLVED_FILE" \
     --arg url "$BIN_URL" \
     --arg sha256 "$EXPECTED_SUM" \
-    --arg sig_url "$SIG_URL" \
     --arg min_ver "$MIN_VER" \
     --argjson size "$FILE_SIZE" \
     --arg title "$UPDATE_TITLE" \
@@ -273,6 +379,11 @@ jq -n \
         status: $status,
         is_update: $is_update,
         auto_update: ($auto_update == 1),
+        beta_enabled: $beta_enabled,
+        is_beta: $is_beta,
+        push_update: $push_update,
+        rollout_pct: $rollout_pct,
+        has_prebackup: $has_prebackup,
         channel: $channel,
         current: $current,
         latest: $latest,
@@ -287,13 +398,10 @@ jq -n \
         file: $file,
         url: $url,
         sha256: $sha256,
-        signature_url: $sig_url,
         min_supported_version: $min_ver,
         size: $size,
         title: $title,
         description: $description,
-        signature_verified: ($sig_url != ""),
-        anti_rollback_ok: ($latest_build >= $current_build),
-        signature_warning: ""
+        anti_rollback_ok: ($latest_build >= $current_build)
     }'
 exit 0

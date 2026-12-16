@@ -127,6 +127,11 @@ func startMockADBServer(t *testing.T, openPorts map[string]bool) string {
 				if err != nil {
 					return
 				}
+				if cmd2 == "tcpip:5555" {
+					openPorts[serial+"/tcp:5555"] = true
+					_, _ = conn.Write([]byte("OKAY"))
+					return
+				}
 				key := serial + "/" + cmd2
 				if !openPorts[key] {
 					writeFail(conn, "connection refused")
@@ -222,10 +227,63 @@ func TestUSBADBProxyEndToEndMux(t *testing.T) {
 		t.Fatalf("slot 2 mux failed: res=%q err=%v", res2, err)
 	}
 
-	// Unopened port must close promptly without hanging
+	// Unopened non-5555 port must close promptly without hanging
 	resClosed, err := testCall("10.200.0.1", 9999, "PING")
 	if resClosed != "" {
 		t.Fatalf("closed port returned unexpected body %q (err=%v)", resClosed, err)
 	}
 	_ = err
+}
+
+func TestUSBADBProxyAutoRearmsTCPIP5555(t *testing.T) {
+	openMap := map[string]bool{}
+	adbAddr := startMockADBServer(t, openMap)
+
+	tmp := t.TempDir()
+	slotFile := filepath.Join(tmp, "usb_slot_map.json")
+	if err := os.WriteFile(slotFile, []byte(`{
+		"slots": {
+			"10.200.0.1": {"serial":"SER_NOTETHER","slot":1,"virtual_ip":"10.200.0.1","adb_enabled":true,"port":1}
+		}
+	}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy := NewUSBADBProxy(adbAddr, NewUSBSlotDirectory(slotFile, ""))
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		srvConn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		proxy.handleConnWithTarget(srvConn, func(net.Conn) (net.IP, uint16, error) {
+			return net.ParseIP("10.200.0.1").To4(), 5555, nil
+		})
+	}()
+
+	cli, err := net.DialTimeout("tcp4", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		wg.Wait()
+		t.Fatal(err)
+	}
+	_ = cli.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = cli.Write([]byte("CNXN_AFTER_DISABLE"))
+	if tcp, ok := cli.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
+	out, _ := io.ReadAll(cli)
+	_ = cli.Close()
+	wg.Wait()
+
+	if got := string(bytes.TrimSpace(out)); got != "[SER_NOTETHER/tcp:5555]CNXN_AFTER_DISABLE" {
+		t.Fatalf("expected auto-rearm tcpip:5555 proxy output, got %q", got)
+	}
 }

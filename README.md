@@ -443,7 +443,7 @@ Fresh installation defaults are designed for initial onboarding, not for a perma
 | **High** | DuFS / Samba | Storage credentials are generated and stored in configuration files; Samba share configuration uses `force_root` | Change storage credentials and avoid sharing on untrusted LANs |
 | **High** | ADB keys | The WebUI has an authenticated action (`export_keys`) that exports `/root/.android/adbkey` | Restrict administrator access and rotate keys if sessions are shared |
 | **Medium** | TLS / cookies | Per-device self-signed RSA-2048 certificate; `maxnet_token` cookie uses `SameSite=Lax` without `HttpOnly`/`Secure` | Verify certificate fingerprints and keep access on trusted LAN/VPN |
-| **High** | OTA verification | Runtime updater checks SHA-256 (`SIG_URL` is unset so `usign` verification is skipped); manual `.bin` upload checks FIT magic / `sysupgrade -T` only | Verify image hashes and signatures manually before flashing |
+| **High** | OTA verification | Runtime updater enforces HTTPS, SHA-256 checksums, hardware target match, and `sysupgrade -T` (no detached signature files); manual `.bin` upload checks size and `sysupgrade -T` only | Verify image hashes independently before flashing |
 
 ### Disable the Web terminal if unused
 
@@ -467,7 +467,7 @@ uci commit ttyd
 
 The following repository-level limitations should be understood before deployment:
 
-1. **OTA signatures:** The runtime update path currently checks SHA-256, but `SIG_URL` is empty in `files/www/cgi-bin/update`, so `usign` verification against `files/etc/maxnet_release.pub` is skipped. Manual WebUI uploads check the FIT header / `sysupgrade -T` but do not enforce SHA-256 and `usign` verification.
+1. **OTA signatures:** The runtime update path enforces HTTPS, SHA-256 verification, hardware model checks, and `sysupgrade -T` without detached signature files. Manual WebUI uploads validate size (>= 10 MB) and `sysupgrade -T` without an external SHA-256 manifest.
 2. **Initial security defaults:** Clean installs start with an empty root password and open Wi-Fi until the administrator changes them.
 3. **Hardware validation:** Build manifests currently mark all 11 model files as `"tested": true` on build 69, but the current test cycle has hardware coverage for `JIDU6911` and `JIDU6801`.
 4. **Regulatory country fallback:** `wifi_defaults.sh` falls back to country `US` when the country is unset (`00`). Configure the correct local regulatory country after boot.

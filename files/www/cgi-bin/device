@@ -9,7 +9,9 @@ echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -z "${POST_DATA:-}" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+if [ "$REQUEST_METHOD" = "POST" ]; then
+    POST_DATA=$(read_post_body 65536 2>/dev/null || printf '%s' "${POST_DATA:-}")
+fi
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
@@ -367,6 +369,7 @@ if [ "$ACTION" = "export_keys" ]; then
 fi
 
 if [ "$ACTION" = "import_keys" ]; then
+    require_post_method
     mkdir -p /root/.android
     chmod 700 /root/.android
 
@@ -464,6 +467,7 @@ EOF
 fi
 
 if [ "$ACTION" = "security_set" ]; then
+    require_post_method
     SEC_FILE="/etc/maxnet_security.json"
     [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
     SSH_EN=$(echo "$POST_DATA" | jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else empty end' 2>/dev/null)
@@ -701,6 +705,7 @@ if [ "$ACTION" = "firewall_get" ]; then
 fi
 
 if [ "$ACTION" = "firewall_set" ]; then
+    require_post_method
     WZ=$(fw_find_wan_zone)
     SEC_FILE="/etc/maxnet_security.json"
     [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
@@ -823,6 +828,7 @@ if [ "$ACTION" = "dufs_get" ]; then
 fi
 
 if [ "$ACTION" = "dufs_set" ]; then
+    require_post_method
     CONF_FILE="/etc/dufs.json"
     [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
     type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
@@ -1044,8 +1050,10 @@ if [ "$ACTION" = "devices" ]; then
     exit 0
 fi
 
-REQ_DEV=$(echo "$QUERY_STRING" | sed -n 's/^.*serial=\([^&]*\).*$/\1/p')
-[ -z "$REQ_DEV" ] && REQ_DEV=$(echo "$POST_DATA" | sed -n 's/.*"serial"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+REQ_DEV=$(echo "$QUERY_STRING" | sed -n 's/^.*serial=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9.:_-')
+[ -z "$REQ_DEV" ] && REQ_DEV=$(echo "$POST_DATA" | jq -r '.serial // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9.:_-')
+[ -z "$REQ_DEV" ] && REQ_DEV=$(echo "$POST_DATA" | sed -n 's/.*"serial"[ ]*:[ ]*"\([^"]*\)".*/\1/p' | tr -cd 'a-zA-Z0-9.:_-')
+case "$REQ_DEV" in -*) REQ_DEV="" ;; esac
 
 # If request specified serial, match it; else prefer active WAN phone, then first ADB device
 if [ -n "$REQ_DEV" ]; then
@@ -1058,74 +1066,79 @@ else
     [ -z "$TARGET_SERIAL" ] && TARGET_SERIAL=$(echo "$ADB_OFFLINE" | head -n 1)
 fi
 
-# Check whether target device has ADB enabled
+# Check whether target device has ADB enabled (exact whole-line literal match)
 TARGET_HAS_ADB=false
 TARGET_ADB_STATUS="none"
 if [ -n "$TARGET_SERIAL" ]; then
-    if echo "$ADB_ATTACHED" | grep -q "$TARGET_SERIAL"; then
+    if printf '%s\n' "$ADB_ATTACHED" | grep -qxF -- "$TARGET_SERIAL"; then
         TARGET_HAS_ADB=true
         TARGET_ADB_STATUS="device"
-    elif echo "$ADB_UNAUTH" | grep -q "$TARGET_SERIAL"; then
+    elif printf '%s\n' "$ADB_UNAUTH" | grep -qxF -- "$TARGET_SERIAL"; then
         TARGET_ADB_STATUS="unauthorized"
-    elif echo "$ADB_OFFLINE" | grep -q "$TARGET_SERIAL"; then
+    elif printf '%s\n' "$ADB_OFFLINE" | grep -qxF -- "$TARGET_SERIAL"; then
         TARGET_ADB_STATUS="offline"
     fi
 fi
 
 # ==================== ADB CONTROL ACTIONS (REQUIRE ADB) ====================
 if [ "$ACTION" = "reboot" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" reboot 2>&1
+    timeout 5 adb -s "$TARGET_SERIAL" reboot 2>&1
     echo '{"status": "ok", "message": "Device reboot triggered"}'
     exit 0
 fi
 
 if [ "$ACTION" = "wake" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'input keyevent 224' 2>&1
+    timeout 5 adb -s "$TARGET_SERIAL" shell 'input keyevent 224' 2>&1
     echo '{"status": "ok", "message": "Display wake signal sent"}'
     exit 0
 fi
 
 if [ "$ACTION" = "sleep" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'input keyevent 223' 2>&1
+    timeout 5 adb -s "$TARGET_SERIAL" shell 'input keyevent 223' 2>&1
     echo '{"status": "ok", "message": "Display sleep signal sent"}'
     exit 0
 fi
 
 if [ "$ACTION" = "lock" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'input keyevent 26' 2>&1
+    timeout 5 adb -s "$TARGET_SERIAL" shell 'input keyevent 26' 2>&1
     echo '{"status": "ok", "message": "Power/Lock button triggered"}'
     exit 0
 fi
 
 if [ "$ACTION" = "torch" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
     if [ "$CMD_ARG" = "on" ]; then
-        adb -s "$TARGET_SERIAL" shell 'am broadcast -a com.sec.android.action.TORCH_ON 2>/dev/null || cmd statusbar click-tile Flashlight' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'am broadcast -a com.sec.android.action.TORCH_ON 2>/dev/null || cmd statusbar click-tile Flashlight' >/dev/null 2>&1
         MSG="Flashlight turned ON"
     elif [ "$CMD_ARG" = "off" ]; then
-        adb -s "$TARGET_SERIAL" shell 'am broadcast -a com.sec.android.action.TORCH_OFF 2>/dev/null || cmd statusbar click-tile Flashlight' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'am broadcast -a com.sec.android.action.TORCH_OFF 2>/dev/null || cmd statusbar click-tile Flashlight' >/dev/null 2>&1
         MSG="Flashlight turned OFF"
     else
-        adb -s "$TARGET_SERIAL" shell 'cmd statusbar click-tile Flashlight' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd statusbar click-tile Flashlight' >/dev/null 2>&1
         MSG="Flashlight toggled"
     fi
     echo "{\"status\": \"ok\", \"message\": \"$MSG\"}"
@@ -1133,24 +1146,25 @@ if [ "$ACTION" = "torch" ]; then
 fi
 
 if [ "$ACTION" = "volume" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
     if [ "$CMD_ARG" = "up" ]; then
-        adb -s "$TARGET_SERIAL" shell 'cmd audio adj-volume 3 RAISE' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd audio adj-volume 3 RAISE' >/dev/null 2>&1
         MSG="Volume raised"
     elif [ "$CMD_ARG" = "down" ]; then
-        adb -s "$TARGET_SERIAL" shell 'cmd audio adj-volume 3 LOWER' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd audio adj-volume 3 LOWER' >/dev/null 2>&1
         MSG="Volume lowered"
     elif [ "$CMD_ARG" = "silent" ]; then
-        adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode SILENT' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode SILENT' >/dev/null 2>&1
         MSG="Ringer set to SILENT"
     elif [ "$CMD_ARG" = "vibrate" ]; then
-        adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode VIBRATE' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode VIBRATE' >/dev/null 2>&1
         MSG="Ringer set to VIBRATE"
     else
-        adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode NORMAL' >/dev/null 2>&1
+        timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd audio set-ringer-mode NORMAL' >/dev/null 2>&1
         MSG="Ringer set to NORMAL"
     fi
     echo "{\"status\": \"ok\", \"message\": \"$MSG\"}"
@@ -1158,13 +1172,66 @@ if [ "$ACTION" = "volume" ]; then
 fi
 
 if [ "$ACTION" = "settings_tether" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'am start -n com.android.settings/.TetherSettings' >/dev/null 2>&1
-    echo '{"status": "ok", "message": "Tethering settings opened on phone"}'
-    exit 0
+    TETH_EN=$(echo "$QUERY_STRING" | sed -n 's/^.*enabled=\([^&]*\).*$/\1/p')
+    [ -z "$TETH_EN" ] && [ -n "$POST_DATA" ] && TETH_EN=$(echo "$POST_DATA" | jq -r 'if has("enabled") then (.enabled | tostring) else empty end' 2>/dev/null)
+    DEV_VIP=$(lookup_daemon_field "$TARGET_SERIAL" "virtual_ip")
+    [ -z "$DEV_VIP" ] && DEV_VIP="10.200.0.1"
+
+    case "$TETH_EN" in
+        1|true|on|enable)
+            rm -f /etc/maxnet_adb_tether_off 2>/dev/null || true
+            CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
+            case "$CUR_FUN" in
+                *rndis*|*ncm*) ;;
+                *)
+                    timeout 8 adb -s "$TARGET_SERIAL" shell 'settings put global tether_supported true >/dev/null 2>&1 || true; svc usb setFunctions rndis,adb >/dev/null 2>&1 || true' >/dev/null 2>&1 || true
+                    CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
+                    case "$CUR_FUN" in
+                        *rndis*|*ncm*) ;;
+                        *) timeout 6 adb -s "$TARGET_SERIAL" shell svc usb setFunctions rndis >/dev/null 2>&1 || true
+                           CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ') ;;
+                    esac
+                    ;;
+            esac
+            _safe_ser=$(printf '%s' "$TARGET_SERIAL" | tr -cd 'A-Za-z0-9._-')
+            [ -n "$_safe_ser" ] && rm -f "/tmp/adb_tcpip_chk_${_safe_ser}" 2>/dev/null || true
+            cur_tp=$(timeout 3 adb -s "$TARGET_SERIAL" shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r\n ')
+            [ "$cur_tp" = "5555" ] || timeout 3 adb -s "$TARGET_SERIAL" tcpip 5555 >/dev/null 2>&1 || true
+            (sleep 2; ifup wan_usb >/dev/null 2>&1 || true) >/dev/null 2>&1 &
+            jq -cn --arg f "${CUR_FUN:-rndis}" --arg vip "$DEV_VIP" \
+                '{status:"ok", tethered:true, adb_enabled:true, usb_functions:$f, virtual_ip:$vip, adb_connect:($vip + ":5555"), message:"USB Tethering enabled (ADB remains active)"}'
+            exit 0
+            ;;
+        0|false|off|disable)
+            touch /etc/maxnet_adb_tether_off 2>/dev/null || true
+            ifdown wan_usb >/dev/null 2>&1 || true
+            timeout 6 adb -s "$TARGET_SERIAL" shell 'svc usb setFunctions' >/dev/null 2>&1 || true
+            CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
+            case "$CUR_FUN" in
+                *rndis*|*ncm*)
+                    timeout 6 adb -s "$TARGET_SERIAL" shell 'svc usb setFunctions adb' >/dev/null 2>&1 || true
+                    CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
+                    ;;
+            esac
+            _safe_ser=$(printf '%s' "$TARGET_SERIAL" | tr -cd 'A-Za-z0-9._-')
+            [ -n "$_safe_ser" ] && rm -f "/tmp/adb_tcpip_chk_${_safe_ser}" 2>/dev/null || true
+            cur_tp=$(timeout 3 adb -s "$TARGET_SERIAL" shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r\n ')
+            [ "$cur_tp" = "5555" ] || timeout 3 adb -s "$TARGET_SERIAL" tcpip 5555 >/dev/null 2>&1 || true
+            jq -cn --arg f "${CUR_FUN:-adb}" --arg vip "$DEV_VIP" \
+                '{status:"ok", tethered:false, adb_enabled:true, usb_functions:$f, virtual_ip:$vip, adb_connect:($vip + ":5555"), message:("USB Tethering disabled — ADB stays online at " + $vip + ":5555")}'
+            exit 0
+            ;;
+        *)
+            timeout 5 adb -s "$TARGET_SERIAL" shell 'am start -n com.android.settings/.TetherSettings' >/dev/null 2>&1
+            echo '{"status": "ok", "message": "Tethering settings opened on phone"}'
+            exit 0
+            ;;
+    esac
 fi
 
 if [ "$ACTION" = "ping" ]; then
@@ -1172,20 +1239,21 @@ if [ "$ACTION" = "ping" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    OUT=$(adb -s "$TARGET_SERIAL" shell 'ping -c 3 -W 2 8.8.8.8' 2>&1)
+    OUT=$(timeout 8 adb -s "$TARGET_SERIAL" shell 'ping -c 3 -W 2 8.8.8.8' 2>&1)
     OUT_JSON=$(echo "$OUT" | jq -Rs .)
     echo "{\"status\": \"ok\", \"output\": $OUT_JSON}"
     exit 0
 fi
 
 if [ "$ACTION" = "airplane" ]; then
+    require_post_method
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'cmd connectivity airplane-mode enable 2>/dev/null || settings put global airplane_mode_on 1'
+    timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd connectivity airplane-mode enable 2>/dev/null || settings put global airplane_mode_on 1'
     sleep 2
-    adb -s "$TARGET_SERIAL" shell 'cmd connectivity airplane-mode disable 2>/dev/null || settings put global airplane_mode_on 0'
+    timeout 5 adb -s "$TARGET_SERIAL" shell 'cmd connectivity airplane-mode disable 2>/dev/null || settings put global airplane_mode_on 0'
     echo '{"status": "ok", "message": "Cellular radio cycled"}'
     exit 0
 fi
@@ -1195,7 +1263,7 @@ if [ "$ACTION" = "sms" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    SMS_JSON=$(adb -s "$TARGET_SERIAL" shell 'content query --uri content://sms --projection _id:address:date:type:body' 2>/dev/null | head -n 100 | awk '
+    SMS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://sms --projection _id:address:date:type:body' 2>/dev/null | head -n 100 | awk '
     BEGIN { print "["; first=1 }
     /^Row:/ {
       line = $0;
@@ -1223,12 +1291,36 @@ if [ "$ACTION" = "sms" ]; then
     exit 0
 fi
 
-if [ "$ACTION" = "call_logs" ]; then
+if [ "$ACTION" = "wireless_adb" ]; then
+    require_post_method
+    if [ "$TARGET_HAS_ADB" != "true" ]; then
+        echo '{"status": "error", "message": "ADB not available or unauthorized for this device"}'
+        exit 0
+    fi
+    ADB_PORT=$(echo "$QUERY_STRING" | sed -n 's/^.*port=\([^&]*\).*$/\1/p')
+    [ -z "$ADB_PORT" ] && ADB_PORT=$(echo "$POST_DATA" | jq -r '.port // 5555' 2>/dev/null)
+    ADB_PORT=$(printf '%s' "$ADB_PORT" | tr -cd '0-9')
+    [ -z "$ADB_PORT" ] && ADB_PORT=5555
+    if [ "$ADB_PORT" -lt 1024 ] || [ "$ADB_PORT" -gt 65535 ]; then
+        echo '{"status": "error", "message": "Invalid ADB TCP port (must be 1024-65535)"}'
+        exit 0
+    fi
+    ADB_OUT=$(timeout 5 adb -s "$TARGET_SERIAL" tcpip "$ADB_PORT" 2>&1)
+    ADB_RET=$?
+    if [ "$ADB_RET" -eq 0 ]; then
+        jq -cn --arg s "$TARGET_SERIAL" --argjson p "$ADB_PORT" --arg o "$ADB_OUT" '{status:"ok",action:"wireless_adb",serial:$s,port:$p,output:$o,message:("Wireless ADB enabled on port " + ($p|tostring) + " for " + $s)}'
+    else
+        jq -cn --arg s "$TARGET_SERIAL" --arg o "$ADB_OUT" '{status:"error",action:"wireless_adb",serial:$s,message:("Failed to enable Wireless ADB: " + $o)}'
+    fi
+    exit 0
+fi
+
+if [ "$ACTION" = "call_logs" ] || [ "$ACTION" = "calls" ]; then
     if [ "$TARGET_HAS_ADB" != "true" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    CALLS_JSON=$(adb -s "$TARGET_SERIAL" shell 'content query --uri content://call_log/calls --projection _id:number:name:date:duration:type' 2>/dev/null | head -n 100 | awk '
+    CALLS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://call_log/calls --projection _id:number:name:date:duration:type' 2>/dev/null | head -n 100 | awk '
     BEGIN { print "["; first=1 }
     /^Row:/ {
       line = $0;
@@ -1251,7 +1343,7 @@ if [ "$ACTION" = "call_logs" ]; then
     END { print "\n]" }
     ')
     [ -z "$CALLS_JSON" ] && CALLS_JSON="[]"
-    echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"call_logs\": $CALLS_JSON}"
+    echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"call_logs\": $CALLS_JSON, \"calls\": $CALLS_JSON}"
     exit 0
 fi
 
@@ -1260,7 +1352,7 @@ if [ "$ACTION" = "contacts" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    CONTACTS_JSON=$(adb -s "$TARGET_SERIAL" shell 'content query --uri content://contacts/phones --projection _id:display_name:number:type' 2>/dev/null | head -n 150 | awk '
+    CONTACTS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://contacts/phones --projection _id:display_name:number:type' 2>/dev/null | head -n 150 | awk '
     BEGIN { print "["; first=1 }
     /^Row:/ {
       line = $0;
@@ -1290,19 +1382,20 @@ if [ "$ACTION" = "screenshot" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    adb -s "$TARGET_SERIAL" shell 'screencap -p /sdcard/screen_cap.png' >/dev/null 2>&1
-    adb -s "$TARGET_SERIAL" pull /sdcard/screen_cap.png /tmp/screen_cap.png >/dev/null 2>&1
-    adb -s "$TARGET_SERIAL" shell 'rm -f /sdcard/screen_cap.png' >/dev/null 2>&1
-    if [ -f /tmp/screen_cap.png ]; then
+    SC_TMP="/tmp/screen_cap_$$.png"
+    timeout 6 adb -s "$TARGET_SERIAL" shell 'screencap -p /sdcard/screen_cap.png' >/dev/null 2>&1
+    timeout 6 adb -s "$TARGET_SERIAL" pull /sdcard/screen_cap.png "$SC_TMP" >/dev/null 2>&1
+    timeout 4 adb -s "$TARGET_SERIAL" shell 'rm -f /sdcard/screen_cap.png' >/dev/null 2>&1
+    if [ -f "$SC_TMP" ]; then
         B64=""
         if command -v ucode >/dev/null 2>&1; then
-            B64=$(ucode -e 'let fs = require("fs"); let d = fs.readfile("/tmp/screen_cap.png"); if (d) print(b64enc(d));')
+            B64=$(ucode -e "let fs = require('fs'); let d = fs.readfile('$SC_TMP'); if (d) print(b64enc(d));")
         elif command -v base64 >/dev/null 2>&1; then
-            B64=$(base64 -w 0 /tmp/screen_cap.png 2>/dev/null || base64 /tmp/screen_cap.png | tr -d '\r\n')
+            B64=$(base64 -w 0 "$SC_TMP" 2>/dev/null || base64 "$SC_TMP" | tr -d '\r\n')
         elif command -v openssl >/dev/null 2>&1; then
-            B64=$(openssl base64 -A -in /tmp/screen_cap.png 2>/dev/null)
+            B64=$(openssl base64 -A -in "$SC_TMP" 2>/dev/null)
         fi
-        rm -f /tmp/screen_cap.png
+        rm -f "$SC_TMP"
         if [ -n "$B64" ]; then
             echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"image_base64\": \"data:image/png;base64,$B64\"}"
         else
@@ -1341,6 +1434,8 @@ if [ "$TARGET_HAS_ADB" != "true" ]; then
         fi
         [ -z "$PORT" ] && PORT=1
 
+        case "$SPD" in ''|*[!0-9]*) SPD=480 ;; esac
+        case "$PORT" in ''|*[!0-9]*) PORT=1 ;; esac
         STD="USB 2.0"
         [ "$SPD" -ge 5000 ] && STD="USB 3.0"
         [ "$SPD" -le 12 ] && STD="USB 1.1"
@@ -1349,8 +1444,10 @@ if [ "$TARGET_HAS_ADB" != "true" ]; then
         DEV_VIP=$(lookup_daemon_field "$TARGET_SERIAL" "virtual_ip")
         DEV_SLOT=$(lookup_daemon_field "$TARGET_SERIAL" "slot")
         [ -z "$DEV_SLOT" ] && DEV_SLOT="${PORT}"
+        case "$DEV_SLOT" in ''|*[!0-9]*) DEV_SLOT=1 ;; esac
         [ -z "$DEV_VIP" ] && DEV_VIP="10.200.0.${DEV_SLOT}"
         DEV_PEER_IP=""
+        IS_WAN=false
         if [ -n "$DEV_IF" ]; then
             IS_WAN=true
             DEV_PEER_IP=$(lookup_daemon_field "$TARGET_SERIAL" "dhcp_ip")

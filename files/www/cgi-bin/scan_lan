@@ -1,12 +1,29 @@
 #!/bin/sh
-# Require administrator authentication
+# Require administrator authentication & POST before loading helpers
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
-. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
+require_post_method
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
+
+LOCK_DIR="/tmp/.maxnet_scan_lan.lock"
+STAMP_FILE="/tmp/.maxnet_scan_lan.ts"
+NOW_TS=$(date +%s 2>/dev/null || echo 0)
+LAST_TS=0
+[ -f "$STAMP_FILE" ] && LAST_TS=$(cat "$STAMP_FILE" 2>/dev/null | tr -cd '0-9')
+[ -z "$LAST_TS" ] && LAST_TS=0
+if [ -d "$LOCK_DIR" ] || [ $((NOW_TS - LAST_TS)) -lt 5 ]; then
+    echo '{"status":"ok","throttled":true,"message":"LAN scan already ran recently"}'
+    exit 0
+fi
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo '{"status":"ok","throttled":true,"message":"LAN scan already in progress"}'
+    exit 0
+fi
+printf '%s\n' "$NOW_TS" > "$STAMP_FILE" 2>/dev/null || true
 
 LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
 [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
@@ -14,23 +31,25 @@ LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
 LAN_BCAST=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet .* brd / {print $4; exit}')
 [ -z "$LAN_BCAST" ] && LAN_BCAST="${LAN_IP%.*}.255"
 
-# Fast non-blocking broadcast ping to populate IPv4 ARP table
-ping -c 1 -W 1 -b "$LAN_BCAST" >/dev/null 2>&1 &
-
-# Dual-stack IPv6 all-nodes multicast ping to populate IPv6 NDP neighbor table
-ping6 -c 2 -I br-lan ff02::1 >/dev/null 2>&1 &
-
-# Parallel Layer-3 ARP/NDP warm probe for all DHCP leases, hosts, and neighbors
+# Bounded async ARP/NDP warm probe for DHCP leases, hosts, and neighbors
 (
+    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+    ping -c 1 -W 1 -b "$LAN_BCAST" >/dev/null 2>&1 &
+    ping6 -c 2 -I br-lan ff02::1 >/dev/null 2>&1 &
     IPS=$( { awk '{print $3}' /tmp/dhcp.leases 2>/dev/null; \
              awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/ {print $1}' /etc/hosts /tmp/hosts/mesh.hosts 2>/dev/null; \
              ip -4 neigh show dev br-lan 2>/dev/null | awk '{print $1}'; \
              echo "$LAN_IP"; } | sort -u )
+    _cnt=0
     for ip in $IPS; do
         case "$ip" in
             ""|"127.0.0.1"|"$LAN_IP") continue ;;
         esac
         ping -c 1 -W 1 "$ip" >/dev/null 2>&1 &
+        _cnt=$((_cnt + 1))
+        if [ $((_cnt % 16)) -eq 0 ]; then
+            wait
+        fi
     done
     wait
     # Refresh NetBIOS & mDNS hostnames via local Go daemon (replaces missing nmblookup)

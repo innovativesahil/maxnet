@@ -40,10 +40,6 @@ skills/
 
 # Local media & scratch scripts
 *.mp4
-scripts/
-
-# Local media & scratch scripts
-*.mp4
 /scripts/
 
 # Local pre-built firmware images and research scratch notes

@@ -25,6 +25,11 @@ init_config() {
     "green": "default-on",
     "blue": "none"
   },
+  "led_quiet": {
+    "enabled": false,
+    "start": "23:00",
+    "end": "06:00"
+  },
   "reset_gestures": {
     "press_10s": "factory_reset",
     "single_click": "disabled",
@@ -56,49 +61,76 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && ACTION="get"
 
+find_led_path() {
+    local color="$1" p
+    for p in "/sys/class/leds/${color}:status" /sys/class/leds/*"${color}"* "/sys/class/leds/led-${color}"; do
+        if [ -d "$p" ]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+LED_RED=$(find_led_path "red" || true)
+LED_GREEN=$(find_led_path "green" || true)
+LED_BLUE=$(find_led_path "blue" || true)
+
 # Apply LED state helper
 apply_leds() {
     PROFILE=$(jq -r '.led_profile // "auto"' "$CONF_FILE" 2>/dev/null)
     case "$PROFILE" in
         stealth)
-            echo none > /sys/class/leds/red:status/trigger 2>/dev/null
-            echo none > /sys/class/leds/green:status/trigger 2>/dev/null
-            echo none > /sys/class/leds/blue:status/trigger 2>/dev/null
-            echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-            echo 0 > /sys/class/leds/green:status/brightness 2>/dev/null
-            echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
+            for p in "$LED_RED" "$LED_GREEN" "$LED_BLUE"; do
+                [ -n "$p" ] && [ -d "$p" ] || continue
+                echo none > "$p/trigger" 2>/dev/null
+                echo 0 > "$p/brightness" 2>/dev/null
+            done
             ;;
         traffic)
-            echo none > /sys/class/leds/red:status/trigger 2>/dev/null
-            echo none > /sys/class/leds/blue:status/trigger 2>/dev/null
-            echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-            echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
-            echo netdev > /sys/class/leds/green:status/trigger 2>/dev/null
-            echo wan > /sys/class/leds/green:status/device_name 2>/dev/null || echo eth0 > /sys/class/leds/green:status/device_name 2>/dev/null
-            echo 1 > /sys/class/leds/green:status/rx 2>/dev/null
-            echo 1 > /sys/class/leds/green:status/tx 2>/dev/null
+            for p in "$LED_RED" "$LED_BLUE"; do
+                [ -n "$p" ] && [ -d "$p" ] || continue
+                echo none > "$p/trigger" 2>/dev/null
+                echo 0 > "$p/brightness" 2>/dev/null
+            done
+            if [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ]; then
+                DEF_DEV=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+                [ -n "$DEF_DEV" ] || DEF_DEV="wan"
+                echo netdev > "$LED_GREEN/trigger" 2>/dev/null
+                echo "$DEF_DEV" > "$LED_GREEN/device_name" 2>/dev/null || echo eth0 > "$LED_GREEN/device_name" 2>/dev/null
+                echo 1 > "$LED_GREEN/rx" 2>/dev/null
+                echo 1 > "$LED_GREEN/tx" 2>/dev/null
+            fi
             ;;
         heartbeat)
-            echo none > /sys/class/leds/red:status/trigger 2>/dev/null
-            echo none > /sys/class/leds/blue:status/trigger 2>/dev/null
-            echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-            echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
-            echo heartbeat > /sys/class/leds/green:status/trigger 2>/dev/null
+            for p in "$LED_RED" "$LED_BLUE"; do
+                [ -n "$p" ] && [ -d "$p" ] || continue
+                echo none > "$p/trigger" 2>/dev/null
+                echo 0 > "$p/brightness" 2>/dev/null
+            done
+            [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo heartbeat > "$LED_GREEN/trigger" 2>/dev/null
             ;;
         thermal)
             TEMP=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 45000)
+            case "$TEMP" in ''|*[!0-9]*) TEMP=45000 ;; esac
             if [ "$TEMP" -gt 75000 ]; then
-                echo timer > /sys/class/leds/red:status/trigger 2>/dev/null
-                echo 250 > /sys/class/leds/red:status/delay_on 2>/dev/null
-                echo 250 > /sys/class/leds/red:status/delay_off 2>/dev/null
-                echo 0 > /sys/class/leds/green:status/brightness 2>/dev/null
+                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ]; then
+                    echo timer > "$LED_RED/trigger" 2>/dev/null
+                    echo 250 > "$LED_RED/delay_on" 2>/dev/null
+                    echo 250 > "$LED_RED/delay_off" 2>/dev/null
+                fi
+                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo 0 > "$LED_GREEN/brightness" 2>/dev/null
             else
-                echo none > /sys/class/leds/red:status/trigger 2>/dev/null
-                echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-                echo default-on > /sys/class/leds/green:status/trigger 2>/dev/null
+                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ]; then
+                    echo none > "$LED_RED/trigger" 2>/dev/null
+                    echo 0 > "$LED_RED/brightness" 2>/dev/null
+                fi
+                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo default-on > "$LED_GREEN/trigger" 2>/dev/null
             fi
-            echo none > /sys/class/leds/blue:status/trigger 2>/dev/null
-            echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
+            if [ -n "$LED_BLUE" ] && [ -d "$LED_BLUE" ]; then
+                echo none > "$LED_BLUE/trigger" 2>/dev/null
+                echo 0 > "$LED_BLUE/brightness" 2>/dev/null
+            fi
             ;;
         *)
             LED_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
@@ -109,22 +141,23 @@ apply_leds() {
                 G_TRIG=$(jq -r '.led_manual.green // "none"' "$CONF_FILE" 2>/dev/null)
                 B_TRIG=$(jq -r '.led_manual.blue // "none"' "$CONF_FILE" 2>/dev/null)
 
-                [ -d /sys/class/leds/red:status ] && echo "$R_TRIG" > /sys/class/leds/red:status/trigger 2>/dev/null
-                [ -d /sys/class/leds/green:status ] && echo "$G_TRIG" > /sys/class/leds/green:status/trigger 2>/dev/null
-                [ -d /sys/class/leds/blue:status ] && echo "$B_TRIG" > /sys/class/leds/blue:status/trigger 2>/dev/null
+                [ -n "$LED_RED" ] && [ -d "$LED_RED" ] && echo "$R_TRIG" > "$LED_RED/trigger" 2>/dev/null
+                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo "$G_TRIG" > "$LED_GREEN/trigger" 2>/dev/null
+                [ -n "$LED_BLUE" ] && [ -d "$LED_BLUE" ] && echo "$B_TRIG" > "$LED_BLUE/trigger" 2>/dev/null
             fi
             ;;
     esac
 }
 
 if [ "$ACTION" = "get" ]; then
-    RED_TRIG=$(cat /sys/class/leds/red:status/trigger 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
-    GRN_TRIG=$(cat /sys/class/leds/green:status/trigger 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
-    BLU_TRIG=$(cat /sys/class/leds/blue:status/trigger 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    RED_TRIG=$([ -n "$LED_RED" ] && cat "$LED_RED/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    GRN_TRIG=$([ -n "$LED_GREEN" ] && cat "$LED_GREEN/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    BLU_TRIG=$([ -n "$LED_BLUE" ] && cat "$LED_BLUE/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
     
     DHCP_DEV_COUNT=$(jq '.devices | length' "$DHCP_HIST_FILE" 2>/dev/null || echo 0)
     case "$DHCP_DEV_COUNT" in ''|*[!0-9]*) DHCP_DEV_COUNT=0 ;; esac
     
+    jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1 || init_config
     jq \
       --arg rt "${RED_TRIG:-none}" \
       --arg gt "${GRN_TRIG:-none}" \
@@ -136,49 +169,114 @@ if [ "$ACTION" = "get" ]; then
 fi
 
 if [ "$ACTION" = "set_led" ]; then
-    AUTO=$(echo "$POST_DATA" | jq -r '.led_auto // empty' 2>/dev/null)
+    require_post_method
+    AUTO=$(echo "$POST_DATA" | jq -r 'if has("led_auto") then (.led_auto | tostring) else "" end' 2>/dev/null)
     [ -z "$AUTO" ] && AUTO=$(echo "$QUERY_STRING" | sed -n 's/^.*led_auto=\([^&]*\).*$/\1/p')
-    
-    if [ -n "$AUTO" ]; then
-        if [ "$AUTO" = "true" ] || [ "$AUTO" = "1" ]; then
-            jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-        else
-            jq '.led_auto = false' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-        fi
-    fi
-    
     PROFILE=$(echo "$POST_DATA" | jq -r '.led_profile // empty' 2>/dev/null)
-    [ -n "$PROFILE" ] && jq --arg p "$PROFILE" '.led_profile = $p' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-
     RED_M=$(echo "$POST_DATA" | jq -r '.led_manual.red // empty' 2>/dev/null)
     GRN_M=$(echo "$POST_DATA" | jq -r '.led_manual.green // empty' 2>/dev/null)
     BLU_M=$(echo "$POST_DATA" | jq -r '.led_manual.blue // empty' 2>/dev/null)
-    
-    [ -n "$RED_M" ] && jq --arg v "$RED_M" '.led_manual.red = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-    [ -n "$GRN_M" ] && jq --arg v "$GRN_M" '.led_manual.green = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-    [ -n "$BLU_M" ] && jq --arg v "$BLU_M" '.led_manual.blue = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    Q_HAS=$(echo "$POST_DATA" | jq -r 'if (.led_quiet | type) == "object" then "1" else "0" end' 2>/dev/null)
+    Q_EN="" ; Q_START="" ; Q_END=""
+    if [ "$Q_HAS" = "1" ]; then
+        Q_EN=$(echo "$POST_DATA" | jq -r 'if (.led_quiet | has("enabled")) then (.led_quiet.enabled | tostring) else "" end' 2>/dev/null)
+        Q_START=$(echo "$POST_DATA" | jq -r '.led_quiet.start // empty' 2>/dev/null | tr -cd '0-9:')
+        Q_END=$(echo "$POST_DATA" | jq -r '.led_quiet.end // empty' 2>/dev/null | tr -cd '0-9:')
+        if [ -n "$Q_START" ]; then
+            case "$Q_START" in
+                [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
+                *) echo '{"status":"error","message":"Invalid Quiet Hours start time (expected HH:MM 00:00-23:59)."}'; exit 0 ;;
+            esac
+        fi
+        if [ -n "$Q_END" ]; then
+            case "$Q_END" in
+                [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
+                *) echo '{"status":"error","message":"Invalid Quiet Hours end time (expected HH:MM 00:00-23:59)."}'; exit 0 ;;
+            esac
+        fi
+        if { [ "$Q_EN" = "true" ] || [ "$Q_EN" = "1" ]; } && [ -n "$Q_START" ] && [ -n "$Q_END" ] && [ "$Q_START" = "$Q_END" ]; then
+            echo '{"status":"error","message":"Start and end time cannot be identical."}'
+            exit 0
+        fi
+    fi
+
+    AUTO_MODE=""
+    if [ "$AUTO" = "true" ] || [ "$AUTO" = "1" ]; then
+        AUTO_MODE="true"
+    elif [ -n "$AUTO" ]; then
+        AUTO_MODE="false"
+    elif [ -n "$PROFILE" ] && [ "$PROFILE" != "auto" ]; then
+        AUTO_MODE="false"
+    elif [ "$PROFILE" = "auto" ]; then
+        AUTO_MODE="true"
+    fi
+
+    Q_EN_ARG=""
+    [ "$Q_EN" = "true" ] || [ "$Q_EN" = "1" ] && Q_EN_ARG="true"
+    [ "$Q_EN" = "false" ] || [ "$Q_EN" = "0" ] && Q_EN_ARG="false"
+
+    if jq \
+        --arg auto "$AUTO_MODE" \
+        --arg prof "$PROFILE" \
+        --arg rm "$RED_M" \
+        --arg gm "$GRN_M" \
+        --arg bm "$BLU_M" \
+        --arg qhas "$Q_HAS" \
+        --arg qen "$Q_EN_ARG" \
+        --arg qs "$Q_START" \
+        --arg qe "$Q_END" \
+        '
+        (if $auto == "true" then (.led_auto = true | .led_profile = "auto")
+         elif $auto == "false" then (.led_auto = false)
+         else . end)
+        | (if $prof != "" then (.led_profile = $prof) else . end)
+        | (if $rm != "" then (.led_manual.red = $rm) else . end)
+        | (if $gm != "" then (.led_manual.green = $gm) else . end)
+        | (if $bm != "" then (.led_manual.blue = $bm) else . end)
+        | (if $qhas == "1" then
+            .led_quiet = (.led_quiet // {enabled:false,start:"23:00",end:"06:00"})
+            | (if $qen == "true" then (.led_quiet.enabled = true) elif $qen == "false" then (.led_quiet.enabled = false) else . end)
+            | (if $qs != "" then (.led_quiet.start = $qs) else . end)
+            | (if $qe != "" then (.led_quiet.end = $qe) else . end)
+           else . end)
+        ' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" 2>/dev/null && [ -s "${CONF_FILE}.tmp.$$" ]; then
+        mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+    else
+        rm -f "${CONF_FILE}.tmp.$$" 2>/dev/null || true
+        echo '{"status":"error","message":"Failed to update LED hardware configuration."}'
+        exit 0
+    fi
     
     apply_leds
+    [ -x /etc/init.d/led_internet_monitor ] && /etc/init.d/led_internet_monitor restart >/dev/null 2>&1 || true
     echo '{"status":"ok","message":"LED configuration updated and applied."}'
     exit 0
 fi
 
 if [ "$ACTION" = "set_gestures" ]; then
+    require_post_method
     P10=$(echo "$POST_DATA" | jq -r '.reset_gestures.press_10s // empty' 2>/dev/null)
     S1=$(echo "$POST_DATA" | jq -r '.reset_gestures.single_click // empty' 2>/dev/null)
     D2=$(echo "$POST_DATA" | jq -r '.reset_gestures.double_click // empty' 2>/dev/null)
     T3=$(echo "$POST_DATA" | jq -r '.reset_gestures.triple_click // empty' 2>/dev/null)
     
-    [ -n "$P10" ] && jq --arg v "$P10" '.reset_gestures.press_10s = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-    [ -n "$S1" ] && jq --arg v "$S1" '.reset_gestures.single_click = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-    [ -n "$D2" ] && jq --arg v "$D2" '.reset_gestures.double_click = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-    [ -n "$T3" ] && jq --arg v "$T3" '.reset_gestures.triple_click = $v' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    if jq --arg p10 "$P10" --arg s1 "$S1" --arg d2 "$D2" --arg t3 "$T3" '
+        (if $p10 != "" then (.reset_gestures.press_10s = $p10) else . end)
+        | (if $s1 != "" then (.reset_gestures.single_click = $s1) else . end)
+        | (if $d2 != "" then (.reset_gestures.double_click = $d2) else . end)
+        | (if $t3 != "" then (.reset_gestures.triple_click = $t3) else . end)
+    ' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" 2>/dev/null && [ -s "${CONF_FILE}.tmp.$$" ]; then
+        mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+    else
+        rm -f "${CONF_FILE}.tmp.$$" 2>/dev/null || true
+    fi
     
     echo '{"status":"ok","message":"Reset button gestures updated."}'
     exit 0
 fi
 
 if [ "$ACTION" = "set_dhcp_retention" ]; then
+    require_post_method
     DAYS=$(echo "$POST_DATA" | jq -r '.retention_days // empty' 2>/dev/null)
     [ -z "$DAYS" ] && DAYS=$(echo "$QUERY_STRING" | sed -n 's/^.*retention_days=\([^&]*\).*$/\1/p')
     
@@ -209,6 +307,7 @@ if [ "$ACTION" = "get_dhcp_history" ]; then
 fi
 
 if [ "$ACTION" = "clear_dhcp_history" ]; then
+    require_post_method
     NOW_TS=$(date +%s)
     EMPTY_HIST="{\"retention_days\":30,\"updated_at\":${NOW_TS},\"devices\":{}}"
     printf '%s\n' "$EMPTY_HIST" > "$DHCP_HIST_FILE"

@@ -23,9 +23,8 @@ if [ "$REQUEST_METHOD" = OPTIONS ]; then
     exit 0
 fi
 
-POST_DATA=
 if [ "$REQUEST_METHOD" = POST ]; then
-    POST_DATA=$(read_body) || {
+    POST_DATA=$(read_post_body 8192) || {
         json_error 'Missing or oversized JSON request body'
         exit 0
     }

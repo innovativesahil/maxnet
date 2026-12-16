@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,9 +23,11 @@ import (
 )
 
 const (
-	wsPort      = ":7682"
-	wsGUID      = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	firmwareVer = "v2.2.63"
+	wsPort          = ":7682"
+	wsGUID          = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	firmwareVer     = "v2.2.63"
+	wsWriteTimeout  = 4 * time.Second
+	authIdleSeconds = 604800
 )
 
 type WSClient struct {
@@ -57,12 +61,21 @@ func (h *Hub) Remove(c *WSClient) {
 
 func (h *Hub) Broadcast(msg []byte) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	clients := make([]*WSClient, 0, len(h.clients))
 	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range clients {
 		go func(client *WSClient) {
-			client.mu.Lock()
+			// Drop tick cleanly if previous write is still draining to avoid goroutine pileups
+			if !client.mu.TryLock() {
+				return
+			}
 			defer client.mu.Unlock()
-			_ = sendWSFrame(client.conn, msg)
+			if err := sendWSFrame(client.conn, msg); err != nil {
+				go h.Remove(client)
+			}
 		}(c)
 	}
 }
@@ -88,6 +101,9 @@ func sendWSFrame(conn net.Conn, payload []byte) error {
 			byte(length>>24), byte(length>>16), byte(length>>8), byte(length&0xFF))
 	}
 
+	_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+
 	if _, err := conn.Write(header); err != nil {
 		return err
 	}
@@ -95,20 +111,60 @@ func sendWSFrame(conn net.Conn, payload []byte) error {
 	return err
 }
 
+func isLowerHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func isTokenValid(token string) bool {
-	if token == "" {
+	return isTokenValidInDir("/tmp/sessions", token)
+}
+
+func isTokenValidInDir(sessDir, token string) bool {
+	cleanToken := strings.TrimSpace(token)
+	if !isLowerHex32(cleanToken) {
 		return false
 	}
-	cleanToken := filepath.Base(token)
-	if cleanToken == "." || cleanToken == "/" || len(cleanToken) < 16 {
-		return false
-	}
-	sessionPath := filepath.Join("/tmp/sessions", cleanToken)
+	sessionPath := filepath.Join(sessDir, cleanToken)
 	info, err := os.Stat(sessionPath)
-	return err == nil && !info.IsDir()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return false
+	}
+	raw, err := os.ReadFile(sessionPath)
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		LastActive int64 `json:"last_active"`
+		Created    int64 `json:"created"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	last := doc.LastActive
+	if last <= 0 {
+		last = doc.Created
+	}
+	if last > 0 && time.Now().Unix()-last > authIdleSeconds {
+		_ = os.Remove(sessionPath)
+		return false
+	}
+	return true
 }
 
 func handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isTrustedStorageOrigin(r, origin) {
+		http.Error(w, `{"error":"Forbidden"}`, http.StatusForbidden)
+		return
+	}
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		if c, err := r.Cookie("maxnet_token"); err == nil {
@@ -165,7 +221,11 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// Send initial greeting & full status snapshot
 	initialData := getTelemetrySnapshot()
 	initialJSON, _ := json.Marshal(initialData)
+	client.mu.Lock()
 	_ = sendWSFrame(conn, initialJSON)
+	client.mu.Unlock()
+
+	const maxWSFrameBytes = 64 * 1024
 
 	// Reader loop for keepalive pings / incoming client commands
 	reader := bufio.NewReader(conn)
@@ -198,7 +258,15 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if _, err := io.ReadFull(reader, ext[:]); err != nil {
 				break
 			}
-			payloadLen = int(ext[4])<<24 | int(ext[5])<<16 | int(ext[6])<<8 | int(ext[7])
+			n := binary.BigEndian.Uint64(ext[:])
+			if n > uint64(maxWSFrameBytes) {
+				break
+			}
+			payloadLen = int(n)
+		}
+
+		if payloadLen < 0 || payloadLen > maxWSFrameBytes {
+			break
 		}
 
 		var mask [4]byte
@@ -220,16 +288,22 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if opcode == 0x09 { // Ping
-			// Reply Pong (opcode 0x0A)
+			// Reply Pong (opcode 0x0A) under client write mutex with deadline
 			pong := []byte{0x8A, 0x00}
+			client.mu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			_, _ = conn.Write(pong)
+			_ = conn.SetWriteDeadline(time.Time{})
+			client.mu.Unlock()
 		} else if opcode == 0x01 { // Text
 			var req map[string]interface{}
 			if err := json.Unmarshal(payload, &req); err == nil {
 				if act, ok := req["action"].(string); ok && (act == "status" || act == "sync") {
 					fullStatus := getFullStatusSnapshot()
 					if len(fullStatus) > 0 {
+						client.mu.Lock()
 						_ = sendWSFrame(conn, fullStatus)
+						client.mu.Unlock()
 					}
 				}
 			}
@@ -259,6 +333,7 @@ type TelemetryPayload struct {
 var (
 	prevWork         uint64
 	prevTotal        uint64
+	cpuMu            sync.Mutex
 	prevRx           uint64
 	prevTx           uint64
 	prevTime         time.Time
@@ -267,6 +342,8 @@ var (
 )
 
 func readCPU() float64 {
+	cpuMu.Lock()
+	defer cpuMu.Unlock()
 	f, err := os.Open("/proc/stat")
 	if err != nil {
 		return 0
@@ -573,7 +650,9 @@ func getFullStatusSnapshot() []byte {
 	if tok == "" {
 		return nil
 	}
-	cmd := exec.Command("/www/cgi-bin/status")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/www/cgi-bin/status")
 	cmd.Env = append(os.Environ(),
 		"REQUEST_METHOD=GET",
 		"QUERY_STRING=action=status&token="+tok,
@@ -625,6 +704,9 @@ func (l *dualTLSListener) Accept() (net.Conn, error) {
 }
 
 func main() {
+	// Self-protect from kernel OOM killer immediately on start/respawn
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-1000"), 0644)
+
 	// Initialize CPU and Traffic baselines
 	readCPU()
 	readTraffic()
@@ -703,7 +785,10 @@ func main() {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
 	}
 
-	srv := &http.Server{}
+	srv := &http.Server{
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
 		fmt.Fprintf(os.Stderr, "Server failed: %v\n", err)
 		os.Exit(1)

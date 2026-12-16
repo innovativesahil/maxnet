@@ -252,10 +252,11 @@ awk '{printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"name\":\"%s\"}\n", $1, $2, $3}' "$
 SELF_BR_IPS=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1)
 
 # 5. Fast bounded ICMP ping sampling (skips verified mesh & REACHABLE hosts when --ram-only)
+printf '%s\n' "$SELF_BR_IPS" > "$TMP_DIR/self_br_ips.txt"
 UNIQUE_IPS=$(awk '
   NR==FNR { self[$1]=1; next }
   $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 != "0.0.0.0" && $2 != "127.0.0.1" && !($2 in self) { print $2 }
-' <(printf '%s\n' "$SELF_BR_IPS") "$CAND_FILE" | sort -u)
+' "$TMP_DIR/self_br_ips.txt" "$CAND_FILE" | sort -u)
 
 ACTIVE_MESH_IPS="$TMP_DIR/active_mesh_ips.txt"
 awk -F'\t' '$4 == "1" && $2 != "" {print $2}' "$MESH_TSV_TMP" > "$ACTIVE_MESH_IPS"
@@ -542,6 +543,13 @@ fi
 WAN_MODE="standard"
 if [ -d "/sys/class/net/wan/brport" ]; then
     WAN_MODE="wan_as_lan"
+else
+    _wl_dev=$(uci -q get network.wan_lan.device 2>/dev/null || true)
+    if [ "$_wl_dev" = "lan1" ] && [ -d /sys/class/net/lan1 ] && [ ! -d /sys/class/net/lan1/brport ]; then
+        WAN_MODE="lan_as_wan_1"
+    elif [ "$_wl_dev" = "lan4" ] && [ -d /sys/class/net/lan4 ] && [ ! -d /sys/class/net/lan4/brport ]; then
+        WAN_MODE="lan_as_wan_4"
+    fi
 fi
 
 # Assemble Recursive Hierarchical Mesh Topology Tree via jq

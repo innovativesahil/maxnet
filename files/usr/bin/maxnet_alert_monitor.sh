@@ -34,15 +34,20 @@ dispatch() {
     m_en=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
     [ "$m_en" != "true" ] && return
 
-    e_en=$(jq -r ".events.${ev_type} // true" "$CONF_FILE" 2>/dev/null)
+    e_en=$(jq -r --arg et "$ev_type" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
     [ "$e_en" != "true" ] && return
+
+    [ -r /www/cgi-bin/lib/auth_check.sh ] && . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || true
+    ikey=""
+    type get_internal_webhook_key >/dev/null 2>&1 && ikey=$(get_internal_webhook_key)
 
     payload=$(jq -c -n --arg t "$title" --arg m "$msg" --arg l "$level" --arg et "$ev_type" \
         '{action:"dispatch", title:$t, message:$m, level:$l, event_type:$et}')
     
-    ( curl -s -m 8 -X POST "http://127.0.0.1/cgi-bin/webhooks" \
+    ( curl -s -m 8 -X POST "http://127.0.0.1:8080/cgi-bin/webhooks" \
         -H "Content-Type: application/json" \
-        -d "$payload" >/dev/null 2>&1 ) &
+        -H "Authorization: Internal ${ikey}" \
+        -d "$payload" </dev/null >/dev/null 2>&1 ) &
 }
 
 # 1. Power / Startup Notification
@@ -89,7 +94,20 @@ PREV_INTERNET=1
 PREV_CUSTOM_IP_STATE=1
 CUSTOM_IP_FAIL_COUNT=0
 
+ALERT_INITIALIZED=0
+
 while true; do
+    if [ ! -f "$CONF_FILE" ] || [ "$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)" != "true" ]; then
+        ALERT_INITIALIZED=0
+        sleep 15
+        continue
+    fi
+    if [ "$ALERT_INITIALIZED" -eq 0 ]; then
+        PREV_USB=$(scan_usb_devices)
+        PREV_PORTS=$(scan_lan_ports)
+        ALERT_INITIALIZED=1
+    fi
+
     # ------------------ A. USB & PHONE HOTPLUG ------------------
     CURR_USB=$(scan_usb_devices)
 
@@ -134,21 +152,20 @@ while true; do
     PREV_PORTS="$CURR_PORTS"
 
     # ------------------ C. CUSTOM IP WATCHDOG ------------------
-    if [ -f "$CONF_FILE" ]; then
-        TARGET_IP=$(jq -r '.custom_ip_target // empty' "$CONF_FILE" 2>/dev/null)
-        if [ -n "$TARGET_IP" ]; then
-            if ping -c 1 -W 1 "$TARGET_IP" >/dev/null 2>&1; then
-                CUSTOM_IP_FAIL_COUNT=0
-                if [ "$PREV_CUSTOM_IP_STATE" -eq 0 ]; then
-                    PREV_CUSTOM_IP_STATE=1
-                    dispatch "Monitored Host Online: $TARGET_IP" "Target host device $TARGET_IP is back online and responding." "info" "custom_ip"
-                fi
-            else
-                CUSTOM_IP_FAIL_COUNT=$((CUSTOM_IP_FAIL_COUNT + 1))
-                if [ "$CUSTOM_IP_FAIL_COUNT" -ge 2 ] && [ "$PREV_CUSTOM_IP_STATE" -eq 1 ]; then
-                    PREV_CUSTOM_IP_STATE=0
-                    dispatch "Monitored Host Offline: $TARGET_IP" "Target host device $TARGET_IP has gone OFFLINE or stopped responding on the network." "danger" "custom_ip"
-                fi
+    TARGET_IP=$(jq -r '.custom_ip_target // empty' "$CONF_FILE" 2>/dev/null | tr -cd 'a-zA-Z0-9.:_-')
+    case "$TARGET_IP" in -*) TARGET_IP="" ;; esac
+    if [ -n "$TARGET_IP" ]; then
+        if ping -c 1 -W 1 -- "$TARGET_IP" >/dev/null 2>&1; then
+            CUSTOM_IP_FAIL_COUNT=0
+            if [ "$PREV_CUSTOM_IP_STATE" -eq 0 ]; then
+                PREV_CUSTOM_IP_STATE=1
+                dispatch "Monitored Host Online: $TARGET_IP" "Target host device $TARGET_IP is back online and responding." "info" "custom_ip"
+            fi
+        else
+            CUSTOM_IP_FAIL_COUNT=$((CUSTOM_IP_FAIL_COUNT + 1))
+            if [ "$CUSTOM_IP_FAIL_COUNT" -ge 2 ] && [ "$PREV_CUSTOM_IP_STATE" -eq 1 ]; then
+                PREV_CUSTOM_IP_STATE=0
+                dispatch "Monitored Host Offline: $TARGET_IP" "Target host device $TARGET_IP has gone OFFLINE or stopped responding on the network." "danger" "custom_ip"
             fi
         fi
     fi
@@ -166,5 +183,5 @@ while true; do
         fi
     fi
 
-    sleep 2
+    sleep 5
 done

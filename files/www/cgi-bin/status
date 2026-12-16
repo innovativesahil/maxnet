@@ -241,11 +241,12 @@ USB_TX_MB=$(awk -v b="$USB_TX_B" 'BEGIN {printf "%.2f", b/1048576}')
 # Connected LAN & Wi-Fi Clients (1-pass high-speed awk + persistent traffic accounting)
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-# Gather active Wi-Fi stations cleanly without duplicate fallback inflation
+# Gather active Wi-Fi stations cleanly with atomic swap to prevent concurrent truncation races
 WIFI_STATIONS_TMP="/tmp/wifi_stations.tsv"
-> "$WIFI_STATIONS_TMP"
+WIFI_STATIONS_STAGE="${WIFI_STATIONS_TMP}.$$"
+: > "$WIFI_STATIONS_STAGE"
 for hapd in $(ubus -t 1 list 2>/dev/null | grep '^hostapd\.'); do
-  ubus -t 1 call "$hapd" get_clients 2>/dev/null | jq -r '.clients | to_entries[] | "\(.key) hostapd \(.value.signal // -55) dBm \(((.value.tx.bitrate // 144000) / 1000) | floor).0 MBit/s"' 2>/dev/null >> "$WIFI_STATIONS_TMP"
+  ubus -t 1 call "$hapd" get_clients 2>/dev/null | jq -r '.clients | to_entries[] | "\(.key) hostapd \(.value.signal // -55) dBm \(((.value.tx.bitrate // 144000) / 1000) | floor).0 MBit/s"' 2>/dev/null >> "$WIFI_STATIONS_STAGE"
 done
 for wdev in $(ls /sys/class/net 2>/dev/null | grep -E '^phy[0-9]-ap|^wlan|^ath'); do
   case "$wdev" in *-sta*|sta*) continue ;; esac
@@ -265,21 +266,27 @@ for wdev in $(ls /sys/class/net 2>/dev/null | grep -E '^phy[0-9]-ap|^wlan|^ath')
         print cur_mac, iface, (sig != "" ? sig : "-50 dBm"), (tx != "" ? tx : "144.0 MBit/s");
       }
     }
-  ' >> "$WIFI_STATIONS_TMP"
+  ' >> "$WIFI_STATIONS_STAGE"
 done
-if [ ! -s "$WIFI_STATIONS_TMP" ] && command -v iwinfo >/dev/null 2>&1; then
+if [ ! -s "$WIFI_STATIONS_STAGE" ] && command -v iwinfo >/dev/null 2>&1; then
   for ifc in $(iwinfo 2>/dev/null | grep -o '^[a-zA-Z0-9_-]*'); do
-    iwinfo "$ifc" assoclist 2>/dev/null | awk -v iface="$ifc" '/[0-9a-f:]{17}/ {print tolower($1), iface, $2" "$3, "144.0 MBit/s"}' >> "$WIFI_STATIONS_TMP"
+    iwinfo "$ifc" assoclist 2>/dev/null | awk -v iface="$ifc" '/[0-9a-f:]{17}/ {print tolower($1), iface, $2" "$3, "144.0 MBit/s"}' >> "$WIFI_STATIONS_STAGE"
   done
 fi
-if [ -s "$WIFI_STATIONS_TMP" ]; then
-  awk '!seen[tolower($1)]++' "$WIFI_STATIONS_TMP" > "${WIFI_STATIONS_TMP}.dedup" && mv -f "${WIFI_STATIONS_TMP}.dedup" "$WIFI_STATIONS_TMP"
+if [ -s "$WIFI_STATIONS_STAGE" ]; then
+  awk '!seen[tolower($1)]++' "$WIFI_STATIONS_STAGE" > "${WIFI_STATIONS_STAGE}.dedup" && mv -f "${WIFI_STATIONS_STAGE}.dedup" "$WIFI_STATIONS_TMP"
+  rm -f "$WIFI_STATIONS_STAGE"
+else
+  mv -f "$WIFI_STATIONS_STAGE" "$WIFI_STATIONS_TMP"
 fi
 
-# Export online Mesh peer names, wireless stations & downstream wired clients cleanly for status_clients.awk
-> /tmp/maxnet_status_mesh_peers.tsv
-> /tmp/maxnet_status_mesh_stas.tsv
-> /tmp/maxnet_status_mesh_wired.tsv
+# Export online Mesh peer names, wireless stations & downstream wired clients atomically for status_clients.awk
+PEERS_STAGE="/tmp/maxnet_status_mesh_peers.tsv.$$"
+STAS_STAGE="/tmp/maxnet_status_mesh_stas.tsv.$$"
+WIRED_STAGE="/tmp/maxnet_status_mesh_wired.tsv.$$"
+: > "$PEERS_STAGE"
+: > "$STAS_STAGE"
+: > "$WIRED_STAGE"
 MESH_NODES_JSON="[]"
 MESH_PEERS_RAW=""
 if [ -s /tmp/maxnet_mesh_peers_cache.json ] && jq -e '.devices | type == "array"' /tmp/maxnet_mesh_peers_cache.json >/dev/null 2>&1; then
@@ -295,9 +302,9 @@ if printf '%s' "$MESH_PEERS_RAW" | jq -e '.devices | type == "array"' >/dev/null
     (if .online == true then "1" else "0" end) as $on |
     (.mode // "mesh_node") as $md |
     ([(.device_id | ascii_downcase), ((.sta_macs // .telemetry.sta_macs // [])[]? | ascii_downcase)] | unique[] | [., $ip, $nm, $on, $md] | @tsv)
-  ' > /tmp/maxnet_status_mesh_peers.tsv 2>/dev/null || true
-  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.wifi_stations[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, (.band // "5 GHz"), ((.signal_dbm // -65)|tostring), (.tx_bitrate // "866 Mbps")]) | @tsv' > /tmp/maxnet_status_mesh_stas.tsv 2>/dev/null || true
-  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.local_topology.ports[]? | select(.is_uplink != true) | .label as $plabel | .name as $pname | (.speed_mbps // 0) as $pspd | .clients[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, ($plabel // "LAN"), ($pname // "lan"), (($pspd // 0)|tostring)]) | @tsv' > /tmp/maxnet_status_mesh_wired.tsv 2>/dev/null || true
+  ' > "$PEERS_STAGE" 2>/dev/null || true
+  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.wifi_stations[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, (.band // "5 GHz"), ((.signal_dbm // -65)|tostring), (.tx_bitrate // "866 Mbps")]) | @tsv' > "$STAS_STAGE" 2>/dev/null || true
+  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.local_topology.ports[]? | select(.is_uplink != true) | .label as $plabel | .name as $pname | (.speed_mbps // 0) as $pspd | .clients[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, ($plabel // "LAN"), ($pname // "lan"), (($pspd // 0)|tostring)]) | @tsv' > "$WIRED_STAGE" 2>/dev/null || true
   MESH_NODES_JSON=$(printf '%s' "$MESH_PEERS_RAW" | jq -c '.devices // []' 2>/dev/null || echo '[]')
   [ -z "$MESH_NODES_JSON" ] && MESH_NODES_JSON="[]"
 fi
@@ -306,9 +313,12 @@ if [ "$OP_MODE" != "router" ] && [ "$OP_MODE" != "wisp" ]; then
   CTRL_IP_ST=$(printf '%s' "$MESH_LOCAL_JSON" | jq -r '.controller_ip // empty' 2>/dev/null)
   CTRL_NAME_ST=$(printf '%s' "$MESH_LOCAL_JSON" | jq -r '.controller_name // empty' 2>/dev/null)
   if [ -n "$CTRL_ID_ST" ] && [ -n "$CTRL_IP_ST" ]; then
-    printf '%s\t%s\t%s\t1\trouter\n' "$CTRL_ID_ST" "$CTRL_IP_ST" "${CTRL_NAME_ST:-MAXNET}" >> /tmp/maxnet_status_mesh_peers.tsv
+    printf '%s\t%s\t%s\t1\trouter\n' "$CTRL_ID_ST" "$CTRL_IP_ST" "${CTRL_NAME_ST:-MAXNET}" >> "$PEERS_STAGE"
   fi
 fi
+mv -f "$PEERS_STAGE" /tmp/maxnet_status_mesh_peers.tsv 2>/dev/null || rm -f "$PEERS_STAGE"
+mv -f "$STAS_STAGE" /tmp/maxnet_status_mesh_stas.tsv 2>/dev/null || rm -f "$STAS_STAGE"
+mv -f "$WIRED_STAGE" /tmp/maxnet_status_mesh_wired.tsv 2>/dev/null || rm -f "$WIRED_STAGE"
 [ ! -s /tmp/lan_names.tsv ] && curl -sS --max-time 1 "http://127.0.0.1:7682/mesh/local/lan_names" >/dev/null 2>&1 || true
 
 CLIENTS_JSON=$(awk -v lan_ip="$LAN_IP" -v router_mac="$ROUTER_MAC" \
@@ -658,6 +668,7 @@ cat << JSON
     "wan_tx_mb": "${USB_TX_MB:-0}",
     "wan_total_mb": "${WAN_TOT_MB:-0}"
   },
+  "epoch": $(date +%s),
   "timestamp": "$(date -u '+%Y-%m-%d %H:%M:%S UTC')",
   "firmware": "${FIRMWARE_VER}",
   "lifetime_traffic": ${LIFETIME_JSON},

@@ -18,27 +18,21 @@ LINES=$(echo "$QUERY_STRING" | sed -n 's/^.*lines=\([^&]*\).*$/\1/p' | tr -cd '0
 
 if [ "$TYPE" = "kernel" ]; then
     if [ -n "$FILTER" ]; then
-        RAW=$(dmesg 2>&1 | grep -i "$FILTER" | tail -n "$LINES")
+        RAW=$(dmesg 2>&1 | grep -i -F -- "$FILTER" | tail -n "$LINES")
     else
         RAW=$(dmesg 2>&1 | tail -n "$LINES")
     fi
 else
     if [ -n "$FILTER" ]; then
-        RAW=$(logread 2>&1 | grep -i "$FILTER" | tail -n "$LINES")
+        RAW=$(logread 2>&1 | grep -i -F -- "$FILTER" | tail -n "$LINES")
     else
         RAW=$(logread 2>&1 | tail -n "$LINES")
     fi
 fi
 
-RAW_JSON=$(echo "$RAW" | jq -Rs .)
-LINE_COUNT=$(echo "$RAW" | grep -c '^')
+RAW_JSON=$(printf '%s' "$RAW" | jq -Rs .)
+LINE_COUNT=$(printf '%s\n' "$RAW" | grep -c '^')
+[ -z "$RAW" ] && LINE_COUNT=0
 
-cat << JSON
-{
-  "status": "ok",
-  "type": "$TYPE",
-  "filter": "$FILTER",
-  "total_lines": $LINE_COUNT,
-  "raw": $RAW_JSON
-}
-JSON
+jq -cn --arg type "$TYPE" --arg filter "$FILTER" --argjson total "$LINE_COUNT" --argjson raw "${RAW_JSON:-\"\"}" \
+    '{status:"ok",type:$type,filter:$filter,total_lines:$total,raw:$raw}'

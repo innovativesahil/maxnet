@@ -181,7 +181,13 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     if [ "$ACTION" = "set" ]; then
-        if [ -z "$NEW_USER" ] || [ -z "$NEW_PASS" ]; then
+        case "$NEW_USER" in
+            root|daemon|nobody|bin|sys|adm|sshd|dnsmasq|uhttpd|network|ftp|"")
+                jq -cn --arg u "$NEW_USER" '{status:"error",message:("Reserved or empty username is not allowed: " + $u)}'
+                exit 0
+                ;;
+        esac
+        if [ -z "$NEW_PASS" ]; then
             printf "{\"status\":\"error\",\"message\":\"Username and password cannot be empty\"}\n"
             exit 0
         fi
@@ -205,34 +211,33 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 fi
 
-# Support GET action=toggle
-if [ "$REQUEST_METHOD" = "GET" ]; then
-    QUERY_ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
-    if [ "$QUERY_ACTION" = "toggle" ]; then
-        if pgrep smbd >/dev/null; then
-            uci set samba4.@samba[0].enabled="0" 2>/dev/null
-            uci commit samba4 2>/dev/null
-            /etc/init.d/samba4 stop >/dev/null 2>&1
-            /etc/init.d/samba4 disable >/dev/null 2>&1
-            killall smbd 2>/dev/null || true
-        else
-            mkdir -p /mnt/pendrive /mnt/storage 2>/dev/null
-            chmod 777 /mnt/pendrive /mnt/storage 2>/dev/null
-            uci set samba4.@samba[0].enabled="1" 2>/dev/null
-            uci commit samba4 2>/dev/null
-            /etc/init.d/samba4 enable >/dev/null 2>&1
-            /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
-            /etc/init.d/samba4 restart >/dev/null 2>&1 || /etc/init.d/samba4 start >/dev/null 2>&1
-            pgrep smbd >/dev/null || smbd -D 2>/dev/null || true
-        fi
-        RUNNING=false
-        samba_enabled=$(uci -q get samba4.@samba[0].enabled || echo "0")
-        if pgrep smbd >/dev/null || [ "$samba_enabled" = "1" ]; then
-            RUNNING=true
-        fi
-        printf "{\"status\":\"ok\",\"running\":%s,\"smb_running\":%s,\"message\":\"SMB service state toggled\"}\n" "$RUNNING" "$RUNNING"
-        exit 0
+# Support POST action=toggle (reject GET to prevent cross-site CSRF)
+QUERY_ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+if [ "$QUERY_ACTION" = "toggle" ]; then
+    require_post_method
+    if pgrep smbd >/dev/null; then
+        uci set samba4.@samba[0].enabled="0" 2>/dev/null
+        uci commit samba4 2>/dev/null
+        /etc/init.d/samba4 stop >/dev/null 2>&1
+        /etc/init.d/samba4 disable >/dev/null 2>&1
+        killall smbd 2>/dev/null || true
+    else
+        mkdir -p /mnt/pendrive /mnt/storage 2>/dev/null
+        chmod 755 /mnt/pendrive /mnt/storage 2>/dev/null
+        uci set samba4.@samba[0].enabled="1" 2>/dev/null
+        uci commit samba4 2>/dev/null
+        /etc/init.d/samba4 enable >/dev/null 2>&1
+        /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
+        /etc/init.d/samba4 restart >/dev/null 2>&1 || /etc/init.d/samba4 start >/dev/null 2>&1
+        pgrep smbd >/dev/null || smbd -D 2>/dev/null || true
     fi
+    RUNNING=false
+    samba_enabled=$(uci -q get samba4.@samba[0].enabled || echo "0")
+    if pgrep smbd >/dev/null || [ "$samba_enabled" = "1" ]; then
+        RUNNING=true
+    fi
+    printf "{\"status\":\"ok\",\"running\":%s,\"smb_running\":%s,\"message\":\"SMB service state toggled\"}\n" "$RUNNING" "$RUNNING"
+    exit 0
 fi
 
 IS_CUSTOM_PASS=false

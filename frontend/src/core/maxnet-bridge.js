@@ -13,6 +13,7 @@ import {
   toggleNotificationCenter,
   toggleCyberGlow,
   toggleDenseMode,
+  toggleLiteMode,
   toggleHapticFeedback,
   toggleAutoRefresh,
   openSettingModal,
@@ -59,6 +60,9 @@ import {
   togglePhoneTorch,
   volumePhone,
   enableWirelessAdb,
+  toggleAdbUsbTethering,
+  loadUsbVbusStatus,
+  toggleUsbVbusPower,
   copyAdbSerial,
   openImportAdbKeysModal,
   closeImportAdbKeysModal,
@@ -124,6 +128,11 @@ import {
   copyTsAuthUrl,
   switchDiagTool,
   toggleDiagExecution,
+  stopDiagExecution,
+  generateSupportReport,
+  downloadActiveSupportReport,
+  shareActiveSupportReport,
+  discardActiveSupportReport,
   toggleDiagRawLog,
   clearDiagResults,
   setPortScanMode,
@@ -143,6 +152,9 @@ import {
   uploadRestoreArchive,
   clearDnsAndConntrack,
   toggleAutoUpdate,
+  toggleBetaTesterChannel,
+  closeBetaWarningModal,
+  confirmBetaTesterEnable,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
   clearSelectedFirmwareFile,
@@ -152,12 +164,39 @@ import {
   refreshLogViewer,
   downloadActiveLog,
   switchPackageTab,
+  switchPkgCategoryFilter,
+  quickSearchPackage,
+  switchDiscoveredFilter,
+  onSearchServices,
+  clearServiceSearch,
+  openServiceSortModal,
+  setServiceSortMode,
+  openServiceDetail,
+  closeServiceDetail,
+  toggleServicesLivePoll,
+  controlDiscoveredService,
+  installPackage,
+  upgradePackage,
+  uninstallPackage,
   handlePackageSearchInput,
+  clearPackageSearch,
+  openPackageDetailModal,
+  openPkgSubView,
+  closePkgSubView,
+  syncPkgViewFromHash,
+  onSearchInstalledPackages,
+  clearInstalledPkgSearch,
+  runInlinePkgUpdate,
+  runInlinePkgUpgrade,
+  toggleDhcpIndicatorTooltip,
+  closeDhcpIndicatorTooltip,
   updatePackageRepositories,
-  copyUpi,
   closeSslHelpModal,
   onSearchClients,
   clearDhcpClientSearch,
+  setClientSort,
+  setDhcpFilterMode,
+  openDhcpSortModal,
   showToast,
   apiFetch,
   fetchDeviceInfo,
@@ -286,10 +325,16 @@ function saveSmbGuestSetting(checked) {
 async function powerCycleUsbHub() {
   if (typeof showToast === 'function') showToast('Power cycling USB hub (VBUS reset)...', 'warning');
   try {
-    await apiFetch('/cgi-bin/usb_wan?action=power_cycle');
-    if (typeof showToast === 'function') showToast('USB Hub power cycled successfully!', 'success');
+    const res = await apiFetch('/cgi-bin/usb_wan?action=power_cycle', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (data && data.status === 'ok') {
+      if (typeof loadUsbVbusStatus === 'function') loadUsbVbusStatus();
+      if (typeof showToast === 'function') showToast(data.message || 'USB Hub power cycled successfully!', 'success');
+    } else {
+      if (typeof showToast === 'function') showToast((data && data.message) || 'USB power cycle failed', 'error');
+    }
   } catch (e) {
-    if (typeof showToast === 'function') showToast('USB power cycle trigger completed', 'info');
+    if (typeof showToast === 'function') showToast('USB power cycle failed: ' + (e.message || 'error'), 'error');
   }
 }
 
@@ -325,6 +370,7 @@ if (typeof window !== 'undefined') {
   window.toggleNotificationCenter = toggleNotificationCenter;
   window.toggleCyberGlow = toggleCyberGlow;
   window.toggleDenseMode = toggleDenseMode;
+  window.toggleLiteMode = toggleLiteMode;
   window.toggleHapticFeedback = toggleHapticFeedback;
   window.toggleAutoRefresh = toggleAutoRefresh;
   window.openSettingModal = openSettingModal;
@@ -435,6 +481,11 @@ if (typeof window !== 'undefined') {
   window.copyTsAuthUrl = copyTsAuthUrl;
   window.switchDiagTool = switchDiagTool;
   window.toggleDiagExecution = toggleDiagExecution;
+  window.stopDiagExecution = stopDiagExecution;
+  window.generateSupportReport = generateSupportReport;
+  window.downloadActiveSupportReport = downloadActiveSupportReport;
+  window.shareActiveSupportReport = shareActiveSupportReport;
+  window.discardActiveSupportReport = discardActiveSupportReport;
   window.toggleDiagRawLog = toggleDiagRawLog;
   window.clearDiagResults = clearDiagResults;
   window.setPortScanMode = setPortScanMode;
@@ -459,12 +510,39 @@ if (typeof window !== 'undefined') {
   window.refreshLogViewer = refreshLogViewer;
   window.downloadActiveLog = downloadActiveLog;
   window.switchPackageTab = switchPackageTab;
+  window.switchPkgCategoryFilter = switchPkgCategoryFilter;
+  window.quickSearchPackage = quickSearchPackage;
+  window.switchDiscoveredFilter = switchDiscoveredFilter;
+  window.onSearchServices = onSearchServices;
+  window.clearServiceSearch = clearServiceSearch;
+  window.openServiceSortModal = openServiceSortModal;
+  window.setServiceSortMode = setServiceSortMode;
+  window.openServiceDetail = openServiceDetail;
+  window.closeServiceDetail = closeServiceDetail;
+  window.toggleServicesLivePoll = toggleServicesLivePoll;
+  window.controlDiscoveredService = controlDiscoveredService;
+  window.installPackage = installPackage;
+  window.upgradePackage = upgradePackage;
+  window.uninstallPackage = uninstallPackage;
   window.handlePackageSearchInput = handlePackageSearchInput;
+  window.clearPackageSearch = clearPackageSearch;
+  window.openPackageDetailModal = openPackageDetailModal;
+  window.openPkgSubView = openPkgSubView;
+  window.closePkgSubView = closePkgSubView;
+  window.syncPkgViewFromHash = syncPkgViewFromHash;
+  window.onSearchInstalledPackages = onSearchInstalledPackages;
+  window.clearInstalledPkgSearch = clearInstalledPkgSearch;
+  window.runInlinePkgUpdate = runInlinePkgUpdate;
+  window.runInlinePkgUpgrade = runInlinePkgUpgrade;
+  window.toggleDhcpIndicatorTooltip = toggleDhcpIndicatorTooltip;
+  window.closeDhcpIndicatorTooltip = closeDhcpIndicatorTooltip;
   window.updatePackageRepositories = updatePackageRepositories;
-  window.copyUpi = copyUpi;
   window.closeSslHelpModal = closeSslHelpModal;
   window.onSearchClients = onSearchClients;
   window.clearDhcpClientSearch = clearDhcpClientSearch;
+  window.setClientSort = setClientSort;
+  window.setDhcpFilterMode = setDhcpFilterMode;
+  window.openDhcpSortModal = openDhcpSortModal;
   window.showToast = showToast;
   window.apiFetch = apiFetch;
   window.fetchDeviceInfo = fetchDeviceInfo;
@@ -475,6 +553,9 @@ if (typeof window !== 'undefined') {
   window.showNotificationToast = showNotificationToast;
   window.saveSmbGuestSetting = saveSmbGuestSetting;
   window.powerCycleUsbHub = powerCycleUsbHub;
+  window.toggleAdbUsbTethering = toggleAdbUsbTethering;
+  window.loadUsbVbusStatus = loadUsbVbusStatus;
+  window.toggleUsbVbusPower = toggleUsbVbusPower;
   window.fetchWifiConfig = fetchWifiConfig;
   window.fetchWifiClients = fetchWifiClients;
   window.setWifiApFilter = setWifiApFilter;
@@ -686,6 +767,7 @@ if (typeof window !== 'undefined') {
     toggleNotificationCenter,
     toggleCyberGlow,
     toggleDenseMode,
+    toggleLiteMode,
     toggleHapticFeedback,
     toggleAutoRefresh,
     openSettingModal,
@@ -795,6 +877,11 @@ if (typeof window !== 'undefined') {
     copyTsAuthUrl,
     switchDiagTool,
     toggleDiagExecution,
+    stopDiagExecution,
+    generateSupportReport,
+    downloadActiveSupportReport,
+    shareActiveSupportReport,
+    discardActiveSupportReport,
     toggleDiagRawLog,
     clearDiagResults,
     setPortScanMode,
@@ -817,12 +904,39 @@ if (typeof window !== 'undefined') {
     refreshLogViewer,
     downloadActiveLog,
     switchPackageTab,
+    switchPkgCategoryFilter,
+    quickSearchPackage,
+    switchDiscoveredFilter,
+    onSearchServices,
+    clearServiceSearch,
+    openServiceSortModal,
+    setServiceSortMode,
+    openServiceDetail,
+    closeServiceDetail,
+    toggleServicesLivePoll,
+    controlDiscoveredService,
+    installPackage,
+    upgradePackage,
+    uninstallPackage,
     handlePackageSearchInput,
+    clearPackageSearch,
+    openPackageDetailModal,
+    openPkgSubView,
+    closePkgSubView,
+    syncPkgViewFromHash,
+    onSearchInstalledPackages,
+    clearInstalledPkgSearch,
+    runInlinePkgUpdate,
+    runInlinePkgUpgrade,
+    toggleDhcpIndicatorTooltip,
+    closeDhcpIndicatorTooltip,
     updatePackageRepositories,
-    copyUpi,
     closeSslHelpModal,
     onSearchClients,
     clearDhcpClientSearch,
+    setClientSort,
+    setDhcpFilterMode,
+    openDhcpSortModal,
     showToast,
     apiFetch,
     fetchDeviceInfo,
@@ -832,7 +946,10 @@ if (typeof window !== 'undefined') {
     filterAdbContacts,
     showNotificationToast,
     saveSmbGuestSetting,
-    powerCycleUsbHub
+    powerCycleUsbHub,
+    toggleAdbUsbTethering,
+    loadUsbVbusStatus,
+    toggleUsbVbusPower
   });
 }
 
@@ -847,6 +964,7 @@ export {
   toggleNotificationCenter,
   toggleCyberGlow,
   toggleDenseMode,
+  toggleLiteMode,
   toggleHapticFeedback,
   toggleAutoRefresh,
   openSettingModal,
@@ -893,6 +1011,9 @@ export {
   togglePhoneTorch,
   volumePhone,
   enableWirelessAdb,
+  toggleAdbUsbTethering,
+  loadUsbVbusStatus,
+  toggleUsbVbusPower,
   copyAdbSerial,
   openImportAdbKeysModal,
   closeImportAdbKeysModal,
@@ -958,6 +1079,11 @@ export {
   copyTsAuthUrl,
   switchDiagTool,
   toggleDiagExecution,
+  stopDiagExecution,
+  generateSupportReport,
+  downloadActiveSupportReport,
+  shareActiveSupportReport,
+  discardActiveSupportReport,
   toggleDiagRawLog,
   clearDiagResults,
   setPortScanMode,
@@ -977,6 +1103,9 @@ export {
   uploadRestoreArchive,
   clearDnsAndConntrack,
   toggleAutoUpdate,
+  toggleBetaTesterChannel,
+  closeBetaWarningModal,
+  confirmBetaTesterEnable,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
   clearSelectedFirmwareFile,
@@ -986,12 +1115,39 @@ export {
   refreshLogViewer,
   downloadActiveLog,
   switchPackageTab,
+  switchPkgCategoryFilter,
+  quickSearchPackage,
+  switchDiscoveredFilter,
+  onSearchServices,
+  clearServiceSearch,
+  openServiceSortModal,
+  setServiceSortMode,
+  openServiceDetail,
+  closeServiceDetail,
+  toggleServicesLivePoll,
+  controlDiscoveredService,
+  installPackage,
+  upgradePackage,
+  uninstallPackage,
   handlePackageSearchInput,
+  clearPackageSearch,
+  openPackageDetailModal,
+  openPkgSubView,
+  closePkgSubView,
+  syncPkgViewFromHash,
+  onSearchInstalledPackages,
+  clearInstalledPkgSearch,
+  runInlinePkgUpdate,
+  runInlinePkgUpgrade,
+  toggleDhcpIndicatorTooltip,
+  closeDhcpIndicatorTooltip,
   updatePackageRepositories,
-  copyUpi,
   closeSslHelpModal,
   onSearchClients,
   clearDhcpClientSearch,
+  setClientSort,
+  setDhcpFilterMode,
+  openDhcpSortModal,
   showToast,
   apiFetch,
   fetchDeviceInfo,

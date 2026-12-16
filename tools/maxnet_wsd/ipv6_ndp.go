@@ -42,19 +42,21 @@ func startIPv6NDPManager() {
 }
 
 type ipv6NDPManager struct {
-	lastAnnounceTime time.Time
-	lastTargetsKey   string
+	lastAnnounceTime map[string]time.Time
+	lastTargetsKey   map[string]string
 	lastProbeTime    map[string]time.Time
 }
 
 func newIPv6NDPManager() *ipv6NDPManager {
 	return &ipv6NDPManager{
-		lastProbeTime: make(map[string]time.Time),
+		lastAnnounceTime: make(map[string]time.Time),
+		lastTargetsKey:   make(map[string]string),
+		lastProbeTime:    make(map[string]time.Time),
 	}
 }
 
 func (m *ipv6NDPManager) runLoop() {
-	ticker := time.NewTicker(3 * time.Second)
+	ticker := time.NewTicker(6 * time.Second)
 	defer ticker.Stop()
 
 	m.tick()
@@ -389,11 +391,18 @@ func (m *ipv6NDPManager) syncRepeater() {
 	neighs := readIPv6Neighs()
 	allNodes := net.ParseIP("ff02::1")
 
-	var announceTargets []string
-	var targetIPs []net.IP
-	seenTarget := make(map[string]bool)
+	now := time.Now()
+	for k, ts := range m.lastProbeTime {
+		if now.Sub(ts) > 10*time.Minute {
+			delete(m.lastProbeTime, k)
+		}
+	}
 
 	for _, sta := range stas {
+		var announceTargets []string
+		var targetIPs []net.IP
+		seenTarget := make(map[string]bool)
+
 		base := filepath.Join("/proc/sys/net/ipv6/conf", sta.Name)
 		ensureSysctlVal(filepath.Join(base, "disable_ipv6"), "0")
 		ensureSysctlVal(filepath.Join(base, "accept_ra"), "2")
@@ -445,8 +454,9 @@ func (m *ipv6NDPManager) syncRepeater() {
 		}
 
 		if staLL != nil && len(sta.HardwareAddr) == 6 && len(targetIPs) > 0 {
-			targetsKey := sta.Name + ":" + strings.Join(announceTargets, ",")
-			due := time.Since(m.lastAnnounceTime) >= 12*time.Second || targetsKey != m.lastTargetsKey
+			targetsKey := strings.Join(announceTargets, ",")
+			lastTS := m.lastAnnounceTime[sta.Name]
+			due := lastTS.IsZero() || time.Since(lastTS) >= 12*time.Second || targetsKey != m.lastTargetsKey[sta.Name]
 			if due {
 				for _, tip := range targetIPs {
 					pkt := buildICMPv6NA(staLL, allNodes, tip, sta.HardwareAddr)
@@ -456,8 +466,8 @@ func (m *ipv6NDPManager) syncRepeater() {
 					nsPkt := buildICMPv6NS(staLL, gwIP, gwIP, sta.HardwareAddr)
 					_ = sendICMPv6Raw(sta.Name, staLL, gwIP, nsPkt)
 				}
-				m.lastAnnounceTime = time.Now()
-				m.lastTargetsKey = targetsKey
+				m.lastAnnounceTime[sta.Name] = time.Now()
+				m.lastTargetsKey[sta.Name] = targetsKey
 			}
 		}
 	}

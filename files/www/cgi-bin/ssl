@@ -71,9 +71,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             chmod 644 /etc/uhttpd.crt 2>/dev/null || true
             ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
             /etc/init.d/dnsmasq restart >/dev/null 2>&1
-            /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+            ( sleep 1 && { /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true; }; /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 
-            echo "{\"status\":\"ok\",\"domain\":\"${FULL_DOMAIN}\",\"message\":\"Public Let's Encrypt certificate successfully issued and active!\"}"
+            jq -cn --arg d "$FULL_DOMAIN" '{status:"ok",domain:$d,message:"Public Let'\''s Encrypt certificate successfully issued and active!"}'
         else
             ERR_SNIP=$(tail -n 10 "$LOG_FILE" | tr '\n' ' ' | sed 's/"/\\"/g')
             echo "{\"status\":\"error\",\"error\":\"ACME verification failed. Details: ${ERR_SNIP}\"}"

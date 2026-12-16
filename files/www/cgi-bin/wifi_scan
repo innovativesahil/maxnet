@@ -38,14 +38,12 @@ esac
 
 SCAN_JSON='[]'
 if [ "$ACTION" = scan ]; then
-    RADIO0_BAND=$(uci -q get wireless.radio0.band || echo "2g")
-    RADIO1_BAND=$(uci -q get wireless.radio1.band || echo "5g")
     R2G_DEV="radio0"
     R5G_DEV="radio1"
-    if [ "$RADIO0_BAND" = "5g" ]; then
-        R5G_DEV="radio0"
-        R2G_DEV="radio1"
-    fi
+    for _r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+        [ "$(uci -q get "wireless.${_r}.band" 2>/dev/null || true)" = "2g" ] && R2G_DEV="$_r"
+        [ "$(uci -q get "wireless.${_r}.band" 2>/dev/null || true)" = "5g" ] && R5G_DEV="$_r"
+    done
 
     # Scan at most one active UP interface per physical wiphy to prevent redundant radio stalls
     SCAN_DEVS=""
@@ -67,9 +65,6 @@ if [ "$ACTION" = scan ]; then
                 [ -z "$chosen" ] && chosen="$dev"
             fi
         done
-        if [ -z "$chosen" ]; then
-            chosen="$phy"
-        fi
         if [ -n "$chosen" ]; then
             SCAN_DEVS="$SCAN_DEVS $chosen"
             SEEN_PHYS="$SEEN_PHYS$phy "
@@ -83,11 +78,17 @@ if [ "$ACTION" = scan ]; then
         dump_out=$(iw dev "$wdev" scan dump 2>/dev/null || true)
         [ -n "$dump_out" ] && IW_DUMP_RAW="${IW_DUMP_RAW}
 ${dump_out}"
-        dev_scan=$(iwinfo "$wdev" scan 2>/dev/null || true)
-        if ! printf '%s' "$dev_scan" | grep -q '^Cell '; then
-            sleep 1
-            dev_scan=$(iwinfo "$wdev" scan 2>/dev/null || true)
+        # On active managed (STA) interfaces, iwinfo scan hangs ~5s x2 before failing with "No event received".
+        # Use `iw dev <sta> scan` directly first (1.5-4s with full VHT/HE IEs), falling back to iwinfo only if needed.
+        if iw dev "$wdev" info 2>/dev/null | grep -q "type managed"; then
+            fb_scan=$(iw dev "$wdev" scan 2>/dev/null || true)
+            if [ -n "$fb_scan" ]; then
+                IW_FALLBACK_RAW="${IW_FALLBACK_RAW}
+${fb_scan}"
+                continue
+            fi
         fi
+        dev_scan=$(iwinfo "$wdev" scan 2>/dev/null || true)
         if printf '%s' "$dev_scan" | grep -q '^Cell '; then
             SCAN_RAW="${SCAN_RAW}
 ${dev_scan}"
@@ -231,7 +232,7 @@ ${fb_scan}"
         for (i = 1; i <= NF; i++) {
             if ($i == "Channel:") { channel = $(i + 1); break }
         }
-        if (frequency > 4000) { band = "5GHz"; device = r5g }
+        if (frequency > 4000 || (frequency == 0 && int(channel) >= 32)) { band = "5GHz"; device = r5g }
         else { band = "2.4GHz"; device = r2g }
         next
     }
@@ -246,10 +247,10 @@ ${fb_scan}"
         encryption = (tolower($0) ~ /none/) ? "Open" : $0
         next
     }
-    phase == 1 && /^[ \t]*HT Operation:/ { in_sec = "ht"; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*HT Operation:/ { in_sec = "ht"; next }
     phase == 1 && /^[ \t]*VHT Operation:/ { in_sec = "vht"; vht_present = 1; ccfs1 = 0; ccfs2 = 0; next }
-    phase == 1 && /^[ \t]*HE Operation:/ { in_sec = "he"; he_present = 1; ccfs1 = 0; ccfs2 = 0; next }
-    phase == 1 && /^[ \t]*EHT Operation:/ { in_sec = "eht"; he_present = 1; ccfs1 = 0; ccfs2 = 0; next }
+    phase == 1 && /^[ \t]*HE Operation:/ { in_sec = "he"; he_present = 1; next }
+    phase == 1 && /^[ \t]*EHT Operation:/ { in_sec = "eht"; he_present = 1; next }
     phase == 1 && /^[ \t]*Center Frequency 1:/ {
         if ($NF ~ /^[0-9]+$/) ccfs1 = int($NF)
         next
@@ -361,8 +362,13 @@ if [ "$WWAN_DISABLED" != "1" ] && [ -n "$WWAN_SSID" ]; then
     WWAN_GW=$(printf '%s' "$WWAN_UBUS" | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop // empty' 2>/dev/null | head -n 1)
     WWAN_IF=$(printf '%s' "$WWAN_UBUS" | jq -r '.l3_device // .device // empty' 2>/dev/null)
     if [ -z "$WWAN_IP" ]; then
-        WWAN_IP=$(ip -4 a show dev phy0-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
-        [ -n "$WWAN_IP" ] || WWAN_IP=$(ip -4 a show dev phy1-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
+        for _sif in $(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i}'); do
+            WWAN_IP=$(ip -4 a show dev "$_sif" 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
+            if [ -n "$WWAN_IP" ]; then
+                [ -z "$WWAN_IF" ] && WWAN_IF="$_sif"
+                break
+            fi
+        done
     fi
     if [ -n "$WWAN_IF" ]; then
         if command -v iwinfo >/dev/null 2>&1; then
@@ -398,7 +404,7 @@ if [ "$WWAN_DISABLED" != "1" ] && [ -n "$WWAN_SSID" ]; then
         if [ "${CONN_TS:-0}" -gt 0 ] 2>/dev/null && [ "${NOW_TS:-0}" -ge "${CONN_TS:-0}" ] 2>/dev/null; then
             AGE_TS=$((NOW_TS - CONN_TS))
         fi
-        RECENT_AUTH_LOG=$(logread -l 60 2>/dev/null | awk '/CONNECT_START/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}')
+        RECENT_AUTH_LOG=$(logread -l 150 2>/dev/null | awk '/CONNECT_START/{buf=""; found=1; next} {if(found) buf=buf $0 "\n"} END{printf "%s", buf}')
         if printf '%s' "$RECENT_AUTH_LOG" | grep -qiE '4-Way Handshake failed|pre-shared key may be incorrect|WRONG_KEY|AUTH_FAILED|SAE.*fail'; then
             WWAN_STATUS=auth_error
             WWAN_ERR="Incorrect Wi-Fi password or authentication rejected"

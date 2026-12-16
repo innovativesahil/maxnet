@@ -13,13 +13,24 @@ start_service() {
     procd_set_param respawn 3600 5 0
     procd_close_instance
 
+    [ -r /etc/init.d/tailscale ] && :
+    if [ -f /tmp/ts_waiter.pid ]; then
+        _old_wp=$(cat /tmp/ts_waiter.pid 2>/dev/null || true)
+        [ -n "$_old_wp" ] && kill "$_old_wp" 2>/dev/null || true
+        rm -f /tmp/ts_waiter.pid 2>/dev/null || true
+    fi
+    _wait_tok="$(date +%s 2>/dev/null || echo 1)_$$"
+    printf '%s' "$_wait_tok" > /tmp/ts_waiter.tok 2>/dev/null || true
     (
         [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
         [ -r /usr/lib/maxnet/tailscale_funnel.sh ] && . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
         _i=0
         while [ "$_i" -lt 25 ]; do
+            [ "$(cat /tmp/ts_waiter.tok 2>/dev/null || true)" = "$_wait_tok" ] || exit 0
             if [ -S /var/run/tailscale/tailscaled.sock ]; then
-                if curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -e '.BackendState == "Running" and .Self.Online == true' >/dev/null 2>&1; then
+                _ts_json=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
+                if printf '%s' "$_ts_json" | jq -e '.BackendState == "Running" and .Self.Online == true' >/dev/null 2>&1; then
+                    type apply_saved_tailscale_prefs >/dev/null 2>&1 && apply_saved_tailscale_prefs >/dev/null 2>&1 || true
                     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes >/dev/null 2>&1 || true
                     if type ts_funnel_read_conf >/dev/null 2>&1; then
                         _f_en=$(ts_funnel_read_conf | jq -r '.enabled' 2>/dev/null || echo false)
@@ -35,5 +46,16 @@ start_service() {
             sleep 2
             _i=$((_i + 1))
         done
+        [ "$(cat /tmp/ts_waiter.tok 2>/dev/null || true)" = "$_wait_tok" ] || exit 0
+        # Reap hung tailscale up waiters if state remains logged-out/NeedsLogin and no WebUI login is active
+        if [ ! -f /tmp/ts_up.pid ]; then
+            _ts_state=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null || true)
+            if [ "$_ts_state" = "NeedsLogin" ] || [ "$_ts_state" = "NoState" ]; then
+                for _p in $(pgrep -f 'tailscale up' 2>/dev/null); do
+                    kill "$_p" 2>/dev/null || true
+                done
+            fi
+        fi
     ) </dev/null >/dev/null 2>&1 &
+    echo "$!" > /tmp/ts_waiter.pid 2>/dev/null || true
 }

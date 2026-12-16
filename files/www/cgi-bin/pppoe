@@ -266,6 +266,7 @@ fi
 
 # ==================== ACTION: CLIENT_SET ====================
 if [ "$ACTION" = "client_set" ]; then
+    require_post_method
     ENABLED=$(echo "$POST_DATA" | jq -r '.enabled // empty' 2>/dev/null)
     USER_VAL=$(echo "$POST_DATA" | jq -r '.username // empty' 2>/dev/null)
     PASS_VAL=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null)
@@ -340,7 +341,12 @@ fi
 
 # ==================== ACTION: SERVER_SET ====================
 if [ "$ACTION" = "server_set" ]; then
-    ENABLED=$(echo "$POST_DATA" | jq -r '.server_enabled // false' 2>/dev/null)
+    require_post_method
+    ENABLED=$(echo "$POST_DATA" | jq -r 'if .server_enabled == true then "true" elif .server_enabled == false then "false" else "invalid" end' 2>/dev/null)
+    if [ "$ENABLED" = "invalid" ]; then
+        echo '{"status":"error","message":"server_enabled must be true or false."}'
+        exit 0
+    fi
     if [ "$ENABLED" = "true" ] && ! { command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ]; }; then
         echo '{"status":"error","message":"PPPoE server package (rp-pppoe-server) is not installed."}'
         exit 0
@@ -447,6 +453,7 @@ fi
 
 # ==================== ACTION: ADD_USER ====================
 if [ "$ACTION" = "add_user" ]; then
+    require_post_method
     NEW_U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
     NEW_P=$(echo "$POST_DATA" | jq -r '.pass // empty' 2>/dev/null)
     NEW_IP=$(echo "$POST_DATA" | jq -r '.ip // "*"' 2>/dev/null)
@@ -493,6 +500,7 @@ fi
 
 # ==================== ACTION: DEL_USER ====================
 if [ "$ACTION" = "del_user" ]; then
+    require_post_method
     DEL_U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
     if [ -n "$DEL_U" ]; then
         remove_user() {

@@ -65,6 +65,10 @@ type ipv4RepeaterManager struct {
 	lastV6CheckAt       time.Time
 	lastWwan6KickAt     time.Time
 	lastStaV6Prefix     string
+	lastDropbearSig     string
+	lastDropbearPort    int
+	lastHealthyRelayPID int
+	lastRuleCheckAt     time.Time
 
 	activeKey string
 	staIfName string
@@ -75,6 +79,7 @@ type ipv4RepeaterManager struct {
 	brFD      int
 	staFD     int
 	stopCh    chan struct{}
+	wg        sync.WaitGroup
 }
 
 func startIPv4RepeaterManager() {
@@ -372,7 +377,7 @@ func (m *ipv4RepeaterManager) enforceRepeaterSysctls(staName string) {
 	if matches, err := filepath.Glob("/sys/class/net/br-lan/brif/*"); err == nil {
 		for _, p := range matches {
 			base := filepath.Base(p)
-			if strings.HasPrefix(base, "phy") || strings.HasPrefix(base, "wlan") {
+			if strings.HasPrefix(base, "phy") || strings.HasPrefix(base, "wlan") || strings.HasPrefix(base, "wl") {
 				ensureSysctlVal(filepath.Join(p, "multicast_to_unicast"), "0")
 				ensureSysctlVal(filepath.Join(p, "hairpin_mode"), "0")
 			}
@@ -393,6 +398,7 @@ func (m *ipv4RepeaterManager) stopListeners() {
 		_ = syscall.Close(m.staFD)
 		m.staFD = -1
 	}
+	m.wg.Wait()
 	m.activeKey = ""
 }
 
@@ -424,8 +430,15 @@ func (m *ipv4RepeaterManager) ensureListeners(brIf net.Interface, staIf net.Inte
 	stopCh := make(chan struct{})
 	m.stopCh = stopCh
 
-	go m.sniffDownstreamRequests(brFD, m.staMAC, stopCh)
-	go m.rescueUpstreamUnicastReplies(staFD, brFD, brIf.Index, m.brMAC, m.staMAC, stopCh)
+	m.wg.Add(2)
+	go func() {
+		defer m.wg.Done()
+		m.sniffDownstreamRequests(brFD, m.staMAC, stopCh)
+	}()
+	go func() {
+		defer m.wg.Done()
+		m.rescueUpstreamUnicastReplies(staFD, brFD, brIf.Index, m.brMAC, m.staMAC, stopCh)
+	}()
 }
 
 func (m *ipv4RepeaterManager) recordClientRequest(xid uint32, chaddr [6]byte) {
@@ -461,7 +474,10 @@ func (m *ipv4RepeaterManager) matchesTrackedClient(xid uint32, chaddr [6]byte) b
 		delete(m.clients, macStr)
 		return false
 	}
-	return c.xid == xid || now.Sub(c.lastSeen) <= dhcpClientTTL
+	if xid != 0 {
+		return c.xid == xid
+	}
+	return true
 }
 
 func (m *ipv4RepeaterManager) sniffDownstreamRequests(brFD int, staMAC net.HardwareAddr, stopCh chan struct{}) {
@@ -566,6 +582,7 @@ func getActiveSSHPort() int {
 func isDropbearSocketHealthy(mode string, sshPort int, brHexIP string, procTCP, procTCP6 string) bool {
 	portHex := fmt.Sprintf("%04X", sshPort)
 	wantSuffix := ":" + portHex
+	v4Matches := false
 	for _, line := range strings.Split(procTCP, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 4 || fields[3] != "0A" || !strings.HasSuffix(fields[1], wantSuffix) {
@@ -576,8 +593,12 @@ func isDropbearSocketHealthy(mode string, sshPort int, brHexIP string, procTCP, 
 			return true
 		}
 		if mode != "repeater" && (brHexIP == "" || addr == brHexIP) {
-			return true
+			v4Matches = true
+			break
 		}
+	}
+	if v4Matches {
+		return true
 	}
 	for _, line := range strings.Split(procTCP6, "\n") {
 		fields := strings.Fields(line)
@@ -585,7 +606,10 @@ func isDropbearSocketHealthy(mode string, sshPort int, brHexIP string, procTCP, 
 			continue
 		}
 		addr := strings.TrimSuffix(fields[1], wantSuffix)
-		if addr == "00000000000000000000000000000000" || mode != "repeater" {
+		if addr == "00000000000000000000000000000000" {
+			return true
+		}
+		if mode != "repeater" && brHexIP == "" && addr != "00000000000000000000000000000001" {
 			return true
 		}
 	}
@@ -703,7 +727,7 @@ func parseIWScanBestBSSForSSID(scanOut, targetSSID, targetBSSID string) (int, in
 }
 
 func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
-	if time.Since(m.lastDropbearCheckAt) < 6*time.Second {
+	if time.Since(m.lastDropbearCheckAt) < 15*time.Second {
 		return
 	}
 	m.lastDropbearCheckAt = time.Now()
@@ -718,11 +742,41 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 		}
 	}
 
-	sshPort := getActiveSSHPort()
+	var dbMod, secMod int64
+	if st, err := os.Stat("/etc/config/dropbear"); err == nil {
+		dbMod = st.ModTime().UnixNano()
+	}
+	if st, err := os.Stat("/etc/maxnet_security.json"); err == nil {
+		secMod = st.ModTime().UnixNano()
+	}
+	curSig := fmt.Sprintf("%s|%t|%d|%d", mode, sshEnabled, dbMod, secMod)
+
 	rawTCPBytes, _ := os.ReadFile("/proc/net/tcp")
 	rawTCP6Bytes, _ := os.ReadFile("/proc/net/tcp6")
 	procTCP := string(rawTCPBytes)
 	procTCP6 := string(rawTCP6Bytes)
+
+	if m.lastDropbearSig == curSig && m.lastDropbearPort > 0 {
+		brHex := ""
+		if mode != "repeater" {
+			if brIf, err := net.InterfaceByName("br-lan"); err == nil {
+				if ip := ifacePrimaryIPv4(*brIf); ip != "" {
+					brHex = ipv4ToProcHex(ip)
+				}
+			}
+		}
+		if !sshEnabled {
+			if !isAnyDropbearListening(m.lastDropbearPort, procTCP, procTCP6) {
+				return
+			}
+		} else if isDropbearSocketHealthy(mode, m.lastDropbearPort, brHex, procTCP, procTCP6) {
+			return
+		}
+	}
+
+	sshPort := getActiveSSHPort()
+	m.lastDropbearPort = sshPort
+	m.lastDropbearSig = curSig
 
 	out, _ := exec.Command("uci", "-q", "show", "dropbear").Output()
 	var secs []string
@@ -804,8 +858,18 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 	}
 }
 
+func resolvePhyForRadio(radio string) string {
+	if out, err := exec.Command("iwinfo", "nl80211", "phyname", radio).Output(); err == nil {
+		p := strings.TrimSpace(string(out))
+		if strings.HasPrefix(p, "phy") {
+			return strings.TrimPrefix(p, "phy")
+		}
+	}
+	return strings.TrimPrefix(radio, "radio")
+}
+
 func findAPForRadio(radio string) string {
-	phyNum := strings.TrimPrefix(radio, "radio")
+	phyNum := resolvePhyForRadio(radio)
 	out, err := exec.Command("iw", "dev").Output()
 	if err != nil {
 		return ""
@@ -826,7 +890,7 @@ func findAPForRadio(radio string) string {
 }
 
 func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
-	if time.Since(m.lastUpstreamCheckAt) < 5*time.Second {
+	if time.Since(m.lastUpstreamCheckAt) < 15*time.Second {
 		return
 	}
 	m.lastUpstreamCheckAt = time.Now()
@@ -849,9 +913,10 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 	}
 
 	stas := findRepeaterSTAIfaces()
+	wantPhyPrefix := "phy" + resolvePhyForRadio(wwanDev) + "-"
 	var staName string
 	for _, s := range stas {
-		if strings.Contains(s.Name, "phy"+strings.TrimPrefix(wwanDev, "radio")+"-") {
+		if strings.Contains(s.Name, wantPhyPrefix) {
 			staName = s.Name
 			break
 		}
@@ -880,7 +945,6 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 				if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
 					_ = exec.Command("uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr).Run()
 					_ = exec.Command("uci", "-q", "commit", "wireless").Run()
-					needReload = true
 				}
 				if apName := findAPForRadio(wwanDev); apName != "" {
 					if apInfo, err := exec.Command("iw", "dev", apName, "info").Output(); err == nil {
@@ -890,10 +954,14 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 					}
 				}
 				if needReload {
-					_ = exec.Command("/sbin/wifi", "reload", wwanDev).Run()
+					_ = exec.Command("/bin/sh", "-c", `. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && reconcile_apsta_radio_width >/dev/null 2>&1 || /sbin/wifi reload "$1"`, "_", wwanDev).Run()
 				}
 			}
 		}
+		return
+	}
+
+	if _, err := os.Stat("/tmp/maxnet_wifi_connect_pending"); err == nil {
 		return
 	}
 
@@ -923,7 +991,8 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 	if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
 		_ = exec.Command("uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr).Run()
 		_ = exec.Command("uci", "-q", "commit", "wireless").Run()
-		_ = exec.Command("/bin/sh", "-c", ". /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && reconcile_apsta_radio_width >/dev/null 2>&1 || /sbin/wifi reload "+wwanDev).Run()
+		_ = exec.Command("/sbin/wifi", "reload", wwanDev).Run()
+		_ = exec.Command("/bin/sh", "-c", ". /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && schedule_5g_post_apply_verify >/dev/null 2>&1 || true").Run()
 	}
 }
 
@@ -995,19 +1064,32 @@ func isRelaydTableDefaultPoisoned(routeOut, wantGW, staName string) bool {
 	return false
 }
 
-func scrubPoisonedRelaydDefaultRoutes(wantGW, staName string) {
+func scrubPoisonedRelaydDefaultRoutes(wantGW, staName, wIP string) {
 	if wantGW == "" || staName == "" {
 		return
 	}
-	for _, tbl := range []string{"16800", "16802"} {
+	scrubbedBrLan := false
+	for _, tbl := range []string{"16800", "16801", "16802"} {
 		out, err := exec.Command("ip", "-4", "route", "show", "default", "table", tbl).Output()
 		if err == nil && isRelaydTableDefaultPoisoned(string(out), wantGW, staName) {
 			_ = exec.Command("ip", "-4", "route", "del", "default", "table", tbl).Run()
 		}
+		gwOut, err := exec.Command("ip", "-4", "route", "show", wantGW, "table", tbl).Output()
+		if err == nil && strings.Contains(string(gwOut), "dev br-lan") {
+			scrubbedBrLan = true
+			if tbl == "16800" && wIP != "" {
+				_ = exec.Command("ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "src", wIP, "table", tbl).Run()
+			} else {
+				_ = exec.Command("ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "table", tbl).Run()
+			}
+		}
+	}
+	if scrubbedBrLan {
+		_ = exec.Command("ip", "-4", "neigh", "del", wantGW, "dev", "br-lan").Run()
 	}
 }
 
-func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName string) {
+func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string) {
 	if time.Since(m.lastGwCheckAt) < 10*time.Second || time.Since(m.lastGwRenewAt) < 30*time.Second {
 		return
 	}
@@ -1022,8 +1104,8 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName string) {
 		m.gwFailCount = 0
 		return
 	}
-	// Never let relayd hijack table 16800/16802 default route to another LAN host (e.g. a NAS) or br-lan.
-	scrubPoisonedRelaydDefaultRoutes(gw, staName)
+	// Never let relayd hijack table 16800/16801/16802 gateway or default routes to br-lan or another LAN host.
+	scrubPoisonedRelaydDefaultRoutes(gw, staName, wIP)
 	linkOut, _ := exec.Command("iw", "dev", staName, "link").Output()
 	if !strings.Contains(string(linkOut), "Connected to ") {
 		m.gwFailCount = 0
@@ -1122,6 +1204,9 @@ func (m *ipv4RepeaterManager) ensureRepeaterIPv6Healthy(staName string) {
 	curPfx := parseGlobalIPv6Prefix(string(addrOut))
 	hasDef := hasIPv6DefaultRoute(string(routeOut))
 
+	if curPfx == "" && m.lastStaV6Prefix != "" {
+		m.lastStaV6Prefix = ""
+	}
 	if curPfx != "" && curPfx != m.lastStaV6Prefix {
 		m.lastStaV6Prefix = curPfx
 		_ = os.WriteFile("/tmp/maxnet_wwan_v6_prefix", []byte(curPfx), 0644)
@@ -1133,7 +1218,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterIPv6Healthy(staName string) {
 		return
 	}
 
-	if (curPfx == "" || !hasDef) && time.Since(m.lastWwan6KickAt) >= 20*time.Second {
+	if (curPfx == "" || !hasDef) && time.Since(m.lastWwan6KickAt) >= 60*time.Second {
 		linkOut, _ := exec.Command("iw", "dev", staName, "link").Output()
 		if !strings.Contains(string(linkOut), "Connected to ") {
 			return
@@ -1182,12 +1267,20 @@ func (m *ipv4RepeaterManager) tick() {
 		return
 	}
 
-	m.ensureRepeaterGatewayReachable(activeSta.Name)
+	m.ensureRepeaterGatewayReachable(activeSta.Name, wIP)
 	m.ensureListeners(*brIf, activeSta, wIP)
 
-	if pid := findHealthyRelaydPID("br-lan", brIf.Index, activeSta.Name, activeSta.Index, wIP); pid > 0 && hasRelaydIPRules() {
-		return
+	if pid := findHealthyRelaydPID("br-lan", brIf.Index, activeSta.Name, activeSta.Index, wIP); pid > 0 {
+		if m.lastHealthyRelayPID == pid && time.Since(m.lastRuleCheckAt) < 15*time.Second {
+			return
+		}
+		if hasRelaydIPRules() {
+			m.lastHealthyRelayPID = pid
+			m.lastRuleCheckAt = time.Now()
+			return
+		}
 	}
+	m.lastHealthyRelayPID = 0
 
 	// Skip while hotplug sync is already mid-transition or within cooldown
 	if _, err := os.Stat("/tmp/.maxnet_wwan_hotplug.lock"); err == nil {
@@ -1201,6 +1294,6 @@ func (m *ipv4RepeaterManager) tick() {
 	}
 	m.lastRepairAt = time.Now()
 	cmd := exec.Command("/bin/sh", "/etc/hotplug.d/iface/40-maxnet-wwan")
-	cmd.Env = append(os.Environ(), "ACTION=ifup", "INTERFACE=wwan", "DEVICE="+activeSta.Name)
+	cmd.Env = append(os.Environ(), "ACTION=ifup", "INTERFACE=wwan", "DEVICE="+activeSta.Name, "MAXNET_SKIP_WSD_RESTART=1")
 	_ = cmd.Run()
 }

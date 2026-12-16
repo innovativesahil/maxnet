@@ -7,6 +7,7 @@ esac
 if [ "${1:-}" != "--force" ]; then
     [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
 fi
+[ "$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo router)" = "repeater" ] || exit 0
 
 DEV="${DEVICE:-}"
 if [ -z "$DEV" ] && command -v ubus >/dev/null 2>&1; then
@@ -22,7 +23,7 @@ tune_netdev() {
     ip link set dev "$nd" txqueuelen 2000 2>/dev/null || true
     if command -v ethtool >/dev/null 2>&1; then
         case "$nd" in
-            phy*|wlan*|usb*)
+            phy*|wlan*|wl*|usb*)
                 # Wi-Fi/USB lack HW tx-checksumming/GSO partial; udp-gro-forwarding stalls forwarded streams
                 ethtool -K "$nd" rx-gro-list off rx-udp-gro-forwarding off 2>/dev/null || true
                 ;;
@@ -60,13 +61,49 @@ sync_repeater_ipv6_uplink() {
 
     gw_ll=$(ip -6 route show dev "$sta" 2>/dev/null | awk '/^default via fe80:/{print $3; exit}')
     [ -z "$gw_ll" ] && gw_ll=$(ip -6 neigh show dev "$sta" 2>/dev/null | awk '/^fe80:/ && /router/{print $1; exit}')
-    if [ -n "$gw_ll" ]; then
-        for pfx in $(ip -6 addr show dev "$sta" scope global 2>/dev/null | awk '/inet6 2[0-9a-f:]+/ {
-            split($2, a, "/");
-            n = split(a[1], h, ":");
-            if (n >= 4) print h[1]":"h[2]":"h[3]":"h[4]"::/64";
-        }'); do
-            ip -6 route replace "$pfx" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+    local _v6_plan _kind _a1 _a2
+    _v6_plan=$(ip -6 addr show dev "$sta" scope global 2>/dev/null | awk '
+        /inet6 [23][0-9a-fA-F:]+/ { cidr=$2; addr=$2; sub(/\/.*/, "", addr); next }
+        cidr != "" && /valid_lft/ {
+            is_dep = ($0 ~ /preferred_lft 0sec/) ? 1 : 0
+            vl=0; for(i=1;i<=NF;i++) if($i=="valid_lft") { v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?999999:v+0) }
+            if (index(addr, "::") > 0) {
+                split(addr, lr, "::")
+                nl = (lr[1]==""?0:split(lr[1], l, ":")); nr = (lr[2]==""?0:split(lr[2], r, ":"))
+                z = 8 - nl - nr; k = 0
+                for (i=1; i<=nl; i++) h[++k] = l[i]
+                for (i=1; i<=z; i++) h[++k] = "0"
+                for (i=1; i<=nr; i++) h[++k] = r[i]
+            } else { split(addr, h, ":") }
+            p = h[1]":"h[2]":"h[3]":"h[4]"::/64"
+            rec_c[NR]=cidr; rec_p[NR]=p; rec_v[NR]=vl; rec_d[NR]=is_dep
+            if (!is_dep && vl > best_vl) best_vl = vl
+            cidr=""
+        }
+        END {
+            for (idx in rec_c) {
+                if (!rec_d[idx] && best_vl - rec_v[idx] < 60) {
+                    if (!seen_act[rec_p[idx]]++) printf "ACT\t%s\n", rec_p[idx]
+                } else {
+                    printf "STALE\t%s\t%s\n", rec_c[idx], rec_p[idx]
+                }
+            }
+        }')
+    if [ -n "$_v6_plan" ]; then
+        printf '%s\n' "$_v6_plan" | while IFS='	' read -r _kind _a1 _a2; do
+            case "$_kind" in
+                ACT)
+                    [ -n "$gw_ll" ] && ip -6 route replace "$_a1" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+                    ;;
+                STALE)
+                    ip -6 addr change "$_a1" dev "$sta" preferred_lft 0 2>/dev/null || true
+                    if [ -n "$_a2" ]; then
+                        ip -6 route del "$_a2" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+                        ip -6 route del default from "$_a2" dev "$sta" 2>/dev/null || true
+                        ip -6 route del default from "$_a1" dev "$sta" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
         done
     fi
     ip -6 neigh flush dev "$sta" nud failed 2>/dev/null || true
@@ -75,8 +112,8 @@ sync_repeater_ipv6_uplink() {
 
 # Helper: dynamically split Wi-Fi vs Ethernet IRQs across separate CPU cores to eliminate Core-3 IRQ contention
 pin_irq_by_pattern() {
-    local pat="$1" cpu="$2" irq
-    for irq in $(awk -v re="$pat" '$0 ~ re { gsub(/:/, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
+    local pat="$1" cpu="$2" exclude="${3:-}" irq
+    for irq in $(awk -v re="$pat" -v ex="$exclude" '$0 ~ re && (ex == "" || $0 !~ ex) { gsub(/:/, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
         [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
     done
 }
@@ -94,7 +131,7 @@ fi
 for iface in br-lan eth0 $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
     tune_netdev "$iface"
 done
-for brp in /sys/class/net/br-lan/brif/phy* /sys/class/net/br-lan/brif/wlan*; do
+for brp in /sys/class/net/br-lan/brif/phy* /sys/class/net/br-lan/brif/wlan* /sys/class/net/br-lan/brif/wl*; do
     [ -d "$brp" ] || continue
     [ -w "$brp/multicast_to_unicast" ] && echo 0 > "$brp/multicast_to_unicast" 2>/dev/null || true
     [ -w "$brp/hairpin_mode" ] && echo 0 > "$brp/hairpin_mode" 2>/dev/null || true
@@ -115,8 +152,8 @@ sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
 
 NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 if [ "${NCPU:-1}" -ge 4 ]; then
-    pin_irq_by_pattern 'mt7915e|mt7996|mt76|ath11k|qcn9074' '2'
-    pin_irq_by_pattern 'mtk_eth|15100000\.ethernet|edma|nss' '1'
+    pin_irq_by_pattern 'mt7915e|mt7996|mt76|ath11k|qcn9074' '2' 'ce[0-9]|reo2host|ppdu-end|wbm2host'
+    pin_irq_by_pattern 'mtk_eth|15100000\.ethernet|edma|nss' '1' 'ce[0-9]|reo2host|ppdu-end'
 fi
 
 for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do

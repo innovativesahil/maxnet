@@ -202,21 +202,21 @@ sync_router_identity_hosts() {
             if (hl != "" && index(low, " " hl ".lan") > 0) next
             if (NF >= 2) print
         }
-    ' /etc/hosts 2>/dev/null > /tmp/hosts.maxnet.tmp || true
-    if ! grep -q '^127\.0\.0\.1' /tmp/hosts.maxnet.tmp 2>/dev/null; then
-        printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n' > /tmp/hosts.maxnet.tmp
+    ' /etc/hosts 2>/dev/null > "/tmp/hosts.maxnet.tmp.$$" || true
+    if ! grep -q '^127\.0\.0\.1' "/tmp/hosts.maxnet.tmp.$$" 2>/dev/null; then
+        printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n' > "/tmp/hosts.maxnet.tmp.$$"
     fi
 
     if [ "$mode" = "router" ] || [ "$mode" = "wisp" ] || { [ "$mode" = "repeater" ] && [ "$avahi_if" != "br-lan" ]; }; then
         if [ "$h_lower" = "maxnet" ]; then
-            printf '%s maxnet.lan %s maxnet smb.lan disk.lan\n' "$lan_ip" "$host" >> /tmp/hosts.maxnet.tmp
+            printf '%s maxnet.lan %s maxnet smb.lan disk.lan\n' "$lan_ip" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
         else
-            printf '%s %s.lan %s maxnet.lan maxnet smb.lan disk.lan\n' "$lan_ip" "$h_lower" "$host" >> /tmp/hosts.maxnet.tmp
+            printf '%s %s.lan %s maxnet.lan maxnet smb.lan disk.lan\n' "$lan_ip" "$h_lower" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
         fi
     elif [ "$(uci -q get network.lan.proto 2>/dev/null)" = "static" ] && [ -n "$lan_ip" ]; then
-        printf '%s %s.lan %s\n' "$lan_ip" "$h_lower" "$host" >> /tmp/hosts.maxnet.tmp
+        printf '%s %s.lan %s\n' "$lan_ip" "$h_lower" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
     fi
-    mv -f /tmp/hosts.maxnet.tmp /etc/hosts 2>/dev/null || true
+    mv -f "/tmp/hosts.maxnet.tmp.$$" /etc/hosts 2>/dev/null || true
 
     rm -f /etc/avahi/hosts 2>/dev/null || true
     if [ -f /etc/avahi/avahi-daemon.conf ]; then
@@ -237,7 +237,7 @@ sync_router_identity_hosts() {
                 if (in_srv && !saw_host) print "host-name=" h
                 if (in_srv && !saw_allow) print "allow-interfaces=" ifn
             }
-        ' /etc/avahi/avahi-daemon.conf > /tmp/avahi.conf.tmp 2>/dev/null && mv -f /tmp/avahi.conf.tmp /etc/avahi/avahi-daemon.conf 2>/dev/null || true
+        ' /etc/avahi/avahi-daemon.conf > "/tmp/avahi.conf.tmp.$$" 2>/dev/null && mv -f "/tmp/avahi.conf.tmp.$$" /etc/avahi/avahi-daemon.conf 2>/dev/null || rm -f "/tmp/avahi.conf.tmp.$$" 2>/dev/null
     fi
 
     killall -HUP dnsmasq 2>/dev/null || true
@@ -393,12 +393,56 @@ sync_tailscale_lan_routes() {
 
     cur_json=$(jq --arg cr "$new_cidr" '.computed_route = $cr' "$prefs_file" 2>/dev/null)
     if [ -n "$cur_json" ]; then
-        printf '%s\n' "$cur_json" > "${prefs_file}.tmp" && mv -f "${prefs_file}.tmp" "$prefs_file"
+        printf '%s\n' "$cur_json" > "${prefs_file}.tmp.$$" && mv -f "${prefs_file}.tmp.$$" "$prefs_file"
     fi
 
     if [ "$share_lan" = "true" ] && [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1; then
-        tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
+        timeout 8 tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
     fi
+}
+
+# Re-apply all deferred settings from /etc/tailscale_prefs.json once daemon is online.
+apply_saved_tailscale_prefs() {
+    local prefs_file="/etc/tailscale_prefs.json"
+    [ -f "$prefs_file" ] && [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1 || return 0
+    local share_lan snat stateful exit_node exit_ip exit_lan accept_r accept_d ssh_m shields adv_c webc nf_mode hname pmode custom_csv lan_ip lan_pfx adv_arg=""
+    share_lan=$(jq -r '.share_lan // false' "$prefs_file" 2>/dev/null || echo false)
+    snat=$(jq -r 'if has("snat_subnet_routes") then (.snat_subnet_routes | tostring) else "true" end' "$prefs_file" 2>/dev/null || echo true)
+    stateful=$(jq -r '.stateful_filtering // false' "$prefs_file" 2>/dev/null || echo false)
+    exit_node=$(jq -r '.exit_node // false' "$prefs_file" 2>/dev/null || echo false)
+    exit_ip=$(jq -r '.exit_node_ip // ""' "$prefs_file" 2>/dev/null || true)
+    exit_lan=$(jq -r '.exit_node_allow_lan // false' "$prefs_file" 2>/dev/null || echo false)
+    accept_r=$(jq -r '.accept_routes // false' "$prefs_file" 2>/dev/null || echo false)
+    accept_d=$(jq -r 'if has("accept_dns") then (.accept_dns | tostring) else "true" end' "$prefs_file" 2>/dev/null || echo true)
+    ssh_m=$(jq -r '.ssh // false' "$prefs_file" 2>/dev/null || echo false)
+    shields=$(jq -r '.shields_up // false' "$prefs_file" 2>/dev/null || echo false)
+    adv_c=$(jq -r '.advertise_connector // false' "$prefs_file" 2>/dev/null || echo false)
+    webc=$(jq -r '.webclient // false' "$prefs_file" 2>/dev/null || echo false)
+    nf_mode=$(jq -r '.netfilter_mode // "on"' "$prefs_file" 2>/dev/null || echo on)
+    hname=$(jq -r '.hostname // ""' "$prefs_file" 2>/dev/null || true)
+    pmode=$(jq -r '.subnet_prefix // "auto"' "$prefs_file" 2>/dev/null || echo auto)
+    custom_csv=$(jq -r '.custom_routes // ""' "$prefs_file" 2>/dev/null || true)
+    if [ "$share_lan" = "true" ]; then
+        lan_ip=$(get_runtime_lan_ip)
+        lan_pfx=$(get_runtime_lan_prefix "$lan_ip")
+        adv_arg=$(resolve_tailscale_routes "$pmode" "$custom_csv" "$lan_ip" "$lan_pfx")
+    fi
+    set -- set \
+        "--snat-subnet-routes=$snat" \
+        "--stateful-filtering=$stateful" \
+        "--advertise-routes=$adv_arg" \
+        "--advertise-exit-node=$exit_node" \
+        "--exit-node=$exit_ip" \
+        "--exit-node-allow-lan-access=$exit_lan" \
+        "--accept-routes=$accept_r" \
+        "--accept-dns=$accept_d" \
+        "--ssh=$ssh_m" \
+        "--shields-up=$shields" \
+        "--advertise-connector=$adv_c" \
+        "--netfilter-mode=$nf_mode" \
+        "--webclient=$webc"
+    [ -n "$hname" ] && set -- "$@" "--hostname=$hname"
+    timeout 10 tailscale "$@" >/dev/null 2>&1 || true
 }
 
 # Convert CIDR prefix length (8..30) to dotted IPv4 netmask.
@@ -499,20 +543,74 @@ pick_repeater_mgmt_ip() {
     printf '10.254.254.1\n'
 }
 
-# Sync dhcp.lan.dhcp_option 3 (router) and 6 (DNS) to match current LAN IP.
+# Sync dhcp.lan.dhcp_option 3 (router) and 6 (DNS) cleanly to current LAN IP.
+# Never inject unrequested 1.1.1.1/8.8.8.8 client bypasses; DHCP clients use the router IP
+# so dnsmasq enforces configured WAN/AdGuard resolvers cleanly.
 sync_lan_dhcp_options() {
-    local lan_ip="$1" extra_dns="$2" dns_csv srv
+    local lan_ip="$1" extra_dns="$2" mix_fallback="${3:-0}" dns_csv srv opt filtered=""
     [ -n "$lan_ip" ] || return 1
     dns_csv="$lan_ip"
-    for srv in ${extra_dns:-1.1.1.1 8.8.8.8}; do
-        [ -n "$srv" ] && [ "$srv" != "$lan_ip" ] && dns_csv="${dns_csv},${srv}"
-    done
-    case ",$dns_csv," in *,1.1.1.1,*) ;; *) dns_csv="${dns_csv},1.1.1.1" ;; esac
-    case ",$dns_csv," in *,8.8.8.8,*) ;; *) dns_csv="${dns_csv},8.8.8.8" ;; esac
+    if [ "$mix_fallback" = "1" ] && [ -n "$extra_dns" ]; then
+        for srv in $extra_dns; do
+            [ -n "$srv" ] && [ "$srv" != "$lan_ip" ] && dns_csv="${dns_csv},${srv}"
+        done
+    fi
+    while IFS= read -r opt; do
+        opt="${opt#\'}"; opt="${opt%\'}"
+        case "$opt" in
+            ""|3,*|6,*) ;;
+            *) filtered="${filtered}${filtered:+
+}${opt}" ;;
+        esac
+    done <<EOF_DOPT
+$(uci -d '
+' -q get dhcp.lan.dhcp_option 2>/dev/null)
+EOF_DOPT
     uci -q delete dhcp.lan.dhcp_option 2>/dev/null || true
     uci -q add_list dhcp.lan.dhcp_option="3,${lan_ip}"
     uci -q add_list dhcp.lan.dhcp_option="6,${dns_csv}"
+    if [ -n "$filtered" ]; then
+        printf '%s\n' "$filtered" | while IFS= read -r opt; do
+            [ -n "$opt" ] && uci -q add_list dhcp.lan.dhcp_option="$opt"
+        done
+    fi
     uci commit dhcp 2>/dev/null || true
+}
+
+# Sync dnsmasq upstream resolver precedence so custom DNS / AdGuard never silently mixes
+# with default public resolvers unless user explicitly chooses non-strict fallback.
+sync_dnsmasq_upstream_mode() {
+    local strict_mode="${1:-0}" custom_servers="$2" srv has_srv=0
+    uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+    for srv in $custom_servers; do
+        [ -n "$srv" ] || continue
+        uci -q add_list dhcp.@dnsmasq[0].server="$srv"
+        has_srv=1
+    done
+    uci -q set dhcp.@dnsmasq[0].allservers='0'
+    if [ "$strict_mode" = "1" ] && [ "$has_srv" -eq 1 ]; then
+        uci -q set dhcp.@dnsmasq[0].noresolv='1'
+    else
+        uci -q set dhcp.@dnsmasq[0].noresolv='0'
+    fi
+    uci commit dhcp 2>/dev/null || true
+}
+
+# Enforce multicast_to_unicast=0 and hairpin_mode=0 across all AP bridge ports on br-lan.
+sync_ap_brport_defaults() {
+    local iface brp
+    for iface in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+        [ "$(uci -q get "wireless.${iface}.mode" 2>/dev/null)" = "sta" ] && continue
+        if [ "$(uci -q get "wireless.${iface}.multicast_to_unicast" 2>/dev/null)" != "0" ]; then
+            uci -q set "wireless.${iface}.multicast_to_unicast=0"
+        fi
+    done
+    uci -q commit wireless 2>/dev/null || true
+    for brp in /sys/class/net/phy*-ap*/brport /sys/class/net/wlan*/brport; do
+        [ -d "$brp" ] || continue
+        [ -w "${brp}/multicast_to_unicast" ] && echo 0 > "${brp}/multicast_to_unicast" 2>/dev/null || true
+        [ -w "${brp}/hairpin_mode" ] && echo 0 > "${brp}/hairpin_mode" 2>/dev/null || true
+    done
 }
 
 # On repeater (relayd L3 pseudo-bridge, no NAT), disable flowtable bypass so single-radio AP+STA fq_codel/AQL paces fairly without stalled flows.
@@ -700,12 +798,13 @@ flush_relayd_routing_tables() {
 
 # Acquire a short-lived filesystem lock around Stage-2 / Stage-1 repeater state transitions.
 lock_repeater_sync() {
-    local lock="/tmp/.maxnet_repeater_sync.lock" i=0 now mt
+    local lock="/tmp/.maxnet_repeater_sync.lock" i=0 now mt owner_pid
     while ! mkdir "$lock" 2>/dev/null; do
         if [ -f "$lock/ts" ]; then
             now=$(date +%s 2>/dev/null || echo 0)
             mt=$(cat "$lock/ts" 2>/dev/null || echo 0)
-            if [ "$now" -gt 0 ] && [ "$((now - mt))" -ge 45 ]; then
+            owner_pid=$(cat "$lock/pid" 2>/dev/null || true)
+            if { [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; } || { [ "$now" -gt 0 ] && [ "$((now - mt))" -ge 45 ]; }; then
                 rm -rf "$lock" 2>/dev/null || true
                 continue
             fi
@@ -715,11 +814,16 @@ lock_repeater_sync() {
         sleep 1
     done
     date +%s > "$lock/ts" 2>/dev/null || true
+    printf '%s\n' "$$" > "$lock/pid" 2>/dev/null || true
     return 0
 }
 
 unlock_repeater_sync() {
-    rm -rf /tmp/.maxnet_repeater_sync.lock 2>/dev/null || true
+    local lock="/tmp/.maxnet_repeater_sync.lock" owner_pid
+    owner_pid=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ -z "$owner_pid" ] || [ "$owner_pid" = "$$" ]; then
+        rm -rf "$lock" 2>/dev/null || true
+    fi
 }
 
 # Verify relayd is running with live PF_PACKET 0x0800+0x0806 sockets bound to BOTH sta_if and br-lan ifindexes.
@@ -832,9 +936,10 @@ apply_repeater_bridge_live() {
     uci -q set network.repeater_bridge.retry='5'
     uci -q set network.repeater_bridge.table='16800'
     uci -q set network.repeater_bridge.auto='0'
-    if uci -q get network.@device[0].name 2>/dev/null | grep -qx 'br-lan'; then
-        uci -q set network.@device[0].igmp_snooping='0'
-        uci -q set network.@device[0].multicast_querier='0'
+    br_dev_sec=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='br-lan'$/\1/p" | head -n 1)
+    if [ -n "$br_dev_sec" ]; then
+        uci -q set "network.${br_dev_sec}.igmp_snooping=0"
+        uci -q set "network.${br_dev_sec}.multicast_querier=0"
     fi
     uci commit network 2>/dev/null || true
 
@@ -974,7 +1079,9 @@ apply_repeater_bridge_live() {
     sync_router_identity_hosts "$w_ip" >/dev/null 2>&1 || true
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true
     [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
-    [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+    if [ "${MAXNET_SKIP_WSD_RESTART:-0}" != "1" ] && [ -x /etc/init.d/maxnet_wsd ]; then
+        /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+    fi
     [ "$wifi_changed" -eq 1 ] && /sbin/wifi reload >/dev/null 2>&1 || true
     touch /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
     if [ "$drop_changed" -eq 1 ]; then
@@ -1055,4 +1162,246 @@ teardown_repeater_to_stage1() {
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$restore_ip" "$restore_mask" >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
+}
+
+get_br_lan_section() {
+    local sec
+    sec=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='br-lan'$/\1/p" | head -n 1)
+    [ -n "$sec" ] || sec="@device[0]"
+    printf '%s' "$sec"
+}
+
+get_default_lan_switch_ports() {
+    local ports="" p
+    if [ -r /etc/board.json ] && command -v jq >/dev/null 2>&1; then
+        ports=$(jq -r '(.network.lan.ports // []) | .[]' /etc/board.json 2>/dev/null | tr '\n' ' ')
+    fi
+    if [ -z "$(printf '%s' "$ports" | tr -d ' ')" ]; then
+        for p in lan1 lan2 lan3 lan4; do
+            [ -d "/sys/class/net/$p" ] && ports="$ports $p"
+        done
+    fi
+    [ -z "$(printf '%s' "$ports" | tr -d ' ')" ] && ports="lan1 lan2 lan3 lan4"
+    printf '%s' "$ports" | xargs
+}
+
+detect_wan_port_mode() {
+    local dev_sec br_ports wl_dev
+    dev_sec=$(get_br_lan_section)
+    br_ports=$(uci -q get "network.${dev_sec}.ports" 2>/dev/null || true)
+    if printf '%s\n' "$br_ports" | grep -qw "wan" || { [ -z "$br_ports" ] && [ -d /sys/class/net/wan/brport ]; }; then
+        echo "wan_as_lan"
+        return 0
+    fi
+    wl_dev=$(uci -q get network.wan_lan.device 2>/dev/null || true)
+    if [ "$wl_dev" = "lan1" ] && ! printf '%s\n' "$br_ports" | grep -qw "lan1"; then
+        echo "lan_as_wan_1"
+        return 0
+    fi
+    if [ "$wl_dev" = "lan4" ] && ! printf '%s\n' "$br_ports" | grep -qw "lan4"; then
+        echo "lan_as_wan_4"
+        return 0
+    fi
+    echo "standard"
+}
+
+is_client_on_bridge_port() {
+    local client_ip="${1#::ffff:}" port_dev="$2" mac="" pno_hex="" pno=""
+    [ -n "$client_ip" ] && [ -n "$port_dev" ] && [ -d "/sys/class/net/$port_dev/brport" ] || return 1
+    mac=$(ip neigh show "$client_ip" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')
+    [ -z "$mac" ] && mac=$(awk -v ip="$client_ip" '$1==ip {print tolower($4); exit}' /proc/net/arp 2>/dev/null)
+    [ -n "$mac" ] && [ "$mac" != "00:00:00:00:00:00" ] || return 1
+    if [ -r "/sys/class/net/$port_dev/brport/port_no" ]; then
+        IFS= read -r pno_hex < "/sys/class/net/$port_dev/brport/port_no" 2>/dev/null || pno_hex=""
+        [ -n "$pno_hex" ] && pno=$(printf '%d' "$pno_hex" 2>/dev/null || echo "")
+    fi
+    if [ -n "$pno" ] && command -v brctl >/dev/null 2>&1; then
+        brctl showmacs br-lan 2>/dev/null | awk -v p="$pno" -v m="$mac" 'NR>1 && $1==p && tolower($2)==m && $3=="no" {found=1; exit} END{exit(found?0:1)}' && return 0
+    fi
+    bridge fdb show dev "$port_dev" 2>/dev/null | grep -iq "$mac"
+}
+
+backup_wan_port_mode_state() {
+    local bak_dir="/tmp/maxnet_wan_mode_backup"
+    # Preserve the last confirmed baseline while an unconfirmed remap is pending
+    [ -f /tmp/maxnet_wan_mode_pending ] && [ -s "$bak_dir/network" ] && return 0
+    mkdir -p "$bak_dir"
+    cp -f /etc/config/network "$bak_dir/network" 2>/dev/null || true
+    cp -f /etc/config/firewall "$bak_dir/firewall" 2>/dev/null || true
+    cp -f /etc/config/maxnet_mesh "$bak_dir/maxnet_mesh" 2>/dev/null || true
+    [ -s /etc/topology_layers.json ] && cp -f /etc/topology_layers.json "$bak_dir/topology_layers.json" 2>/dev/null || true
+}
+
+rollback_wan_port_mode() {
+    local bak_dir="/tmp/maxnet_wan_mode_backup" skip_live="${1:-0}" restored_mode="standard"
+    rm -f /tmp/maxnet_wan_mode_pending
+    [ -s "$bak_dir/network" ] || return 1
+    cp -f "$bak_dir/network" /etc/config/network
+    [ -s "$bak_dir/firewall" ] && cp -f "$bak_dir/firewall" /etc/config/firewall
+    [ -s "$bak_dir/maxnet_mesh" ] && cp -f "$bak_dir/maxnet_mesh" /etc/config/maxnet_mesh
+    [ -s "$bak_dir/topology_layers.json" ] && cp -f "$bak_dir/topology_layers.json" /etc/topology_layers.json
+    restored_mode=$(detect_wan_port_mode 2>/dev/null || echo "standard")
+    if [ "$skip_live" != "1" ]; then
+        /sbin/ifdown wan_lan >/dev/null 2>&1 || true
+        /sbin/ifdown wan_lan6 >/dev/null 2>&1 || true
+        brctl delif br-lan wan >/dev/null 2>&1 || true
+        apply_wan_port_mode_live "$restored_mode" >/dev/null 2>&1 || {
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+            /etc/init.d/firewall reload >/dev/null 2>&1 || true
+            [ -x /etc/init.d/multilinkd ] && /etc/init.d/multilinkd restart >/dev/null 2>&1 || true
+        }
+    fi
+    logger -t maxnet_net "Auto-rolled back WAN/LAN port mapping to $restored_mode"
+    return 0
+}
+
+apply_wan_port_mode_live() {
+    local mode="$1" op_mode wan_lan_dev=""
+    op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    [ "$mode" = "lan_as_wan_1" ] && wan_lan_dev="lan1"
+    [ "$mode" = "lan_as_wan_4" ] && wan_lan_dev="lan4"
+
+    if [ "$mode" = "wan_as_lan" ]; then
+        ubus -t 3 call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+        brctl addif br-lan wan 2>/dev/null || true
+        ip link set dev wan up 2>/dev/null || true
+    elif [ -n "$wan_lan_dev" ]; then
+        brctl delif br-lan "$wan_lan_dev" 2>/dev/null || true
+        ubus -t 3 call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/ifup wan >/dev/null 2>&1 || true
+        /sbin/ifup wan_lan >/dev/null 2>&1 || true
+        /sbin/ifup wan_lan6 >/dev/null 2>&1 || true
+    else
+        brctl delif br-lan wan 2>/dev/null || true
+        ubus -t 3 call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+        [ "$op_mode" = "router" ] && { /sbin/ifup wan >/dev/null 2>&1 || true; /sbin/ifup wan6 >/dev/null 2>&1 || true; }
+    fi
+
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    [ -x /etc/init.d/multilinkd ] && /etc/init.d/multilinkd restart >/dev/null 2>&1 || true
+}
+
+apply_wan_port_mode() {
+    local mode="$1" skip_live="${2:-0}" op_mode dev_sec default_ports new_ports wan_zone_sec wan_lan_dev="" p
+    case "$mode" in
+        standard|wan_as_lan|lan_as_wan_1|lan_as_wan_4) ;;
+        *) WAN_PORT_ERR="Unsupported WAN port mode: $mode"; return 1 ;;
+    esac
+
+    op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    case "$mode" in
+        lan_as_wan_1|lan_as_wan_4)
+            if [ "$op_mode" != "router" ]; then
+                WAN_PORT_ERR="Secondary LAN-as-WAN Failover requires Router mode (active mode: $op_mode)."
+                return 1
+            fi
+            ;;
+    esac
+
+    dev_sec=$(get_br_lan_section)
+    default_ports=$(get_default_lan_switch_ports)
+    wan_zone_sec=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n 1)
+    [ -n "$wan_zone_sec" ] || wan_zone_sec="@zone[1]"
+
+    case "$mode" in
+        standard)
+            [ -d /sys/class/net/wan ] || { WAN_PORT_ERR="Physical WAN port not present on hardware."; return 1; }
+            new_ports="$default_ports"
+            ;;
+        wan_as_lan)
+            [ -d /sys/class/net/wan ] || { WAN_PORT_ERR="Physical WAN port not present on hardware."; return 1; }
+            new_ports="$default_ports wan"
+            ;;
+        lan_as_wan_1)
+            [ -d /sys/class/net/lan1 ] || { WAN_PORT_ERR="Physical LAN 1 port not present on hardware."; return 1; }
+            wan_lan_dev="lan1"
+            new_ports=""
+            for p in $default_ports; do
+                [ "$p" = "lan1" ] && continue
+                new_ports="$new_ports $p"
+            done
+            new_ports=$(printf '%s' "$new_ports" | xargs)
+            ;;
+        lan_as_wan_4)
+            [ -d /sys/class/net/lan4 ] || { WAN_PORT_ERR="Physical LAN 4 port not present on hardware."; return 1; }
+            wan_lan_dev="lan4"
+            new_ports=""
+            for p in $default_ports; do
+                [ "$p" = "lan4" ] && continue
+                new_ports="$new_ports $p"
+            done
+            new_ports=$(printf '%s' "$new_ports" | xargs)
+            ;;
+    esac
+
+    backup_wan_port_mode_state
+
+    # 1. Reconfigure br-lan bridge port membership cleanly
+    uci -q delete "network.${dev_sec}.ports"
+    for p in $new_ports; do
+        uci -q add_list "network.${dev_sec}.ports=$p"
+    done
+
+    # 2. Configure primary wan / secondary wan_lan interfaces and firewall wan zone
+    uci -q del_list "firewall.${wan_zone_sec}.network=wan_lan" 2>/dev/null || true
+    uci -q del_list "firewall.${wan_zone_sec}.network=wan_lan6" 2>/dev/null || true
+
+    if [ "$mode" = "wan_as_lan" ]; then
+        uci -q delete network.wan_lan 2>/dev/null || true
+        uci -q delete network.wan_lan6 2>/dev/null || true
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+    elif [ -n "$wan_lan_dev" ]; then
+        uci -q delete network.wan.disabled 2>/dev/null || true
+        uci -q delete network.wan6.disabled 2>/dev/null || true
+        [ -z "$(uci -q get network.wan.proto)" ] && uci -q set network.wan.proto='dhcp'
+        [ -z "$(uci -q get network.wan.device)" ] && uci -q set network.wan.device='wan'
+        uci -q set network.wan.metric='20'
+
+        uci -q set network.wan_lan='interface'
+        uci -q set "network.wan_lan.device=$wan_lan_dev"
+        uci -q set network.wan_lan.proto='dhcp'
+        uci -q set network.wan_lan.metric='30'
+        uci -q set network.wan_lan.defaultroute='1'
+
+        uci -q set network.wan_lan6='interface'
+        uci -q set "network.wan_lan6.device=$wan_lan_dev"
+        uci -q set network.wan_lan6.proto='dhcpv6'
+        uci -q set network.wan_lan6.reqaddress='try'
+        uci -q set network.wan_lan6.reqprefix='auto'
+        uci -q set network.wan_lan6.metric='30'
+
+        uci -q add_list "firewall.${wan_zone_sec}.network=wan_lan"
+        uci -q add_list "firewall.${wan_zone_sec}.network=wan_lan6"
+    else
+        # standard
+        uci -q delete network.wan_lan 2>/dev/null || true
+        uci -q delete network.wan_lan6 2>/dev/null || true
+        if [ "$op_mode" = "router" ]; then
+            uci -q delete network.wan.disabled 2>/dev/null || true
+            uci -q delete network.wan6.disabled 2>/dev/null || true
+            [ -z "$(uci -q get network.wan.proto)" ] && uci -q set network.wan.proto='dhcp'
+            [ -z "$(uci -q get network.wan.device)" ] && uci -q set network.wan.device='wan'
+        else
+            uci -q set network.wan.disabled='1'
+            uci -q set network.wan6.disabled='1'
+        fi
+    fi
+
+    uci -q set "maxnet_mesh.local.wan_port_mode=$mode"
+    uci commit network
+    uci commit firewall
+    uci commit maxnet_mesh
+
+    # Sync /etc/topology_layers.json so UI topology stays coherent across reboots
+    if [ -s /etc/topology_layers.json ] && command -v jq >/dev/null 2>&1; then
+        jq --arg m "$mode" 'if .tree then .tree.wan_mode = $m else . end' /etc/topology_layers.json > /etc/topology_layers.json.tmp.$$ 2>/dev/null \
+            && mv -f /etc/topology_layers.json.tmp.$$ /etc/topology_layers.json 2>/dev/null || rm -f /etc/topology_layers.json.tmp.$$
+    fi
+
+    # Live netifd & bridge hardware reconfiguration unless deferred by CGI response flush
+    if [ "$skip_live" != "1" ]; then
+        apply_wan_port_mode_live "$mode"
+    fi
+    return 0
 }
