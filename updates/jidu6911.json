@@ -6,7 +6,7 @@
       "channel": "beta",
       "beta": true,
       "tested": true,
-      "push_update": false,
+      "push_update": true,
       "yanked": false,
       "rollout_pct": 100,
       "title": "MAXNET | V2.2.70",
