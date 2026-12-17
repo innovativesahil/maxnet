@@ -1,6 +1,25 @@
 {
   "versions": [
     {
+      "build": 70,
+      "version": "2.2.70",
+      "channel": "beta",
+      "beta": true,
+      "tested": false,
+      "push_update": false,
+      "yanked": false,
+      "rollout_pct": 100,
+      "title": "MAXNET | V2.2.70",
+      "description": "Early build available to Beta Testers before public rollout.",
+      "url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.70-b70/maxnet-jidu6111-sysupgrade.bin",
+      "sha256": "b3ff1a6659aec6c85245eb830c13fedc7d1866e70bb2ca31c549b8c67ff4ab07",
+      "size": 44319031,
+      "itb_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.70-b70/maxnet-jidu6111-initramfs.itb",
+      "itb_sha256": "d991678b01573d98cd9fbe51f6dbb60405f479d4abf7d14466d5f0069417d292",
+      "factory_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.70-b70/maxnet-jidu6111-factory.ubi",
+      "factory_sha256": "580945e850cf9b8121b654e2d2c8395f28e894dca026e51e48ea84ee732f9153"
+    },
+    {
       "build": 69,
       "version": "2.2.69",
       "tested": true,
