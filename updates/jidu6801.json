@@ -3,8 +3,8 @@
     {
       "build": 70,
       "version": "2.2.70",
-      "channel": "beta",
-      "beta": true,
+      "channel": "stable",
+      "beta": false,
       "tested": true,
       "push_update": true,
       "yanked": false,
