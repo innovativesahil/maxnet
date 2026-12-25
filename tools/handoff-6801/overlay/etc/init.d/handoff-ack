@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# Tells the stock-side boot hook that this system really booted. The hook compares
+# /overlay/handoff-ack ("<boot id> <count>") with the last value it saw; after 5
+# attempts without a change it disarms itself and the router stays on stock.
+START=99
+
+start() {
+	local ack=/overlay/handoff-ack n
+	grep -q " /overlay " /proc/mounts || {
+		logger -t handoff-ack "/overlay is not mounted, boot not recorded"
+		return 1
+	}
+	n=$(awk '{print $2}' "$ack" 2>/dev/null)
+	echo "$(cat /proc/sys/kernel/random/boot_id) $((n + 1))" > "$ack"
+	sync	# must survive an immediate power cut
+	logger -t handoff-ack "boot ack $((n + 1))"
+}

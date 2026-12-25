@@ -277,6 +277,9 @@ For model-specific firmware and installation information, visit the **[MaxNet Po
 
 This section summarizes the repository's UART/TFTP installation workflow. Follow the portal's instructions for your exact router model before proceeding.
 
+> [!NOTE]
+> **JIDU6801 with a handoff install:** do not use the steps below. Follow [docs/FLASH-JIDU6801.md](docs/FLASH-JIDU6801.md).
+
 ### 1. Prepare your tools
 
 You will need:

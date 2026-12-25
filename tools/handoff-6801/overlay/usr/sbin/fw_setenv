@@ -1,0 +1,5 @@
+#!/bin/sh
+# JIDU6801 handoff install: the only U-Boot environment belongs to the signed stock
+# bootloader, so writing it is disabled.
+logger -t fw_setenv "blocked: $*" 2>/dev/null
+exit 1

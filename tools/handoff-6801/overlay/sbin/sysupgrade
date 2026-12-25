@@ -1,0 +1,16 @@
+#!/bin/sh
+# JIDU6801 handoff install: firmware flashing is disabled.
+# The real sysupgrade writes to the stock "ubi" partition, which holds the signed
+# stock firmware this install boots through. Only config backup/restore is allowed.
+# To update, see docs/FLASH-JIDU6801.md.
+case "$1" in
+	-b|--create-backup|-l|--list-backup|-r|--restore-backup)
+		exec /sbin/sysupgrade.maxnet "$@" ;;
+	-u|-k|-o|-q|-v|-c)
+		case " $* " in *" -b "*|*" --create-backup "*|*" -l "*|*" --list-backup "*)
+			exec /sbin/sysupgrade.maxnet "$@" ;;
+		esac ;;
+esac
+echo "sysupgrade is disabled on this JIDU6801 handoff install (it would overwrite the stock firmware)." >&2
+logger -t sysupgrade "blocked: $*"
+exit 1
