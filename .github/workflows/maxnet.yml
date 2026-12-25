@@ -1,23 +1,6 @@
-name: MaxNet Universal Router Firmware Engine
+name: OpenWrt Universal Router Firmware Engine
 
 on:
-  push:
-    branches:
-      - main
-      - usb-lan-adb
-    paths-ignore:
-      - 'README.md'
-      - 'readme.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '*.md'
-      - '**/*.md'
-      - '.gitignore'
-      - 'update/**'
-      - 'updates/**'
-      - 'updates/*.json'
-      - 'updates.json'
-      - 'models/**'
   workflow_dispatch:
     inputs:
       target:
@@ -56,8 +39,8 @@ jobs:
             SEM_VER="v2.2-minimal-usb3-b${RUN_NUM}"
             TAG_NAME="v2.2-minimal-usb3-b${RUN_NUM}"
           else
-            SEM_VER="v2.2.${RUN_NUM}"
-            TAG_NAME="v2.2.${RUN_NUM}-b${RUN_NUM}"
+            SEM_VER="v2.3.${RUN_NUM}"
+            TAG_NAME="v2.3.${RUN_NUM}-b${RUN_NUM}"
           fi
           echo "semver=${SEM_VER}" >> $GITHUB_OUTPUT
           echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT

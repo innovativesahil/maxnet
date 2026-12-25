@@ -1,4 +1,4 @@
-name: MAXNET Model-Wise Build & Validation Engine
+name: OpenWrt Model-Wise Build & Validation Engine
 
 on:
   workflow_dispatch:
@@ -58,11 +58,11 @@ jobs:
           [ -z "$CHANNEL" ] && CHANNEL="staging"
 
           if [ "$CHANNEL" = "staging" ]; then
-            SEM_VER="v2.2.${RUN_NUM}-rc1"
-            TAG_NAME="v2.2.${RUN_NUM}-staging"
+            SEM_VER="v2.3.${RUN_NUM}-rc1"
+            TAG_NAME="v2.3.${RUN_NUM}-staging"
           else
-            SEM_VER="v2.2.${RUN_NUM}"
-            TAG_NAME="v2.2.${RUN_NUM}-b${RUN_NUM}"
+            SEM_VER="v2.3.${RUN_NUM}"
+            TAG_NAME="v2.3.${RUN_NUM}-b${RUN_NUM}"
           fi
           echo "semver=${SEM_VER}" >> $GITHUB_OUTPUT
           echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
@@ -292,6 +292,6 @@ jobs:
 
           gh release create "$TAG_NAME" custom/release_binaries/* \
             --repo "${{ github.repository }}" \
-            --title "MAXNET $SEMVER ($CHANNEL)" \
+            --title "OpenWrt $SEMVER ($CHANNEL)" \
             $IS_PRERELEASE \
             --notes ""
