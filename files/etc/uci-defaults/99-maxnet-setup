@@ -32,7 +32,7 @@ uci commit system
 # Configure LAN IP to 192.168.100.1 (/24 default; user can widen subnet/DHCP pool anytime in Settings)
 cur_lan=$(uci -q get network.lan.ipaddr)
 cur_proto=$(uci -q get network.lan.proto || echo "static")
-if [ -z "$cur_lan" ] || [ "$cur_lan" = "192.168.1.1" ]; then
+if [ -z "$cur_lan" ] || [ "$cur_lan" = "192.168.1.1" ] || [ "$cur_lan" = "10.0.0.1" ]; then
 	uci set network.lan.ipaddr="192.168.100.1"
 	uci set network.lan.netmask="255.255.255.0"
 elif [ "$cur_proto" = "dhcp" ]; then
