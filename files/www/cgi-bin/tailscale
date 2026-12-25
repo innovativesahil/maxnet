@@ -16,6 +16,13 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
 PREFS_FILE="/etc/tailscale_prefs.json"
+TS_STATE_DIR="/etc/tailscale"
+
+# True when a Tailscale login is stored on the router, even if it is offline.
+ts_has_saved_login() {
+    [ -s "$TS_STATE_DIR/tailscaled.state" ] || return 1
+    jq -e '(._profiles // "") | if . == "" then false else (@base64d | fromjson | any(.[]; (.NodeID // "") != "")) end' "$TS_STATE_DIR/tailscaled.state" >/dev/null 2>&1
+}
 [ -r /usr/lib/maxnet/net_helpers.sh ] && { type ipv4_calc_cidr >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true; }
 
 LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
@@ -553,11 +560,28 @@ if [ "$ACTION" = "logout" ]; then
     kill_stale_ts_up
     timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
     [ -s "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" ] && jq '.enabled = false' "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" > "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" 2>/dev/null && mv -f "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}.tmp" "${TS_FUNNEL_CONF:-/etc/tailscale_funnel.json}" 2>/dev/null || true
-    timeout 8 tailscale logout >/dev/null 2>&1 || true
-    timeout 5 tailscale down >/dev/null 2>&1 || true
-    [ -x /etc/init.d/tailscale ] && /etc/init.d/tailscale disable >/dev/null 2>&1
-    rm -f /tmp/ts_up.log 2>/dev/null
-    echo '{"status": "ok", "message": "Tailscale logged out"}'
+    # Offline, tailscale cannot tell its servers about the logout, so the saved login is always erased here too.
+    REMOTE_OK=false
+    timeout 8 tailscale logout >/dev/null 2>&1 && REMOTE_OK=true
+    if [ -x /etc/init.d/tailscale ]; then
+        /etc/init.d/tailscale disable >/dev/null 2>&1
+        /etc/init.d/tailscale stop >/dev/null 2>&1
+    fi
+    # tailscaled can rewrite its state while shutting down: wait for it to exit first
+    tries=0
+    while pgrep -x tailscaled >/dev/null 2>&1 && [ "$tries" -lt 10 ]; do sleep 1; tries=$((tries + 1)); done
+    if pgrep -x tailscaled >/dev/null 2>&1; then
+        echo '{"status":"error","message":"Tailscale did not stop, so the saved login was not removed. Try again."}'
+        exit 0
+    fi
+    rm -f "$TS_STATE_DIR/tailscaled.state" /var/run/tailscale/tailscaled.sock /tmp/ts_up.log 2>/dev/null
+    rm -rf "$TS_STATE_DIR/profile-data" 2>/dev/null
+    sync
+    if [ -e "$TS_STATE_DIR/tailscaled.state" ]; then
+        echo '{"status":"error","message":"Could not remove the saved Tailscale login."}'
+        exit 0
+    fi
+    jq -cn --argjson remote "$REMOTE_OK" '{status:"ok",message:"Tailscale login removed",remote_logout:$remote}'
     exit 0
 fi
 
@@ -603,6 +627,7 @@ if [ -f "/tmp/ts_up.log" ]; then
     AUTH_URL=$(grep -o 'https://login\.tailscale\.com/a/[^ "]*' /tmp/ts_up.log | head -n1)
 fi
 
+ts_has_saved_login && SAVED_LOGIN=true || SAVED_LOGIN=false
 DEF_HOST=$(default_ts_hostname)
 FUNNEL_JSON=$(emit_tailscale_funnel_json "${TS_STATUS:-__OFFLINE__}" 2>/dev/null || echo '{"enabled":false,"active":false}')
 
@@ -618,6 +643,7 @@ if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/
     --arg lan_mask "$LAN_NETMASK" \
     --arg auto_cidr "$AUTO_LAN_CIDR" \
     --arg def_host "$DEF_HOST" \
+    --argjson saved_login "$SAVED_LOGIN" \
     --arg saved_prefix "$SAVED_PREFIX" \
     --arg saved_custom "$SAVED_CUSTOM_ROUTES" \
     --arg comp_route "$LAN_CIDR" \
@@ -662,6 +688,7 @@ if [ -n "$TS_STATUS" ] && printf '%s' "$TS_STATUS" | jq -e 'type == "object"' >/
     {
       status: "ok",
       installed: true,
+      saved_login: $saved_login,
       version: ($ts.Version // ""),
       running: $is_run,
       backend_state: ($ts.BackendState // "Stopped"),
@@ -717,12 +744,14 @@ else
     --arg lan_mask "$LAN_NETMASK" \
     --arg auto_cidr "$AUTO_LAN_CIDR" \
     --arg def_host "$DEF_HOST" \
+    --argjson saved_login "$SAVED_LOGIN" \
     --arg saved_prefix "$SAVED_PREFIX" \
     --arg saved_custom "$SAVED_CUSTOM_ROUTES" \
     --arg comp_route "$LAN_CIDR" \
     '{
       status:"ok",
       installed:true,
+      saved_login:$saved_login,
       version:"",
       running:false,
       backend_state:"Stopped",

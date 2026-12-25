@@ -3597,6 +3597,23 @@
                 </div>
               </div>
 
+              <!-- SAVED LOGIN (shown when a login is stored but Tailscale is not connected) -->
+              <div id="tsSavedLoginRow" style="display:none;">
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Saved Login</div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" style="color:#ef4444;">Remove Saved Login</span>
+                    <span class="setting-label-sub">A Tailscale login is stored on this router but it is not connected. Remove it to sign out.</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn btn-danger-action" title="Remove Saved Tailscale Login" aria-label="Remove Saved Tailscale Login" onclick="logoutTailscale()">
+                      <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <!-- ==================== CONNECTED IDENTITY & PEERS ==================== -->
               <div id="tsConnectedSettings" style="display:none;">
                 <div class="setting-section-divider"></div>

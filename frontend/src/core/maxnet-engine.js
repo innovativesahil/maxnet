@@ -22711,6 +22711,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const isLoggedIn = isRunning && (hasUser || !!data.tailscale_ip);
 
       setTailscaleLoginState(isLoggedIn);
+      const savedLoginRow = document.getElementById('tsSavedLoginRow');
+      if (savedLoginRow) savedLoginRow.style.display = (!isLoggedIn && data.saved_login === true) ? 'block' : 'none';
 
       if (hasUser) {
         if (nameEl) nameEl.textContent = user.DisplayName || user.LoginName;
@@ -23133,7 +23135,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function logoutTailscale() {
-      if (!(await customConfirm("Are you sure you want to log out this router from Tailscale?", "Tailscale Disconnect", "Disconnect", true))) return;
+      if (!(await customConfirm("Sign this router out of Tailscale and remove the saved login? If you are connected through Tailscale right now, you will lose access.", "Remove Tailscale Login", "Remove", true))) return;
       try {
         // Clear UI immediately
         const dispIp = document.getElementById('disp_ts_ip');
@@ -23145,15 +23147,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         updateTailscaleWebLoginUrl('');
         setTailscaleLoginState(false);
 
-        await apiFetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'logout' })
         });
-        showToast('Tailscale logged out', 'info');
+        const out = await res.json();
+        if (!res.ok || out.status !== 'ok') throw new Error(out.message || 'Could not remove the Tailscale login');
+        showToast(out.remote_logout === false
+          ? 'Login removed from this router. It was offline, so also delete the old device in the Tailscale admin console.'
+          : 'Tailscale login removed', 'success');
         setTimeout(fetchTailscale, 1000);
       } catch (e) {
         console.error("logoutTailscale error", e);
+        showToast(e.message || 'Could not remove the Tailscale login', 'error');
+        setTimeout(fetchTailscale, 1000);
       }
     }
 
