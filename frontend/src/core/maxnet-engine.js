@@ -4037,7 +4037,9 @@ function handleSettingsBack() {
         iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 
         const connType = (target.band || liveClient?.band || liveClient?.wifi || target.linkSpeed) ? 'Wi-Fi Wireless' : 'Ethernet Cable';
-        let rawSpeedVal = target.linkSpeed || liveClient?.link_speed || liveClient?.rate;
+        // 'Auto' is only a placeholder: prefer the live negotiated rate, then any real stored speed
+        const storedSpeed = /^auto$/i.test(String(target.linkSpeed || '')) ? '' : target.linkSpeed;
+        let rawSpeedVal = liveClient?.link_speed || liveClient?.rate || storedSpeed;
         if (!rawSpeedVal && target.speed_mbps) rawSpeedVal = target.speed_mbps;
         if (!rawSpeedVal && window._topoTree) {
           const walkPorts = (n) => {
