@@ -1,19 +1,19 @@
 {
-  "last_seen": "2026-12-17T03:34:18Z",
-  "last_seen_formatted": "17 Dec 2026, 03:34 UTC",
-  "timestamp": 1797478458,
-  "event": "push",
-  "actor": "ohhmax",
+  "last_seen": "2026-12-25T17:47:40Z",
+  "last_seen_formatted": "25 Dec 2026, 17:47 UTC",
+  "timestamp": 1798220860,
+  "event": "workflow_dispatch",
+  "actor": "innovativesahil",
   "author": "Mahendra Mali (Max)",
-  "repo": "ohhmax/maxnet",
+  "repo": "innovativesahil/maxnet",
   "branch": "main",
-  "commit_sha": "f1a36dc09016df03c56f255d310215901d557085",
-  "run_id": "49933185541",
-  "run_number": "70",
-  "latest_version": "v2.2.70",
+  "commit_sha": "4adf096f1a0e4d5bf7283d1b06f4367229a9a4ed",
+  "run_id": "51795348500",
+  "run_number": "1",
+  "latest_version": "v2.3.1",
   "status": "success",
   "details": {
-    "engine": "MAXNET Universal Engine",
+    "engine": "OpenWrt Universal Engine",
     "target_models": 11
   }
 }

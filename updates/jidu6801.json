@@ -71,6 +71,23 @@
       "sha256": "bc5b7908e135d21996fcc8009fa1ccf2298a8f4b961a4ee3b1f6b34cda5b650c",
       "itb_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.63-b63/maxnet-jidu6801-initramfs.itb",
       "itb_sha256": "87f9c9702752f9c5f569733b96867deb2a5137070b2c9e8773642310600e13d0"
+    },
+    {
+      "build": 1,
+      "version": "2.3.1",
+      "channel": "beta",
+      "beta": true,
+      "tested": false,
+      "push_update": false,
+      "yanked": false,
+      "rollout_pct": 100,
+      "title": "OpenWrt | V2.3.1",
+      "description": "Early build available to Beta Testers before public rollout.",
+      "url": "https://github.com/innovativesahil/maxnet/releases/download/v2.3.1-b1/maxnet-jidu6801-sysupgrade.bin",
+      "sha256": "3b111e498feb5fce53a42e0a017cd0c4191ed24700e73e013dd28940fdb7ff86",
+      "size": 38195499,
+      "itb_url": "https://github.com/innovativesahil/maxnet/releases/download/v2.3.1-b1/maxnet-jidu6801-initramfs.itb",
+      "itb_sha256": "ad36864ae1ee12e15a78c8852a5de9da79c901316f0055a3a2d8f1b99632bf9a"
     }
   ]
 }
