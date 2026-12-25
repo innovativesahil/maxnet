@@ -260,7 +260,7 @@ JSON
         6443) svc="K8s API" ;;
         6667) svc="IRC" ;;
         7000|7001) svc="Cassandra" ;;
-        7681) svc="TTYD Terminal" ;;
+        7681) svc="Terminal (disabled)" ;;
         8000|8008|8080|8081) svc="HTTP-Alt" ;;
         8443) svc="HTTPS-Alt" ;;
         8888) svc="Admin-Alt" ;;
@@ -423,7 +423,7 @@ ${PART}
 
   support_report)
     RPT_TMP="/tmp/maxnet_support_report.$$.txt"
-    MODEL_RAW=$(cat /tmp/sysinfo/model 2>/dev/null || uci -q get system.@system[0].hostname || echo "maxnet")
+    MODEL_RAW=$(cat /tmp/sysinfo/model 2>/dev/null || uci -q get system.@system[0].hostname || echo "home-router")
     BOARD_RAW=$(cat /tmp/sysinfo/board_name 2>/dev/null || echo "")
     COMPAT_RAW=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || echo "")
     CPU_RAW=$(grep -iE 'Hardware|model name|CPU' /proc/cpuinfo 2>/dev/null | tr '\n' ' ')
@@ -461,7 +461,7 @@ ${PART}
 
     {
         echo "========================================================================"
-        echo "MAXNET OS DEEP DIAGNOSTIC SUPPORT REPORT (SECRETS REDACTED)"
+        echo "OpenWrt OS DEEP DIAGNOSTIC SUPPORT REPORT (SECRETS REDACTED)"
         echo "Generated : $(date -u '+%Y-%m-%d %H:%M:%S UTC') (Local: $(date '+%Y-%m-%d %H:%M:%S'))"
         echo "Filename  : ${RPT_FILE}"
         echo "Device    : ${MODEL_RAW} (${BOARD_RAW})"

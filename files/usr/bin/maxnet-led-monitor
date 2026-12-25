@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET OS Intelligent Hardware Status LED Daemon
+# OpenWrt OS Intelligent Hardware Status LED Daemon
 # Red: Boot/Error | Blue Blink: Awaiting Uplink | Green: Internet Online
 
 CONF_FILE="/etc/maxnet_hardware.json"

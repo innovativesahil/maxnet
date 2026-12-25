@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET Universal Router Role & Mesh Transition Engine
+# OpenWrt Universal Router Role & Mesh Transition Engine
 # Supports ALL 6 Roles across Qualcomm IPQ95xx & MediaTek Filogic models:
 #   1) router    : Main Router (WAN, LAN, DHCP, NAT, Firewall, DNS, QoS, Mesh Controller)
 #   2) mesh_node : Mesh Node (Push Join, SSID Sync, 802.11r/k/v Roaming, Backhaul)
@@ -98,9 +98,9 @@ snapshot_router_backup_once() {
         return 0
     fi
     local old_ips old_ip old_mask old_ign old_wan_proto old_wan_dis
-    old_ips=$(uci -q get network.lan.ipaddr || echo "10.0.0.1")
+    old_ips=$(uci -q get network.lan.ipaddr || echo "192.168.100.1")
     old_ip=$(printf '%s\n' "$old_ips" | tr ' ' '\n' | grep -v '^10\.0\.0\.254' | head -n1 | cut -d/ -f1)
-    [ -z "$old_ip" ] && old_ip="10.0.0.1"
+    [ -z "$old_ip" ] && old_ip="192.168.100.1"
     old_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
     old_ign=$(uci -q get dhcp.lan.ignore || echo "0")
     old_wan_proto=$(uci -q get network.wan.proto || echo "dhcp")
@@ -186,7 +186,7 @@ apply_upstream_ip_config() {
         uci -q set "${CFG}.local.ap_static_ip=$s_ip"
     else
         local host_name
-        host_name=$(uci -q get system.@system[0].hostname || echo "MAXNET-NODE")
+        host_name=$(uci -q get system.@system[0].hostname || echo "home-router")
         uci -q delete network.lan.netmask
         uci -q set network.lan.proto='dhcp'
         uci -q set network.lan.hostname="$host_name"
@@ -215,8 +215,8 @@ apply_upstream_ip_config() {
 
 restore_lan_dhcp_server() {
     local restore_ip restore_mask
-    restore_ip=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
-    [ -z "$restore_ip" ] && restore_ip="10.0.0.1"
+    restore_ip=$(uci -q get "${CFG}.backup.lan_ip" || echo "192.168.100.1")
+    [ -z "$restore_ip" ] && restore_ip="192.168.100.1"
     restore_mask=$(uci -q get "${CFG}.backup.netmask" || echo "255.255.255.0")
     [ -z "$restore_mask" ] && restore_mask="255.255.255.0"
 

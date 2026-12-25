@@ -66,7 +66,7 @@ ensure_uhttpd_tls_cert() {
     if [ -z "$lan_ip" ]; then
         lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
     fi
-    [ -n "$lan_ip" ] || lan_ip="10.0.0.1"
+    [ -n "$lan_ip" ] || lan_ip="192.168.100.1"
 
     if [ ! -s "$crt" ] || [ ! -s "$key" ]; then
         need_gen=1
@@ -94,22 +94,22 @@ ensure_uhttpd_tls_cert() {
     fi
 
     if [ "$need_gen" -eq 0 ]; then
-        ln -sf "$crt" /www/maxnet-root-ca.crt 2>/dev/null || true
+        ln -sf "$crt" /www/openwrt-root-ca.crt 2>/dev/null || true
         return 0
     fi
 
-    san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip}"
+    san_list="DNS:openwrt.lan,DNS:openwrt.local,IP:${lan_ip}"
 
     rm -f "${crt}.tmp" "${key}.tmp"
     if command -v openssl >/dev/null 2>&1; then
         openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
-            -subj "/CN=maxnet.lan/O=MAXNET/C=IN" \
+            -subj "/CN=openwrt.lan/O=OpenWrt/C=IN" \
             -addext "subjectAltName=${san_list}" >/dev/null 2>&1 || \
         openssl req -x509 -newkey rsa:2048 -nodes -keyout "${key}.tmp" -out "${crt}.tmp" -days 3650 \
-            -subj "/CN=${lan_ip}/O=MAXNET/C=IN" >/dev/null 2>&1
+            -subj "/CN=${lan_ip}/O=OpenWrt/C=IN" >/dev/null 2>&1
     elif command -v px5g >/dev/null 2>&1; then
         px5g selfsigned -der -days 3650 -newkey rsa:2048 -keyout "${key}.tmp" -out "${crt}.tmp" \
-            -subj "/CN=${lan_ip}/O=MAXNET/C=IN" >/dev/null 2>&1 || true
+            -subj "/CN=${lan_ip}/O=OpenWrt/C=IN" >/dev/null 2>&1 || true
     fi
 
     if [ -s "${crt}.tmp" ] && [ -s "${key}.tmp" ]; then
@@ -117,7 +117,7 @@ ensure_uhttpd_tls_cert() {
         chmod 600 "${key}.tmp"
         mv -f "${crt}.tmp" "$crt"
         mv -f "${key}.tmp" "$key"
-        ln -sf "$crt" /www/maxnet-root-ca.crt 2>/dev/null || true
+        ln -sf "$crt" /www/openwrt-root-ca.crt 2>/dev/null || true
         return 0
     fi
     rm -f "${crt}.tmp" "${key}.tmp"
@@ -223,7 +223,7 @@ emit_dufs_state_json() {
     type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
     def_key=""
     [ -s /etc/maxnet_storage.key ] && def_key=$(tr -d '\r\n' < /etc/maxnet_storage.key 2>/dev/null)
-    rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "10.0.0.1")
+    rt_ip=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || echo "192.168.100.1")
     port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
     path_cfg=$(jq -r '.path // "/mnt/storage"' "$conf" 2>/dev/null || echo "/mnt/storage")
     case "$path_cfg" in
@@ -294,14 +294,6 @@ emit_dufs_state_json() {
             auth_url_v6="$url_v6"
         fi
     fi
-    local funnel_url="" funnel_active=false
-    if [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
-        . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
-        local f_json
-        f_json=$(emit_tailscale_funnel_active_only 2>/dev/null || echo '{}')
-        funnel_active=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
-        [ "$funnel_active" = "true" ] && funnel_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
-    fi
     jq -cn \
         --argjson enabled "$enabled_val" \
         --argjson running "$running_val" \
@@ -320,8 +312,6 @@ emit_dufs_state_json() {
         --arg quick_login_url "$quick_url" \
         --arg quick_login_url_v6 "$quick_url_v6" \
         --arg quick_token "$q_tok" \
-        --arg funnel_url "$funnel_url" \
-        --argjson funnel_active "$funnel_active" \
         --argjson drives "${drives_json:-[]}" \
         --argjson allow_upload "$allow_up" \
         --argjson allow_delete "$allow_del" \
@@ -331,90 +321,8 @@ emit_dufs_state_json() {
         --argjson has_auth "$has_auth" \
         --argjson allow_open "$allow_open" \
         --arg message "$msg" \
-        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,share_ipv6:$share_ipv6,url:$url,url_v6:$url_v6,auth_url:$auth_url,auth_url_v6:$auth_url_v6,quick_login_url:$quick_login_url,quick_login_url_v6:$quick_login_url_v6,quick_token:$quick_token,funnel_url:$funnel_url,funnel_active:$funnel_active,drives:$drives,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,share_ipv6:$share_ipv6,url:$url,url_v6:$url_v6,auth_url:$auth_url,auth_url_v6:$auth_url_v6,quick_login_url:$quick_login_url,quick_login_url_v6:$quick_login_url_v6,quick_token:$quick_token,drives:$drives,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
 }
-
-# ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
-if [ "$ACTION" = "export_keys" ]; then
-    KEY_FILE="/root/.android/adbkey"
-    PUB_FILE="/root/.android/adbkey.pub"
-    HAS_KEYS=false
-    KEY_DATA=""
-    PUB_DATA=""
-    if [ -f "$KEY_FILE" ]; then
-        HAS_KEYS=true
-        KEY_DATA=$(cat "$KEY_FILE" 2>/dev/null)
-        [ -f "$PUB_FILE" ] && PUB_DATA=$(cat "$PUB_FILE" 2>/dev/null)
-    fi
-
-    DEVS_JSON="[]"
-    if [ -s /tmp/usb_devices.json ]; then
-        DEVS_JSON=$(cat /tmp/usb_devices.json 2>/dev/null)
-    fi
-
-    jq -n \
-        --arg has "$HAS_KEYS" \
-        --arg key "$KEY_DATA" \
-        --arg pub "$PUB_DATA" \
-        --argjson devs "$DEVS_JSON" \
-        '{
-            status: "ok",
-            has_keys: ($has == "true"),
-            adbkey: $key,
-            adbkey_pub: $pub,
-            devices: $devs,
-            filename: "maxnet_adb_keys.adbmax"
-        }'
-    exit 0
-fi
-
-if [ "$ACTION" = "import_keys" ]; then
-    require_post_method
-    mkdir -p /root/.android
-    chmod 700 /root/.android
-
-    IN_KEY=""
-    IN_PUB=""
-    if [ -n "$POST_DATA" ]; then
-        IN_KEY=$(echo "$POST_DATA" | jq -r '.adbkey // empty' 2>/dev/null)
-        IN_PUB=$(echo "$POST_DATA" | jq -r '.adbkey_pub // empty' 2>/dev/null)
-        if [ -z "$IN_KEY" ] && echo "$POST_DATA" | grep -q 'PRIVATE KEY'; then
-            IN_KEY="$POST_DATA"
-        fi
-    fi
-
-    if [ -z "$IN_KEY" ]; then
-        echo '{"status": "error", "message": "Missing ADB private key content"}'
-        exit 0
-    fi
-
-    if ! echo "$IN_KEY" | grep -q 'BEGIN.*PRIVATE KEY'; then
-        echo '{"status": "error", "message": "Invalid ADB key format: Private key must contain -----BEGIN RSA PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----"}'
-        exit 0
-    fi
-
-    printf "%s\n" "$IN_KEY" > /root/.android/adbkey
-    chmod 600 /root/.android/adbkey
-
-    if [ -n "$IN_PUB" ]; then
-        printf "%s\n" "$IN_PUB" > /root/.android/adbkey.pub
-        chmod 644 /root/.android/adbkey.pub
-    fi
-
-    export HOME=/root
-    export ADB_VENDOR_KEYS=/root/.android
-    adb kill-server >/dev/null 2>&1
-    adb -a nodaemon server >/dev/null 2>&1 &
-    sleep 1
-
-    NEW_DEVS=$(adb devices 2>/dev/null | tail -n +2 | tr '\t' ' ' | grep -v '^$')
-    WORKING_COUNT=$(adb devices 2>/dev/null | awk '$2=="device"{print $1}' | grep -v '^$' | wc -l)
-    UNAUTH_COUNT=$(adb devices 2>/dev/null | awk '$2=="unauthorized"{print $1}' | grep -v '^$' | wc -l)
-    TOTAL_COUNT=$(adb devices 2>/dev/null | tail -n +2 | tr '\t' ' ' | grep -v '^$' | wc -l)
-
-    echo "{\"status\": \"ok\", \"working_devices\": $WORKING_COUNT, \"unauthorized_devices\": $UNAUTH_COUNT, \"total_devices\": $TOTAL_COUNT, \"message\": \"ADB keys imported successfully. $WORKING_COUNT device(s) now authorized and working.\", \"adb_devices\": \"$NEW_DEVS\"}"
-    exit 0
-fi
 
 # ==================== ACTION: SECURITY (GET / SET) ====================
 if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
@@ -668,13 +576,6 @@ emit_firewall_state_json() {
     pub6=$(type get_runtime_public_ipv6 >/dev/null 2>&1 && get_runtime_public_ipv6 || true)
     lan_v6_cnt=$(ip -6 neigh show dev br-lan 2>/dev/null | awk '!/FAILED|INCOMPLETE/ && $1 ~ /^[23][0-9a-f:]+/ {for(i=1;i<NF;i++) if($i=="lladdr"){m=tolower($(i+1)); if(!(m in seen)){seen[m]=1; c++}; break}} END{print c+0}')
     pidof tailscaled >/dev/null 2>&1 && ts_on=true || ts_on=false
-    local f_act=false f_url="" f_json=""
-    if [ "$ts_on" = "true" ] && [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
-        . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
-        f_json=$(emit_tailscale_funnel_active_only 2>/dev/null || echo '{}')
-        f_act=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
-        [ "$f_act" = "true" ] && f_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
-    fi
 
     jq -cn \
         --argjson spi_firewall "$spi_fw" \
@@ -693,10 +594,8 @@ emit_firewall_state_json() {
         --arg public_ipv6 "${pub6:-}" \
         --argjson lan_v6_clients_count "${lan_v6_cnt:-0}" \
         --argjson tailscale_online "$ts_on" \
-        --argjson funnel_active "$f_act" \
-        --arg funnel_url "$f_url" \
         --arg message "$msg" \
-        '{status:"ok",spi_firewall:$spi_firewall,syn_flood:$syn_flood,wan_ping_drop:$wan_ping_drop,brute_force:$brute_force,ipv6_native_p2p:$ipv6_native_p2p,ipv6_inbound_lan:$ipv6_inbound_lan,ipv6_ping_allow:$ipv6_ping_allow,storage_wan_v6:$storage_wan_v6,storage_port:$storage_port,flow_offloading:$flow_offloading,flow_offloading_hw:$flow_offloading_hw,op_mode:$op_mode,uplink_type:$uplink_type,public_ipv6:$public_ipv6,lan_v6_clients_count:$lan_v6_clients_count,tailscale_online:$tailscale_online,funnel_active:$funnel_active,funnel_url:$funnel_url} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",spi_firewall:$spi_firewall,syn_flood:$syn_flood,wan_ping_drop:$wan_ping_drop,brute_force:$brute_force,ipv6_native_p2p:$ipv6_native_p2p,ipv6_inbound_lan:$ipv6_inbound_lan,ipv6_ping_allow:$ipv6_ping_allow,storage_wan_v6:$storage_wan_v6,storage_port:$storage_port,flow_offloading:$flow_offloading,flow_offloading_hw:$flow_offloading_hw,op_mode:$op_mode,uplink_type:$uplink_type,public_ipv6:$public_ipv6,lan_v6_clients_count:$lan_v6_clients_count,tailscale_online:$tailscale_online} + (if $message != "" then {message:$message} else {} end)'
 }
 
 if [ "$ACTION" = "firewall_get" ]; then

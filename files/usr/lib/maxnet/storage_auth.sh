@@ -1,11 +1,11 @@
 #!/bin/sh
-# MAXNET Storage Security & Default Credential Manager
+# OpenWrt Storage Security & Default Credential Manager
 # Generates a per-device random default password (stored 0600) so Dufs (:5000)
 # and Samba (SMB) go live automatically AND securely on USB drive plug-in.
 
 STORAGE_KEY_FILE="/etc/maxnet_storage.key"
 DUFS_CONF_FILE="/etc/dufs.json"
-DEFAULT_STORAGE_USER="maxnet"
+DEFAULT_STORAGE_USER="openwrt"
 
 generate_storage_secret() {
     local secret="" attempts=0
@@ -35,7 +35,7 @@ ensure_storage_system_user() {
     local uname="${1:-$DEFAULT_STORAGE_USER}"
     [ -n "$uname" ] || uname="$DEFAULT_STORAGE_USER"
     if ! grep -q "^${uname}:" /etc/passwd 2>/dev/null; then
-        echo "${uname}:x:1000:1000:MAXNET Storage:/mnt/pendrive:/bin/false" >> /etc/passwd
+        echo "${uname}:x:1000:1000:OpenWrt Storage:/mnt/pendrive:/bin/false" >> /etc/passwd
     fi
 }
 

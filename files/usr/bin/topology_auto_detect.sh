@@ -1,5 +1,5 @@
 #!/bin/sh
-# Real-evidence network topology auto-detection engine for MAXNET Gateway
+# Real-evidence network topology auto-detection engine for OpenWrt Gateway
 # Supports --ram-only (atomic write to /tmp/topology_tree.json, zero flash wear)
 # and --probe (active LAN NetBIOS/mDNS + ICMP + HTTP probe on explicit scan)
 
@@ -33,11 +33,11 @@ fi
 LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
 [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+[ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
 LAN_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]')
 [ -z "$LAN_MAC" ] && LAN_MAC="00:00:00:00:00:00"
-HOST_NAME=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-[ -z "$HOST_NAME" ] && HOST_NAME="MAXNET"
+HOST_NAME=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
+[ -z "$HOST_NAME" ] && HOST_NAME="OpenWrt"
 
 TMP_DIR="/tmp/topo_scan_$$"
 mkdir -p "$TMP_DIR"
@@ -70,7 +70,7 @@ case "$OP_MODE" in
   *) OP_MODE="router" ;;
 esac
 
-# Read MAXNET Peers from RAM cache first (zero TCP overhead on background rebuilds)
+# Read OpenWrt Peers from RAM cache first (zero TCP overhead on background rebuilds)
 if [ "$RAM_ONLY" -eq 1 ] && [ -s /tmp/maxnet_mesh_peers_cache.json ] && jq -e '.devices | type == "array"' /tmp/maxnet_mesh_peers_cache.json >/dev/null 2>&1; then
   cp -f /tmp/maxnet_mesh_peers_cache.json "$MESH_TMP"
 else
@@ -78,7 +78,7 @@ else
   jq -e '.devices | type == "array"' "$MESH_TMP" >/dev/null 2>&1 || echo '{"devices":[]}' > "$MESH_TMP"
 fi
 
-# Extract all MACs & IPs owned downstream by remote MAXNET Peers (wireless stations + non-uplink wired clients)
+# Extract all MACs & IPs owned downstream by remote OpenWrt Peers (wireless stations + non-uplink wired clients)
 AP_OWNED_IPS_FILE="$TMP_DIR/ap_owned_ips.txt"
 > "$AP_OWNED_IPS_FILE"
 jq -r '.devices[]? | select((.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and .online == true) | .telemetry.wifi_stations[]? | (.mac // "" | ascii_downcase)' "$MESH_TMP" 2>/dev/null | sort -u > "$AP_WIFI_MACS_FILE"
@@ -96,14 +96,14 @@ jq -r --arg self_mac "$LAN_MAC" '
   [
     (.device_id | ascii_downcase),
     (.telemetry.lan_ip // .ip // ""),
-    (.telemetry.hostname // .hostname // "MAXNET-NODE"),
+    (.telemetry.hostname // .hostname // "home-router"),
     (if .online == true then "1" else "0" end),
     (.mode // "mesh_node"),
     ((.sta_macs // .telemetry.sta_macs // []) | map(ascii_downcase) | join(","))
   ] | @tsv' "$MESH_TMP" 2>/dev/null > "$MESH_TSV_TMP"
 jq -r '.nodes // {} | to_entries[] | [(.key | ascii_downcase), (.value.role // ""), ((.value.role_cnt // 1)|tostring), ((.value.last_seen // 0)|tostring)] | @tsv' "$HIST_FILE" 2>/dev/null > "$HIST_TSV_TMP"
 
-awk -F'\t' '$2 != "" { printf "%s %s %s\n", $1, $2, ($3 == "" ? "MAXNET-NODE" : $3) }' "$MESH_TSV_TMP" >> "$CAND_FILE"
+awk -F'\t' '$2 != "" { printf "%s %s %s\n", $1, $2, ($3 == "" ? "home-router" : $3) }' "$MESH_TSV_TMP" >> "$CAND_FILE"
 
 # 2. Bridge FDB + physical LAN1..LAN4 link speed/carrier
 brctl showmacs br-lan 2>/dev/null | awk '$3 == "no" { m=tolower($2); a=$4+0; if (!(m in best) || a < age[m]) { best[m]=$1; age[m]=a; } } END { for (m in best) printf "%s %s %.2f\n", best[m], m, age[m] }' > "$PORT_MACS_FILE"
@@ -293,7 +293,7 @@ while read -r mac ip name; do
   [ -z "$ip" ] || [ -z "$mac" ] && continue
   [ "$ip" = "$LAN_IP" ] && continue
 
-  # Exclude every remote MAXNET Peer wireless station and downstream wired host so they render ONLY under their owning peer router
+  # Exclude every remote OpenWrt Peer wireless station and downstream wired host so they render ONLY under their owning peer router
   if grep -qxF "$mac" "$AP_OWNED_MACS_FILE" 2>/dev/null; then
     continue
   fi
@@ -619,7 +619,7 @@ FINAL_JSON=$(jq -n \
           status: "online",
           band: (.band // "5 GHz"),
           signal: (.signal_dbm // -65),
-          linkSpeed: (.tx_bitrate // "866 Mbps")
+          linkSpeed: (.tx_bitrate // .link_speed // "Auto")
         }
       ))
     end;
@@ -687,7 +687,7 @@ FINAL_JSON=$(jq -n \
       uplinkPort: $uplink_id
     };
 
-  # Recursive builder for any MAXNET Mesh Node / AP using its self-reported local_topology
+  # Recursive builder for any OpenWrt Mesh Node / AP using its self-reported local_topology
   def build_mesh_node($ap; $uplink_id; $depth; $seen_ids; $fallback_name; $fallback_ip; $fallback_mac; $fallback_online):
     (($ap.device_id // $fallback_mac // "") | ascii_downcase) as $ap_mac |
     (($ap_mac | split(":") | join(""))) as $ap_slug |
@@ -836,7 +836,7 @@ FINAL_JSON=$(jq -n \
            # Append any remaining non-mesh sibling hosts physically sharing a dumb switch trunk on this LAN port
            ($devs | map(select(.mac != $rtr_dev.mac and (find_mesh_ap(.) == null or ((find_mesh_ap(.).device_id | ascii_downcase) != ($head_ap.device_id | ascii_downcase)))))) as $extra_devs |
            if ($extra_devs | length) == 0 then
-             { id: $p_id, label: $p_label, role: "node", link_up: ($hw.link_up // true), speed_mbps: ($hw.speed_mbps // 1000), child: $mesh_node }
+             { id: $p_id, label: $p_label, role: "node", link_up: ($hw.link_up // true), speed_mbps: ($hw.speed_mbps // 0), child: $mesh_node }
            else
              # Combine into an unmanaged trunk switch with Mesh Node + siblings
              {
@@ -844,7 +844,7 @@ FINAL_JSON=$(jq -n \
                label: $p_label,
                role: "node",
                link_up: ($hw.link_up // true),
-               speed_mbps: ($hw.speed_mbps // 1000),
+               speed_mbps: ($hw.speed_mbps // 0),
                child: {
                  id: ("trunk-" + ($p_id | split("-")[1])),
                  type: "switch",
@@ -880,7 +880,7 @@ FINAL_JSON=$(jq -n \
              label: $p_label,
              role: "node",
              link_up: ($hw.link_up // true),
-             speed_mbps: ($hw.speed_mbps // 1000),
+             speed_mbps: ($hw.speed_mbps // 0),
              child: {
                id: ("node-" + ($p_id | split("-")[1]) + "-" + ($rtr_dev.mac | split(":") | join(""))),
                type: (if $rtr_dev.is_maxnet_ap == true then "mesh_node" else "ap" end),
@@ -914,7 +914,7 @@ FINAL_JSON=$(jq -n \
                    vendor: (.vendor // ""),
                    status: "online",
                    band: "5GHz",
-                   linkSpeed: "866 Mbps"
+                   linkSpeed: (.link_speed // "Auto")
                  }))
              }
            }
@@ -926,7 +926,7 @@ FINAL_JSON=$(jq -n \
            label: $p_label,
            role: (if ($single_dev.is_maxnet_ap == true or find_mesh_ap($single_dev) != null) then "node" else "device" end),
            link_up: ($hw.link_up // true),
-           speed_mbps: ($hw.speed_mbps // 1000),
+           speed_mbps: ($hw.speed_mbps // 0),
            child: build_sub_child($single_dev; $p_id)
          }
        end)
@@ -948,7 +948,7 @@ FINAL_JSON=$(jq -n \
 
   ([ $wired_root_ports[] | collect_tree_macs(.child) ] | flatten | map(select(. != "")) | unique) as $placed_macs |
 
-  # Include any wireless-backhaul online MAXNET Peers (Repeater, Mesh Node, AP, WISP) not yet attached on Ethernet ports
+  # Include any wireless-backhaul online OpenWrt Peers (Repeater, Mesh Node, AP, WISP) not yet attached on Ethernet ports
   ([ $mesh_aps[]? | select(.online == true and ((.telemetry.backhaul.type // .backhaul.type // "") == "wifi")) |
      ((.device_id // "" | ascii_downcase) as $wid | select($wid != "" and ($placed_macs | index($wid)) == null))
    ] | to_entries | map(
@@ -962,8 +962,8 @@ FINAL_JSON=$(jq -n \
        role: "node",
        link_type: "wifi_backhaul",
        link_up: true,
-       speed_mbps: ($wap.telemetry.backhaul.link_mbps // $wap.backhaul.link_mbps // 866),
-       child: build_mesh_node($wap; $wpid; 1; [$lan_mac]; ($wap.hostname // "MAXNET Node"); ($wap.telemetry.lan_ip // $wap.ip // ""); $wap.device_id; true)
+       speed_mbps: ($wap.telemetry.backhaul.link_mbps // $wap.backhaul.link_mbps // 0),
+       child: build_mesh_node($wap; $wpid; 1; [$lan_mac]; ($wap.hostname // "home-router"); ($wap.telemetry.lan_ip // $wap.ip // ""); $wap.device_id; true)
      }
    )) as $wifi_mesh_ports |
 
@@ -1011,7 +1011,7 @@ FINAL_JSON=$(jq -n \
           status: "online",
           confidence: .confidence,
           band: "WiFi",
-          linkSpeed: "144 Mbps"
+          linkSpeed: (.link_speed // "Auto")
         }))
     }
   }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Shared IPv4, Subnet Mask, Gateway & DNS Validation Helpers
+# OpenWrt Shared IPv4, Subnet Mask, Gateway & DNS Validation Helpers
 
 is_valid_ipv4_syntax() {
     printf '%s' "$1" | awk -F. '

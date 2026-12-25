@@ -8,7 +8,7 @@ Specialized build: USB 3.0 High-Speed Mobile Tethering + ADB + LAN + Port 80 Web
 import sys
 import argparse
 
-parser = argparse.ArgumentParser(description="Generate OpenWrt .config for MAXNET Router OS")
+parser = argparse.ArgumentParser(description="Generate OpenWrt .config for OpenWrt Router OS")
 parser.add_argument("output", nargs="?", default=".config", help="Output .config path")
 parser.add_argument("--target", choices=["qualcommbe", "mediatek"], default="qualcommbe", help="Hardware SoC target")
 args = parser.parse_args()
@@ -66,8 +66,6 @@ common_packages = [
     "CONFIG_PACKAGE_samba4-libs=y",
     "CONFIG_PACKAGE_samba4-utils=y",
 
-    # Android Debug Bridge (ADB)
-    "CONFIG_PACKAGE_adb=y",
 
     # Tailscale WireGuard Mesh VPN
     "CONFIG_PACKAGE_tailscale=y",
@@ -85,10 +83,8 @@ common_packages = [
     "CONFIG_PACKAGE_tc-tiny=y",
     "CONFIG_PACKAGE_ip-full=y",
 
-    # Lightweight Web Monitor (Port 80 Dashboard) & Terminal
+    # Lightweight Web Monitor (Port 80 Dashboard)
     "CONFIG_PACKAGE_uhttpd=y",
-    "CONFIG_PACKAGE_ttyd=y",
-    "CONFIG_PACKAGE_libwebsockets-full=y",
 
     # JSON processing & CLI utilities
     "CONFIG_PACKAGE_jq=y",

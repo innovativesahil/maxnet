@@ -23,7 +23,7 @@ def update_seen(repo_path, event_name="activity", actor="ohhmax", version=""):
         "latest_version": version or "v2.2.54",
         "status": "success",
         "details": {
-            "engine": "MAXNET Universal Engine",
+            "engine": "OpenWrt Universal Engine",
             "target_models": 11
         }
     }

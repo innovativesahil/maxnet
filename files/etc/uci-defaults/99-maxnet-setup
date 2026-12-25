@@ -13,8 +13,8 @@ esac
 
 # Set system hostname and timezone (preserve user hostname if already customized)
 cur_host=$(uci -q get system.@system[0].hostname)
-if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
-	uci set system.@system[0].hostname="MAXNET"
+if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ] || [ "$cur_host" = "MAXNET" ]; then
+	uci set system.@system[0].hostname="home-router"
 fi
 cur_tz=$(uci -q get system.@system[0].timezone)
 if [ -z "$cur_tz" ] || [ "$cur_tz" = "UTC" ]; then
@@ -29,19 +29,19 @@ else
 fi
 uci commit system
 
-# Configure LAN IP to 10.0.0.1 (/24 default; user can widen subnet/DHCP pool anytime in Settings)
+# Configure LAN IP to 192.168.100.1 (/24 default; user can widen subnet/DHCP pool anytime in Settings)
 cur_lan=$(uci -q get network.lan.ipaddr)
 cur_proto=$(uci -q get network.lan.proto || echo "static")
 if [ -z "$cur_lan" ] || [ "$cur_lan" = "192.168.1.1" ]; then
-	uci set network.lan.ipaddr="10.0.0.1"
+	uci set network.lan.ipaddr="192.168.100.1"
 	uci set network.lan.netmask="255.255.255.0"
 elif [ "$cur_proto" = "dhcp" ]; then
 	# DHCP roles (Mesh Node / AP / Bridge) must not carry stale static LAN IP lists
 	uci -q delete network.lan.ipaddr 2>/dev/null || true
 else
 	# Strip legacy secondary 10.0.0.254 alias so Main Router never impersonates a second host on LAN
-	non_alias_ip=$(printf '%s\n' $cur_lan | grep -vE '^10\.0\.0\.254(/24)?$' | head -n 1)
-	if [ -n "$non_alias_ip" ] && printf ' %s ' "$cur_lan" | grep -qE ' 10\.0\.0\.254(/24)? '; then
+	non_alias_ip=$(printf '%s\n' $cur_lan | grep -vE '^(10\.0\.0\.254|192\.168\.100\.254)(/24)?$' | head -n 1)
+	if [ -n "$non_alias_ip" ] && printf ' %s ' "$cur_lan" | grep -qE ' (10\.0\.0\.254|192\.168\.100\.254)(/24)? '; then
 		uci -q del_list network.lan.ipaddr="10.0.0.254/24" 2>/dev/null || true
 		uci -q del_list network.lan.ipaddr="10.0.0.254" 2>/dev/null || true
 		ip addr del "10.0.0.254/24" dev br-lan 2>/dev/null || true
@@ -50,7 +50,7 @@ fi
 uci set network.@globals[0].packet_steering="2"
 uci set network.@globals[0].steering_flows="16384"
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-# Remove stale hardcoded 10.0.0.1 / 1.1.1.1 DHCP options if LAN IP differs or defaults were injected
+# Remove stale hardcoded 192.168.100.1 / 1.1.1.1 DHCP options if LAN IP differs or defaults were injected
 _cur_lan_ip=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
 _cur_dhcp_opts=$(uci -q get dhcp.lan.dhcp_option 2>/dev/null || true)
 if [ -n "$_cur_lan_ip" ] && [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; then
@@ -114,12 +114,6 @@ grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_nam
 if [ -f /usr/lib/maxnet/wifi_defaults.sh ]; then
 	. /usr/lib/maxnet/wifi_defaults.sh
 	apply_maxnet_wifi_defaults || true
-fi
-
-# Restrict Dropbear SSH & ttyd Web Terminal strictly to LAN interface
-if uci -q get ttyd.@ttyd[0] >/dev/null 2>&1; then
-	uci set ttyd.@ttyd[0].interface="@lan"
-	uci commit ttyd 2>/dev/null || true
 fi
 
 # Ensure kmodloader /etc/modules.conf preserves hardware offload parameters across sysupgrades
@@ -217,7 +211,7 @@ if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s
 	fi
 fi
 
-# Restrict Dropbear SSH & ttyd Web Terminal to LAN unless running as Repeater
+# Restrict Dropbear SSH strictly to LAN unless running as Repeater
 if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "repeater" ]; then
 	for _dbsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
 		uci -q delete "dropbear.${_dbsec}.Interface" 2>/dev/null || true
@@ -289,13 +283,6 @@ if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
 fi
 uci commit firewall 2>/dev/null || true
 
-# Ensure adb is the native ELF binary (never wrap in shell script to prevent daemon ACK failure)
-if [ -f /usr/bin/adb.real ]; then
-	mv -f /usr/bin/adb.real /usr/bin/adb
-	chmod 755 /usr/bin/adb
-fi
-rm -f /usr/bin/adb-wrapper
-
 # Enable USB Tethering Watchdog Service
 [ -x /etc/init.d/usb_tether_watchdog ] && /etc/init.d/usb_tether_watchdog enable && /etc/init.d/usb_tether_watchdog start
 
@@ -305,23 +292,23 @@ rm -f /usr/bin/adb-wrapper
 # Generate per-device TLS certificate and key with SAN matching runtime LAN IP if absent
 if [ ! -s /etc/uhttpd.key ] || [ ! -s /etc/uhttpd.crt ]; then
 	_cert_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
-	[ -n "$_cert_ip" ] || _cert_ip="10.0.0.1"
-	_cert_san="DNS:maxnet.lan,DNS:maxnet.local,IP:${_cert_ip}"
+	[ -n "$_cert_ip" ] || _cert_ip="192.168.100.1"
+	_cert_san="DNS:home-router.lan,DNS:home-router.local,DNS:openwrt.lan,DNS:openwrt.local,IP:${_cert_ip}"
 	if command -v openssl >/dev/null 2>&1; then
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
-			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=maxnet.lan" \
+			-subj "/C=IN/ST=GJ/L=OpenWrt/O=OpenWrt/CN=home-router.lan" \
 			-addext "subjectAltName=${_cert_san}" 2>/dev/null || \
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
-			-subj "/C=IN/ST=GJ/L=MAXNET/O=MAXNET Enterprise/CN=${_cert_ip}" 2>/dev/null || true
+			-subj "/C=IN/ST=GJ/L=OpenWrt/O=OpenWrt/CN=${_cert_ip}" 2>/dev/null || true
 	elif command -v uhttpd-gencert >/dev/null 2>&1; then
-		uhttpd-gencert -d 3650 -D MAXNET -L "MAXNET Router"
+		uhttpd-gencert -d 3650 -D OpenWrt -L "OpenWrt Router"
 	fi
 	chmod 600 /etc/uhttpd.key 2>/dev/null || true
 	chmod 644 /etc/uhttpd.crt 2>/dev/null || true
 fi
-[ -s /etc/uhttpd.crt ] && ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
+[ -s /etc/uhttpd.crt ] && ln -sf /etc/uhttpd.crt /www/openwrt-root-ca.crt 2>/dev/null || true
 
 # Enable HTTPS + safe HTTP->HTTPS redirect by default
 if [ ! -f /etc/maxnet_security.json ]; then
@@ -330,23 +317,9 @@ if [ ! -f /etc/maxnet_security.json ]; then
 SEC
 fi
 
-# Generate per-device Android ADB key if absent or invalid
-mkdir -p /root/.android
-chmod 700 /root/.android 2>/dev/null || true
-if [ ! -s /root/.android/adbkey ] || ! grep -q 'BEGIN.*PRIVATE KEY' /root/.android/adbkey 2>/dev/null; then
-	rm -f /root/.android/adbkey /root/.android/adbkey.pub
-	export HOME=/root
-	export ADB_VENDOR_KEYS=/root/.android
-	if [ -x /usr/bin/adb.real ]; then
-		/usr/bin/adb.real start-server >/dev/null 2>&1 || true
-		/usr/bin/adb.real kill-server >/dev/null 2>&1 || true
-	elif command -v adb >/dev/null 2>&1; then
-		adb start-server >/dev/null 2>&1 || true
-		adb kill-server >/dev/null 2>&1 || true
-	fi
-	chmod 600 /root/.android/adbkey 2>/dev/null || true
-	chmod 644 /root/.android/adbkey.pub 2>/dev/null || true
-fi
+# Extend CGI script timeout so package installs/repo syncs do not get killed by uhttpd
+uci -q set uhttpd.main.script_timeout="600"
+uci commit uhttpd 2>/dev/null || true
 
 # Enable uhttpd web monitor on port 80
 [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd enable && /etc/init.d/uhttpd restart
@@ -354,14 +327,11 @@ fi
 # Remove legacy/broken netifd relay.sh handler that causes repeater_bridge respawn loops; /etc/init.d/relayd runs natively via procd.
 rm -f /lib/netifd/proto/relay.sh 2>/dev/null || true
 
-# Ensure executable bits on MAXNET daemons, hotplug hooks, helpers, and CGI handlers
+# Ensure executable bits on OpenWrt daemons, hotplug hooks, helpers, and CGI handlers
 chmod +x /etc/init.d/dufs /etc/init.d/maxnet* /etc/init.d/relayd /etc/hotplug.d/block/* /etc/hotplug.d/firmware/* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* /www/cgi-bin/* 2>/dev/null || true
 
-# Ensure legacy unauthenticated ttyd daemon stays disabled; MAXNET serves authenticated PTY terminal via maxnet_wsd
-[ -x /etc/init.d/ttyd ] && /etc/init.d/ttyd disable 2>/dev/null && /etc/init.d/ttyd stop 2>/dev/null || true
-
-# Enable MAXNET Core Background Daemons & Services (On-demand SMB/Storage, Zero Idle Bloat)
-for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_alert_monitor maxnet_health_watchdog maxnet_wsd phone_telemetry; do
+# Enable OpenWrt Core Background Daemons & Services (On-demand SMB/Storage, Zero Idle Bloat)
+for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_health_watchdog maxnet_wsd; do
 	[ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" enable 2>/dev/null && /etc/init.d/"$s" start 2>/dev/null || true
 done
 

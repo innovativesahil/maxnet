@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Repeater High-Speed Uplink, IPv6 NDP & Datapath Runtime Optimizer
+# OpenWrt Repeater High-Speed Uplink, IPv6 NDP & Datapath Runtime Optimizer
 case "$INTERFACE" in
     wwan|wwan6) ;;
     *) [ "${1:-}" = "--force" ] || exit 0 ;;

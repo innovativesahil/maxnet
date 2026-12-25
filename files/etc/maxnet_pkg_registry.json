@@ -6,7 +6,6 @@
     "samba4-libs",
     "samba4-utils",
     "dufs",
-    "adb",
     "rp-pppoe-server",
     "rp-pppoe-common",
     "ppp",
@@ -21,7 +20,6 @@
     "sqm-scripts",
     "ubi-utils",
     "ustp",
-    "ttyd",
     "wsdd2",
     "zram-swap",
     "bridger",
@@ -77,7 +75,6 @@
     "log",
     "maxnet-scheduled-reboot",
     "maxnet-tune",
-    "maxnet_alert_monitor",
     "maxnet_devices",
     "maxnet_health_watchdog",
     "maxnet_ota_guard",
@@ -88,7 +85,6 @@
     "odhcpd",
     "openssl",
     "packet_steering",
-    "phone_telemetry",
     "pppoe-server",
     "radius",
     "relayd",
@@ -100,7 +96,6 @@
     "system",
     "tailscale",
     "trafficd",
-    "ttyd",
     "ubihealthd",
     "uhttpd",
     "umount",
@@ -120,7 +115,11 @@
       "uci_package": "transmission",
       "default_port": 9091,
       "web_ui_path": "/transmission/web/",
-      "capabilities": ["service_control", "web_ui", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "web_ui",
+        "config_uci"
+      ]
     },
     "transmission-web": {
       "merge_into": "transmission"
@@ -134,8 +133,15 @@
       "category": "vpn",
       "init_script": "cloudflared",
       "uci_package": "cloudflared",
-      "config_files": ["/etc/cloudflared/config.yml", "/etc/config/cloudflared"],
-      "capabilities": ["service_control", "vpn_tunnel", "config_file"]
+      "config_files": [
+        "/etc/cloudflared/config.yml",
+        "/etc/config/cloudflared"
+      ],
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
     },
     "wireguard-tools": {
       "id": "wireguard",
@@ -144,7 +150,11 @@
       "uci_package": "network",
       "vpn_proto": "wireguard",
       "vpn_interface_prefix": "wg",
-      "capabilities": ["vpn_proto", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "vpn_proto",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "luci-proto-wireguard": {
       "merge_into": "wireguard"
@@ -156,7 +166,11 @@
       "init_script": "openvpn",
       "uci_package": "openvpn",
       "vpn_interface_prefix": "tun",
-      "capabilities": ["service_control", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "openvpn-mbedtls": {
       "id": "openvpn",
@@ -165,7 +179,11 @@
       "init_script": "openvpn",
       "uci_package": "openvpn",
       "vpn_interface_prefix": "tun",
-      "capabilities": ["service_control", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "zerotier": {
       "id": "zerotier",
@@ -174,7 +192,11 @@
       "init_script": "zerotier",
       "uci_package": "zerotier",
       "vpn_interface_prefix": "zt",
-      "capabilities": ["service_control", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "sing-box": {
       "id": "sing-box",
@@ -182,8 +204,15 @@
       "category": "vpn",
       "init_script": "sing-box",
       "uci_package": "sing-box",
-      "config_files": ["/etc/sing-box/config.json", "/etc/config/sing-box"],
-      "capabilities": ["service_control", "vpn_tunnel", "config_file"]
+      "config_files": [
+        "/etc/sing-box/config.json",
+        "/etc/config/sing-box"
+      ],
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
     },
     "xray-core": {
       "id": "xray",
@@ -191,7 +220,11 @@
       "category": "vpn",
       "init_script": "xray",
       "uci_package": "xray",
-      "capabilities": ["service_control", "vpn_tunnel", "config_file"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
     },
     "strongswan": {
       "id": "ipsec",
@@ -199,7 +232,11 @@
       "category": "vpn",
       "init_script": "ipsec",
       "uci_package": "ipsec",
-      "capabilities": ["service_control", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "adguardhome": {
       "id": "adguardhome",
@@ -209,7 +246,12 @@
       "uci_package": "adguardhome",
       "default_port": 3000,
       "web_ui_path": "/",
-      "capabilities": ["service_control", "web_ui", "dns_filter", "config_file"]
+      "capabilities": [
+        "service_control",
+        "web_ui",
+        "dns_filter",
+        "config_file"
+      ]
     },
     "aria2": {
       "id": "aria2",
@@ -218,7 +260,10 @@
       "init_script": "aria2",
       "uci_package": "aria2",
       "default_port": 6800,
-      "capabilities": ["service_control", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "config_uci"
+      ]
     },
     "stubby": {
       "id": "stubby",
@@ -226,7 +271,11 @@
       "category": "service",
       "init_script": "stubby",
       "uci_package": "stubby",
-      "capabilities": ["service_control", "dns_privacy", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "dns_privacy",
+        "config_uci"
+      ]
     },
     "https-dns-proxy": {
       "id": "https-dns-proxy",
@@ -234,7 +283,11 @@
       "category": "service",
       "init_script": "https-dns-proxy",
       "uci_package": "https-dns-proxy",
-      "capabilities": ["service_control", "dns_privacy", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "dns_privacy",
+        "config_uci"
+      ]
     },
     "nginx": {
       "id": "nginx",
@@ -242,7 +295,11 @@
       "category": "service",
       "init_script": "nginx",
       "uci_package": "nginx",
-      "capabilities": ["service_control", "web_server", "config_file"]
+      "capabilities": [
+        "service_control",
+        "web_server",
+        "config_file"
+      ]
     },
     "caddy": {
       "id": "caddy",
@@ -250,7 +307,11 @@
       "category": "service",
       "init_script": "caddy",
       "uci_package": "caddy",
-      "capabilities": ["service_control", "web_server", "config_file"]
+      "capabilities": [
+        "service_control",
+        "web_server",
+        "config_file"
+      ]
     },
     "haproxy": {
       "id": "haproxy",
@@ -258,7 +319,10 @@
       "category": "service",
       "init_script": "haproxy",
       "uci_package": "haproxy",
-      "capabilities": ["service_control", "config_file"]
+      "capabilities": [
+        "service_control",
+        "config_file"
+      ]
     },
     "frpc": {
       "id": "frpc",
@@ -266,7 +330,11 @@
       "category": "vpn",
       "init_script": "frpc",
       "uci_package": "frpc",
-      "capabilities": ["service_control", "vpn_tunnel", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_uci"
+      ]
     },
     "frps": {
       "id": "frps",
@@ -274,7 +342,10 @@
       "category": "service",
       "init_script": "frps",
       "uci_package": "frps",
-      "capabilities": ["service_control", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "config_uci"
+      ]
     },
     "miniupnpd": {
       "id": "miniupnpd",
@@ -282,7 +353,10 @@
       "category": "network",
       "init_script": "miniupnpd",
       "uci_package": "upnpd",
-      "capabilities": ["service_control", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "config_uci"
+      ]
     },
     "miniupnpd-nftables": {
       "id": "miniupnpd",
@@ -290,7 +364,10 @@
       "category": "network",
       "init_script": "miniupnpd",
       "uci_package": "upnpd",
-      "capabilities": ["service_control", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "config_uci"
+      ]
     },
     "ddns-scripts": {
       "id": "ddns",
@@ -298,7 +375,10 @@
       "category": "network",
       "init_script": "ddns",
       "uci_package": "ddns",
-      "capabilities": ["service_control", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "config_uci"
+      ]
     },
     "vnstat2": {
       "id": "vnstat",
@@ -306,7 +386,11 @@
       "category": "service",
       "init_script": "vnstat",
       "uci_package": "vnstat",
-      "capabilities": ["service_control", "cli_tool", "config_uci"]
+      "capabilities": [
+        "service_control",
+        "cli_tool",
+        "config_uci"
+      ]
     },
     "tor": {
       "id": "tor",
@@ -314,31 +398,43 @@
       "category": "vpn",
       "init_script": "tor",
       "uci_package": "tor",
-      "capabilities": ["service_control", "vpn_tunnel", "config_file"]
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
     },
     "iperf3": {
       "id": "iperf3",
       "name": "iPerf3 Bandwidth Tool",
       "category": "tool",
-      "capabilities": ["cli_tool"]
+      "capabilities": [
+        "cli_tool"
+      ]
     },
     "htop": {
       "id": "htop",
       "name": "htop Process Viewer",
       "category": "tool",
-      "capabilities": ["cli_tool"]
+      "capabilities": [
+        "cli_tool"
+      ]
     },
     "nano": {
       "id": "nano",
       "name": "Nano Text Editor",
       "category": "tool",
-      "capabilities": ["cli_tool"]
+      "capabilities": [
+        "cli_tool"
+      ]
     },
     "tcpdump": {
       "id": "tcpdump",
       "name": "tcpdump Packet Capture",
       "category": "tool",
-      "capabilities": ["cli_tool"]
+      "capabilities": [
+        "cli_tool"
+      ]
     }
   }
 }

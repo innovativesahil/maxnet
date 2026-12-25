@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET WAN Port Auto-Detection & WAN-as-LAN Bridge Manager
+# OpenWrt WAN Port Auto-Detection & WAN-as-LAN Bridge Manager
 [ "$DEVICENAME" = "wan" -o "$INTERFACE" = "wan" ] || exit 0
 
 if [ "$ACTION" = "add" ] || [ "$ACTION" = "change" ]; then

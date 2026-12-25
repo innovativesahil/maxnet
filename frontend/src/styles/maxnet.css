@@ -1,5 +1,5 @@
 /* ==============================================================================
-   MAXNET CYBERNETIC DESIGN SYSTEM - CORE VARIABLES
+   OpenWrt CYBERNETIC DESIGN SYSTEM - CORE VARIABLES
    Author: Mahendra Mali (Max) | 2026
    ============================================================================== */
 :root {
@@ -106,7 +106,7 @@ body[data-theme="light"] {
 
 
 /* ==============================================================================
-   MAXNET CYBERNETIC DESIGN SYSTEM - BASE & VIEWPORT RESETS
+   OpenWrt CYBERNETIC DESIGN SYSTEM - BASE & VIEWPORT RESETS
    Seamless theme transition without dark scroll bleed in Light/Dark mode
    ============================================================================== */
 *, *::before, *::after {
@@ -269,7 +269,7 @@ body[data-theme="dark"] {
 
 
 /* ==============================================================================
-   MAXNET CYBERNETIC DESIGN SYSTEM - CORE VARIABLES
+   OpenWrt CYBERNETIC DESIGN SYSTEM - CORE VARIABLES
    Author: Mahendra Mali (Max) | 2026
    ============================================================================== */
 :root {
@@ -376,7 +376,7 @@ body[data-theme="light"] {
 
 
 /* ==============================================================================
-   MAXNET CYBERNETIC DESIGN SYSTEM - BASE & VIEWPORT RESETS
+   OpenWrt CYBERNETIC DESIGN SYSTEM - BASE & VIEWPORT RESETS
    Seamless theme transition without dark scroll bleed in Light/Dark mode
    ============================================================================== */
 *, *::before, *::after {
@@ -539,7 +539,7 @@ body[data-theme="dark"] {
 
 
     /* ==========================================================================
-       MAXNET CYBERNETIC DESIGN SYSTEM (MAXHIVE LUXURY PORTFOLIO INSP)
+       OpenWrt CYBERNETIC DESIGN SYSTEM (MAXHIVE LUXURY PORTFOLIO INSP)
        Author: Mahendra Mali (Max) | 2026
        ========================================================================== */
     :root {
@@ -6509,7 +6509,7 @@ body[data-theme="dark"] {
       display: block;
     }
 
-    /* MAXNET ROUTER-M BRAND & ANIMATIONS */
+    /* OpenWrt ROUTER-M BRAND & ANIMATIONS */
     .maxnet-router-mark {
       overflow: visible;
       display: block;
@@ -9290,7 +9290,7 @@ body[data-theme="dark"] {
 
 
 /* ==============================================================================
-   MAXNET SEAMLESS SCROLL & THEME UNIFICATION FIX
+   OpenWrt SEAMLESS SCROLL & THEME UNIFICATION FIX
    Prevents background cutoff / dark box at bottom in Light and Dark mode
    ============================================================================== */
 html {
@@ -9395,7 +9395,7 @@ body[data-theme="dark"] {
 
 
 /* ==============================================================================
-   MAXNET SEAMLESS SCROLL & THEME UNIFICATION FIX
+   OpenWrt SEAMLESS SCROLL & THEME UNIFICATION FIX
    Prevents background cutoff / dark box at bottom in Light and Dark mode
    ============================================================================== */
 html {
@@ -9857,7 +9857,7 @@ body[data-theme="dark"] {
   #settingEditModalCard .setting-edit-modal-actions { top: 9px; right: 9px; }
 }
 
-/* MAXNET-native select styling; keep the browser's accessible keyboard behavior. */
+/* OpenWrt-native select styling; keep the browser's accessible keyboard behavior. */
 select,
 select.mh-input,
 .settings-card select {
@@ -10696,7 +10696,7 @@ body:has(#loginScreen:not([style*="display: none"]):not([style*="display:none"])
 
 
 /* ==============================================================================
-   MAXNET UNIFIED SURFACE & CAPSULE DESIGN SYSTEM (v3 - FULL A-TO-Z UI)
+   OpenWrt UNIFIED SURFACE & CAPSULE DESIGN SYSTEM (v3 - FULL A-TO-Z UI)
    Unified AMOLED Dark (#000000) + Crisp Light (#f4f5f7) across Login, Topology,
    Settings Hub, all 33 Settings Pages, Dynamic Lists, and all 17 Modals.
    ============================================================================== */
@@ -11804,7 +11804,7 @@ input:checked + .toggle-slider {
 
 
 /* ==============================================================================
-   MAXNET v4 PREMIUM TOPOLOGY, POPUPS, TOGGLE SWITCH & GPU ANIMATIONS
+   OpenWrt v4 PREMIUM TOPOLOGY, POPUPS, TOGGLE SWITCH & GPU ANIMATIONS
    ============================================================================== */
 
 /* 1. PREMIUM APPLE / MATERIAL-3 TOGGLE SWITCH */
@@ -12428,7 +12428,7 @@ input:checked + .toggle-slider {
 
 
 /* ==============================================================================
-   MAXNET v5 DEEP AUDIT FIXES (CONTRAST, STICKY MASK, SELECTS, TOGGLES, SEGMENTS)
+   OpenWrt v5 DEEP AUDIT FIXES (CONTRAST, STICKY MASK, SELECTS, TOGGLES, SEGMENTS)
    ============================================================================== */
 
 /* 1. Native Control Theme Sync (Fixes Dark <select> Dropdowns in Light Mode) */
@@ -12817,7 +12817,7 @@ html:not([data-theme="light"]) .mn-pill-info {
 
 
 /* ==============================================================================
-   MAXNET v6 FINAL POLISH (STICKY HEADERS, CONTRAST PILLS, SEGMENTS, TOAST, LOGIN, TOPO)
+   OpenWrt v6 FINAL POLISH (STICKY HEADERS, CONTRAST PILLS, SEGMENTS, TOAST, LOGIN, TOPO)
    ============================================================================== */
 
 /* 1. Seamless Sticky Wrappers (Zero Top-Gap Peek, Zero Half-Clipped Headers, Zero Nav Flash) */

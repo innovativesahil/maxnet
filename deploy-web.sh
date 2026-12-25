@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# MAXNET OS UI BUILD & LIVE HOT-SYNC PIPELINE
-# Verified production builder & atomic sync to router root@10.0.0.1
+# OpenWrt OS UI BUILD & LIVE HOT-SYNC PIPELINE
+# Verified production builder & atomic sync to router root@192.168.100.1
 # ==============================================================================
 set -euo pipefail
 
@@ -10,7 +10,7 @@ FRONTEND_DIR="${SCRIPT_DIR}/frontend"
 FILES_WWW_DIR="${SCRIPT_DIR}/files/www"
 DIST_DIR="${FILES_WWW_DIR}/dist"
 
-ROUTER_IP="${1:-10.0.0.1}"
+ROUTER_IP="${1:-192.168.100.1}"
 if [ -z "${ROUTER_PASS+x}" ]; then
     echo "[!] ERROR: ROUTER_PASS environment variable is required to authenticate deployment to ${ROUTER_IP}."
     echo "    Usage: ROUTER_PASS=\"your_password\" ./deploy-web.sh [ROUTER_IP]"
@@ -18,7 +18,7 @@ if [ -z "${ROUTER_PASS+x}" ]; then
 fi
 
 echo "========================================================"
-echo " [*] MAXNET PRODUCTION BUILD PIPELINE"
+echo " [*] OpenWrt PRODUCTION BUILD PIPELINE"
 echo "========================================================"
 
 # Step 1: Execute Modern Vite Build
@@ -164,5 +164,5 @@ else
 fi
 
 echo "========================================================"
-echo " [+] SUCCESS: MAXNET UI Verified & Deployed to http://${ROUTER_IP}/"
+echo " [+] SUCCESS: OpenWrt UI Verified & Deployed to http://${ROUTER_IP}/"
 echo "========================================================"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET SSL & Automated ACME Certificate Controller
+# OpenWrt SSL & Automated ACME Certificate Controller
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -53,7 +53,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             # Configure Split-Horizon DNS in dnsmasq so LAN resolves directly to router LAN IP
             LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
             [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-            [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+            [ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
             uci del_list dhcp.@dnsmasq[0].address="/${FULL_DOMAIN}/${LAN_IP}" 2>/dev/null
             uci del_list dhcp.@dnsmasq[0].rebind_domain="${FULL_DOMAIN}" 2>/dev/null
             uci add_list dhcp.@dnsmasq[0].address="/${FULL_DOMAIN}/${LAN_IP}"
@@ -69,7 +69,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 
             chmod 600 /etc/uhttpd.key 2>/dev/null || true
             chmod 644 /etc/uhttpd.crt 2>/dev/null || true
-            ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
+            ln -sf /etc/uhttpd.crt /www/openwrt-root-ca.crt 2>/dev/null || true
             /etc/init.d/dnsmasq restart >/dev/null 2>&1
             ( sleep 1 && { /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true; }; /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Runtime RPS/Flow Steering, UDP GRO & Wi-Fi Low-Latency Tuning for Hotplugged Netdevs
+# OpenWrt Runtime RPS/Flow Steering, UDP GRO & Wi-Fi Low-Latency Tuning for Hotplugged Netdevs
 [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
 [ -n "$INTERFACE" ] || exit 0
 

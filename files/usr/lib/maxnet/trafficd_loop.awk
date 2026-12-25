@@ -1,4 +1,4 @@
-# Long-running traffic & 30-day device history accumulator for MAXNET (runs with conntrack_common.awk).
+# Long-running traffic & 30-day device history accumulator for OpenWrt (runs with conntrack_common.awk).
 
 BEGIN {
   persist_tsv = "/etc/traffic_totals.tsv";
@@ -13,7 +13,7 @@ BEGIN {
   has_saved_wan = 0;
   retention_days = 30;
 
-  if (lan_ip == "") lan_ip = "10.0.0.1";
+  if (lan_ip == "") lan_ip = "192.168.100.1";
   init_bridge_ports(br_port_map, port_labels, port_wifi);
   load_self_ips(self_ips, lan_ip);
 

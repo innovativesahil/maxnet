@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET WAN Gateway Host Route & Subnet Overlap Resolver
+# OpenWrt WAN Gateway Host Route & Subnet Overlap Resolver
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
 
 GATEWAY=$(ubus call network.interface."$INTERFACE" status 2>/dev/null | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop' 2>/dev/null | head -n 1)

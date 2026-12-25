@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# MAXNET OS Boot Recovery Reset Service
+# OpenWrt OS Boot Recovery Reset Service
 # Resets bootcount to 0 once userspace services successfully start
 
 START=99
@@ -8,7 +8,7 @@ boot() {
 	if [ -s /etc/fw_env.config ] && grep -q '^/dev/mtd' /etc/fw_env.config 2>/dev/null && command -v fw_setenv >/dev/null 2>&1; then
 		fw_setenv bootcount 0 2>/dev/null || true
 	fi
-	echo "MAXNET Recovery Guard: System reached userspace successfully. bootcount reset to 0." > /dev/kmsg 2>/dev/null || true
+	echo "OpenWrt Recovery Guard: System reached userspace successfully. bootcount reset to 0." > /dev/kmsg 2>/dev/null || true
 }
 
 start() {

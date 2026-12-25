@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// MAXNET Read-Only Binary Regulatory Database Inspector (RGDB v19/v20)
+// OpenWrt Read-Only Binary Regulatory Database Inspector (RGDB v19/v20)
 // Parses /lib/firmware/regulatory.db without mutating regulatory state.
 
 import * as fs from 'fs';

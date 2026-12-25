@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ENTERPRISE MULTI-WAN BONDING & INTERNET HEALTH DAEMON
+# OpenWrt ENTERPRISE MULTI-WAN BONDING & INTERNET HEALTH DAEMON
 # High-Performance ECMP L4 Multipath Routing for USB Tethering & Ethernet WAN
 # Zero CPU Overhead | Parallel Health Probes | Flow-Balanced Aggregation
 # ==============================================================================

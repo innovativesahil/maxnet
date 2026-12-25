@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Automated Crash Loop & Fallback Recovery Guard
+# OpenWrt Automated Crash Loop & Fallback Recovery Guard
 # Intercepts boot failures, counts consecutive reboots, and automatically triggers
 # failsafe recovery mode if an unhandled panic/watchdog NOC error occurs.
 
@@ -42,7 +42,7 @@ do_boot_recovery() {
 	if [ -s /etc/fw_env.config ] && grep -q '^/dev/mtd' /etc/fw_env.config 2>/dev/null && command -v fw_setenv >/dev/null 2>&1; then
 		fw_setenv bootcount "$next_bc" 2>/dev/null || true
 	fi
-	echo "MAXNET Recovery Guard: bootcount=$next_bc (threshold=3)" > /dev/kmsg 2>/dev/null || true
+	echo "OpenWrt Recovery Guard: bootcount=$next_bc (threshold=3)" > /dev/kmsg 2>/dev/null || true
 }
 
 boot_hook_add preinit_main do_boot_recovery

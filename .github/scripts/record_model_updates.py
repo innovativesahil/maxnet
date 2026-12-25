@@ -109,7 +109,7 @@ def main():
             "push_update": False,
             "yanked": False,
             "rollout_pct": 100,
-            "title": f"MAXNET | V{clean_version}",
+            "title": f"OpenWrt | V{clean_version}",
             "description": "Early build available to Beta Testers before public rollout.",
             "url": download_url,
             "sha256": file_sha,

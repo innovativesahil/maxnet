@@ -8,7 +8,7 @@ printf "Content-Type: application/json\r\n\r\n"
 # 1. CPU & SoC
 MODEL=$(cat /tmp/sysinfo/model 2>/dev/null)
 [ -z "$MODEL" ] && MODEL=$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')
-[ -z "$MODEL" ] && MODEL="MAXNET AX6000 Gateway"
+[ -z "$MODEL" ] && MODEL="OpenWrt AX6000 Gateway"
 BOARD=$(cat /tmp/sysinfo/board_name 2>/dev/null)
 COMPAT=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
 CORES=$(grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 4)
@@ -306,22 +306,22 @@ UP_M=$(((UPTIME_SEC % 3600) / 60))
 UPTIME_STR="${UP_D}d ${UP_H}h ${UP_M}m"
 KERNEL=$(uname -s -r -v 2>/dev/null || echo "Linux 6.18")
 LOCAL_TIME=$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)
-HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-MAXNET_VER=""
-MAXNET_BUILD=""
+HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
+OpenWrt_VER=""
+OpenWrt_BUILD=""
 if [ -f /etc/maxnet_version ]; then
-    MAXNET_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
-    MAXNET_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd '0-9')
+    OpenWrt_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+    OpenWrt_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd '0-9')
 fi
-[ -z "$MAXNET_VER" ] && MAXNET_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
-[ -z "$MAXNET_BUILD" ] && MAXNET_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -cd '0-9' | head -n 1)
+[ -z "$OpenWrt_VER" ] && OpenWrt_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+[ -z "$OpenWrt_BUILD" ] && OpenWrt_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -cd '0-9' | head -n 1)
 
 SYSTEM_JSON=$(jq -cn \
-    --arg host "${HOSTNAME:-MAXNET}" \
-    --arg model "${MODEL:-MAXNET AX6000 Gateway}" \
+    --arg host "${HOSTNAME:-OpenWrt}" \
+    --arg model "${MODEL:-OpenWrt AX6000 Gateway}" \
     --arg kernel "${KERNEL:-Linux 6.18}" \
-    --arg mver "${MAXNET_VER:-}" \
-    --arg mbld "${MAXNET_BUILD:-}" \
+    --arg mver "${OpenWrt_VER:-}" \
+    --arg mbld "${OpenWrt_BUILD:-}" \
     --argjson upsec "${UPTIME_SEC:-0}" \
     --arg upstr "${UPTIME_STR:-0d 0h 0m}" \
     --arg ltime "${LOCAL_TIME:-}" \

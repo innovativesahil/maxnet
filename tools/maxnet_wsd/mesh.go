@@ -489,7 +489,7 @@ func getLocalHostname() string {
 	if h, err := os.Hostname(); err == nil && h != "" {
 		return h
 	}
-	return "MAXNET"
+	return "OpenWrt"
 }
 
 func getLocalModel() string {
@@ -503,7 +503,7 @@ func getLocalModel() string {
 			return m
 		}
 	}
-	return "MAXNET Router"
+	return "OpenWrt Router"
 }
 
 func getLocalFirmware() string {
@@ -555,7 +555,7 @@ func getLocalLanIP() string {
 			if ipNet, ok := addr.(*net.IPNet); ok {
 				if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
 					ipStr := v4.String()
-					if ipStr != "10.0.0.254" {
+					if ipStr != "10.0.0.254" && ipStr != "192.168.100.254" {
 						return ipStr
 					}
 				}
@@ -568,7 +568,7 @@ func getLocalLanIP() string {
 			return strings.Split(fields[0], "/")[0]
 		}
 	}
-	return "10.0.0.1"
+	return "192.168.100.1"
 }
 
 func normalizeOperationMode(raw string) string {
@@ -787,7 +787,7 @@ func getLocalMeshHello() MeshDiscoveryMsg {
 	}
 	bh := readLocalBackhaulStatus()
 	return MeshDiscoveryMsg{
-		Type:         "MAXNET_ANNOUNCE_V1",
+		Type:         "OpenWrt_ANNOUNCE_V1",
 		DeviceID:     devID,
 		Hostname:     getLocalHostname(),
 		Model:        getLocalModel(),
@@ -1152,7 +1152,7 @@ func serveMeshDiscoveryPacket(pc net.PacketConn) {
 			continue
 		}
 		var req MeshDiscoveryMsg
-		if json.Unmarshal(buf[:n], &req) != nil || req.Type != "MAXNET_DISCOVER_V1" {
+		if json.Unmarshal(buf[:n], &req) != nil || req.Type != "OpenWrt_DISCOVER_V1" {
 			continue
 		}
 		if strings.EqualFold(req.DeviceID, getLocalDeviceID()) {
@@ -1171,7 +1171,7 @@ func startMeshDiscoveryServer() {
 	}
 	pc4, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", meshDiscoveryPort))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-MESH] UDP discovery listener error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[OpenWrt-MESH] UDP discovery listener error: %v\n", err)
 		return
 	}
 	serveMeshDiscoveryPacket(pc4)
@@ -1274,7 +1274,7 @@ func probeHelloHTTP(ip string) (*MeshDiscoveryMsg, error) {
 	return &msg, nil
 }
 
-func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
+func discoverLANOpenWrtNodes() []MeshDiscoveryMsg {
 	selfID := getLocalDeviceID()
 	selfIP := getLocalLanIP()
 	results := make(map[string]MeshDiscoveryMsg)
@@ -1299,7 +1299,7 @@ func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
 	// 1. Dual-stack UDP broadcast & multicast sweep on br-lan (IPv4 subnet/global broadcast + IPv6 ff02::1)
 	reqNonce, _ := challengeStore.Issue()
 	reqBytes, _ := json.Marshal(MeshDiscoveryMsg{
-		Type:     "MAXNET_DISCOVER_V1",
+		Type:     "OpenWrt_DISCOVER_V1",
 		Nonce:    reqNonce,
 		DeviceID: selfID,
 	})
@@ -1317,7 +1317,7 @@ func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
 				break
 			}
 			var ann MeshDiscoveryMsg
-			if json.Unmarshal(buf[:n], &ann) == nil && ann.Type == "MAXNET_ANNOUNCE_V1" && ann.Nonce == reqNonce {
+			if json.Unmarshal(buf[:n], &ann) == nil && ann.Type == "OpenWrt_ANNOUNCE_V1" && ann.Nonce == reqNonce {
 				if ua, ok := addr.(*net.UDPAddr); ok && ua.IP != nil {
 					ann.IP = ua.IP.String()
 				}
@@ -1337,7 +1337,7 @@ func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
 					break
 				}
 				var ann MeshDiscoveryMsg
-				if json.Unmarshal(buf[:n], &ann) == nil && ann.Type == "MAXNET_ANNOUNCE_V1" && ann.Nonce == reqNonce {
+				if json.Unmarshal(buf[:n], &ann) == nil && ann.Type == "OpenWrt_ANNOUNCE_V1" && ann.Nonce == reqNonce {
 					if ua, ok := addr.(*net.UDPAddr); ok && ua.IP != nil {
 						if ua.Zone != "" && ua.IP.IsLinkLocalUnicast() {
 							ann.IP = ua.IP.String() + "%" + ua.Zone
@@ -2582,7 +2582,7 @@ func findControllerCandidateIPs() []string {
 	add(uciGet("maxnet_mesh.local.paired_controller_ip"))
 	add(readDefaultGatewayIP())
 	add(readDefaultGatewayIPv6())
-	for _, n := range discoverLANMaxnetNodes() {
+	for _, n := range discoverLANOpenWrtNodes() {
 		if n.Mode == "router" && n.IP != "" {
 			add(n.IP)
 		}
@@ -2759,7 +2759,7 @@ func startMeshAutoDiscoveryLoop() {
 		mode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 		ctrlID := strings.ToLower(uciGet("maxnet_mesh.local.paired_controller_id"))
 		if mode == "router" || mode == "wisp" || mode == "ap" || mode == "repeater" || mode == "bridge" {
-			nodes := discoverLANMaxnetNodes()
+			nodes := discoverLANOpenWrtNodes()
 			nodeByID := make(map[string]MeshDiscoveryMsg, len(nodes))
 			for _, n := range nodes {
 				id := strings.ToLower(n.DeviceID)
@@ -3381,14 +3381,14 @@ func registerMeshHandlers() {
 		writeJSON(w, http.StatusOK, getLocalMeshHello())
 	})
 
-	// Read-only LAN peer topology snapshot (strips Wi-Fi PSKs/secrets) for multi-router topology mapping across all MAXNET modes
+	// Read-only LAN peer topology snapshot (strips Wi-Fi PSKs/secrets) for multi-router topology mapping across all OpenWrt modes
 	http.HandleFunc("/mesh/peer_topology", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "GET required"})
 			return
 		}
 		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN MAXNET peer required"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN OpenWrt peer required"})
 			return
 		}
 		callerIP := extractRemoteIP(r.RemoteAddr)
@@ -3398,7 +3398,7 @@ func registerMeshHandlers() {
 			peerCacheMu.RUnlock()
 			if !cachedOK || time.Now().After(exp) {
 				if callerHello, err := probeHelloFn(callerIP); err != nil || callerHello.DeviceID == "" {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "caller is not a verified MAXNET router"})
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "caller is not a verified OpenWrt router"})
 					return
 				}
 				peerCacheMu.Lock()
@@ -3892,7 +3892,7 @@ func registerMeshHandlers() {
 						bgRefreshBusy = false
 						bgRefreshMu.Unlock()
 					}()
-					nodes := discoverLANMaxnetNodes()
+					nodes := discoverLANOpenWrtNodes()
 					nodeByID := make(map[string]MeshDiscoveryMsg, len(nodes))
 					for _, n := range nodes {
 						id := strings.ToLower(n.DeviceID)
@@ -3936,7 +3936,7 @@ func registerMeshHandlers() {
 
 	buildDiscoveryResponse := func(forceResync bool) map[string]interface{} {
 		localMode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
-		nodes := discoverLANMaxnetNodes()
+		nodes := discoverLANOpenWrtNodes()
 		if localMode == "router" {
 			var bondWg sync.WaitGroup
 			bondSem := make(chan struct{}, 16)
@@ -4331,7 +4331,7 @@ func registerMeshHandlers() {
 			return nil
 		}
 		discoverAndBondPeer := func(apID string) *MeshPeer {
-			for _, n := range discoverLANMaxnetNodes() {
+			for _, n := range discoverLANOpenWrtNodes() {
 				if strings.EqualFold(n.DeviceID, apID) && n.IP != "" {
 					if isMeshSatelliteNode(n.Mode, n.ControllerID) {
 						if bonded, err := autoBondAPNode(n, true); err == nil && bonded != nil {

@@ -1,6 +1,5 @@
 /etc/tailscale/
 /etc/tailscale_prefs.json
-/etc/tailscale_funnel.json
 /etc/maxnet_fw_p2p_init
 /etc/dufs.json
 /etc/maxnet_shares.json
@@ -22,10 +21,8 @@
 /etc/traffic_totals.tsv
 /etc/traffic_lifetime.json
 /etc/blocked_clients.json
-/etc/maxnet_webhooks.json
 /etc/maxnet_pkg_registry.local.json
 /etc/topology_layers.json
 /etc/uhttpd.crt
 /etc/uhttpd.key
-/root/.android/
 /etc/sysupgrade.conf

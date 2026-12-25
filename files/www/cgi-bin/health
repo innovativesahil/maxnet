@@ -1,12 +1,12 @@
 #!/bin/sh
-# MAXNET Cybernetic Gateway - Public Gateway Health Snapshot (Pre-Auth)
+# OpenWrt Cybernetic Gateway - Public Gateway Health Snapshot (Pre-Auth)
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo "Access-Control-Allow-Origin: *"
 echo ""
 
-HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-[ -z "$HOSTNAME" ] && HOSTNAME="MAXNET"
+HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
+[ -z "$HOSTNAME" ] && HOSTNAME="OpenWrt"
 
 FW_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1)
 [ -z "$FW_VER" ] && FW_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1)
@@ -28,6 +28,6 @@ cat << JSON
   "hostname": "$HOSTNAME",
   "firmware": "$FW_VER",
   "soc": "$SOC_NAME",
-  "brand": "MAXNET"
+  "brand": "OpenWrt"
 }
 JSON

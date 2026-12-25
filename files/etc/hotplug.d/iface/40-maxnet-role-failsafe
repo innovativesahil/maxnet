@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Failsafe Manager for DHCP Client Roles (AP / Mesh Node / Bridge)
+# OpenWrt Failsafe Manager for DHCP Client Roles (AP / Mesh Node / Bridge)
 # Removes static failsafe once real upstream DHCP arrives on lan, or restores failsafe on prolonged ifdown.
 
 [ "$INTERFACE" = "lan" ] || exit 0

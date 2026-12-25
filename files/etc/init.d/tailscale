@@ -23,7 +23,6 @@ start_service() {
     printf '%s' "$_wait_tok" > /tmp/ts_waiter.tok 2>/dev/null || true
     (
         [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-        [ -r /usr/lib/maxnet/tailscale_funnel.sh ] && . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
         _i=0
         while [ "$_i" -lt 25 ]; do
             [ "$(cat /tmp/ts_waiter.tok 2>/dev/null || true)" = "$_wait_tok" ] || exit 0
@@ -32,14 +31,6 @@ start_service() {
                 if printf '%s' "$_ts_json" | jq -e '.BackendState == "Running" and .Self.Online == true' >/dev/null 2>&1; then
                     type apply_saved_tailscale_prefs >/dev/null 2>&1 && apply_saved_tailscale_prefs >/dev/null 2>&1 || true
                     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes >/dev/null 2>&1 || true
-                    if type ts_funnel_read_conf >/dev/null 2>&1; then
-                        _f_en=$(ts_funnel_read_conf | jq -r '.enabled' 2>/dev/null || echo false)
-                        if [ "$_f_en" = "true" ]; then
-                            apply_tailscale_funnel >/dev/null 2>&1 || true
-                        else
-                            timeout 5 tailscale funnel reset >/dev/null 2>&1 || true
-                        fi
-                    fi
                     exit 0
                 fi
             fi

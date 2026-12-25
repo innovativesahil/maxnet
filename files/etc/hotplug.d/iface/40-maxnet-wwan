@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Event-Driven WWAN / WWAN6 Handler (Repeater Stage 2 relayd, IPv6 NDP relay & WISP/Router Subnet Shift)
+# OpenWrt Event-Driven WWAN / WWAN6 Handler (Repeater Stage 2 relayd, IPv6 NDP relay & WISP/Router Subnet Shift)
 # Fires asynchronously on actual wwan/wwan6 ifup/ifupdate/ifdown regardless of association timing.
 
 case "$INTERFACE" in
@@ -184,7 +184,7 @@ case "$ACTION" in
                     esac
                 fi
                 WWAN_MASK=$(prefix_to_mask "$WWAN_MASK_LEN")
-                if ipv4_subnets_overlap "${LAN_IP:-10.0.0.1}" "$LAN_MASK" "$WWAN_IP" "$WWAN_MASK"; then
+                if ipv4_subnets_overlap "${LAN_IP:-192.168.100.1}" "$LAN_MASK" "$WWAN_IP" "$WWAN_MASK"; then
                     NEW_IP=$(pick_noncolliding_lan_ip "$WWAN_IP" "$WWAN_MASK" "$LAN_IP" "$LAN_MASK")
                     printf '%s' "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
                     [ "$DELAY_SEC" -gt 0 ] && sleep "$DELAY_SEC"
@@ -208,7 +208,7 @@ case "$ACTION" in
                 fi
                 # Even without subnet shift, guarantee dhcp_option and fw4 NAT match active LAN IP on initial up
                 if [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; then
-                    sync_lan_dhcp_options "${LAN_IP:-10.0.0.1}"
+                    sync_lan_dhcp_options "${LAN_IP:-192.168.100.1}"
                 fi
                 if [ "$ACTION" = "ifup" ] || [ -f /tmp/maxnet_wifi_connect_pending ]; then
                     /etc/init.d/firewall reload >/dev/null 2>&1 || true

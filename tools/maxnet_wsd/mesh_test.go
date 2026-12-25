@@ -21,7 +21,7 @@ func TestMeshEncryptDecryptAndAADBinding(t *testing.T) {
 
 	payload := map[string]interface{}{
 		"action": "set_wifi",
-		"params": map[string]string{"ssid_5g": "MAXNET-OFFICE"},
+		"params": map[string]string{"ssid_5g": "OpenWrt-OFFICE"},
 	}
 
 	env, err := encryptMeshPayload(keyHex, ctrlID, apID, nonce, ts, payload)
@@ -134,7 +134,7 @@ func TestParseIwStationDumpAndReplacementLock(t *testing.T) {
 	rx bitrate:	780.0 MBit/s VHT-MCS 8 80MHz short GI VHT-NSS 2
 	connected time:	412 seconds
 `
-	stations := parseIwStationDumpOutput("phy1-ap0", "5 GHz", "MAXNET-A-5G", dump)
+	stations := parseIwStationDumpOutput("phy1-ap0", "5 GHz", "OpenWrt-A-5G", dump)
 	if len(stations) != 1 {
 		t.Fatalf("expected 1 parsed station, got %d", len(stations))
 	}
@@ -368,7 +368,7 @@ func TestScale550MeshNodesChannelBalanceMemoryStoreAndIPv6(t *testing.T) {
 		id := fmt.Sprintf("aa:bb:%02x:%02x:%02x:%02x", (i>>16)&0xff, (i>>8)&0xff, i&0xff, 1)
 		peers = append(peers, MeshPeer{
 			ApID:      id,
-			Name:      fmt.Sprintf("MAXNET-%03d", i),
+			Name:      fmt.Sprintf("OpenWrt-%03d", i),
 			IP:        fmt.Sprintf("10.0.%d.%d", 1+(i/250), 2+(i%250)),
 			SharedKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			PairedAt:  int64(1000 + i),
@@ -427,7 +427,7 @@ func TestScale550MeshNodesChannelBalanceMemoryStoreAndIPv6(t *testing.T) {
 	if len(gotPeers) != 550 {
 		t.Fatalf("loadMeshPeers returned %d, want 550", len(gotPeers))
 	}
-	if found, ok := findMeshPeer(peers[549].ApID); !ok || found.Name != "MAXNET-549" {
+	if found, ok := findMeshPeer(peers[549].ApID); !ok || found.Name != "OpenWrt-549" {
 		t.Fatalf("findMeshPeer failed for 550th peer: %+v ok=%v", found, ok)
 	}
 }
@@ -461,10 +461,10 @@ func TestMeshPeerTopologyEndpointAndDiscoveryCache(t *testing.T) {
 	// Verify discoveredPeers + peerCache tracks repeater & secondary router peers cleanly
 	pollDiscoveredPeersConcurrent([]MeshDiscoveryMsg{
 		{
-			Type:     "MAXNET_ANNOUNCE_V1",
+			Type:     "OpenWrt_ANNOUNCE_V1",
 			DeviceID: "fc:b0:de:49:aa:c1",
-			Hostname: "MAXNET",
-			Model:    "MAXNET AX6000",
+			Hostname: "OpenWrt",
+			Model:    "OpenWrt AX6000",
 			Mode:     "repeater",
 			IP:       "",
 			StaMACs:  []string{"fe:b0:de:49:aa:83"},

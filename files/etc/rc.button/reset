@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET OS Intelligent Button Gestures: Multi-Click & Long-Press Handler
+# OpenWrt OS Intelligent Button Gestures: Multi-Click & Long-Press Handler
 . /lib/functions.sh
 
 OVERLAY="$(grep ' /overlay ' /proc/mounts)"

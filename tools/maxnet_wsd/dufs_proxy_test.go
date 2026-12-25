@@ -121,7 +121,7 @@ func TestStorageProxyAuthLogoutAndSandbox(t *testing.T) {
 	if rrUnauth.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("browser response must not emit WWW-Authenticate Basic header, got %q", rrUnauth.Header().Get("WWW-Authenticate"))
 	}
-	if body := rrUnauth.Body.String(); !strings.Contains(body, "Personal Cloud") || !strings.Contains(body, ">Login<") || strings.Contains(body, "maxnet-root-ca.crt") || strings.Contains(body, `value="maxnet"`) {
+	if body := rrUnauth.Body.String(); !strings.Contains(body, "Personal Cloud") || !strings.Contains(body, ">Login<") || strings.Contains(body, "openwrt-root-ca.crt") || strings.Contains(body, `value="maxnet"`) {
 		t.Fatalf("expected clean Personal Cloud login form, got %q", body)
 	}
 

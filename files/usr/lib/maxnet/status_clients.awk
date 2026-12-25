@@ -1,7 +1,7 @@
 # Generates /cgi-bin/status clients JSON array using conntrack_common.awk helpers.
 
 function get_vendor(m,   p, c2) {
-  if (m in mesh_peer_name) return "MAXNET";
+  if (m in mesh_peer_name) return "OpenWrt";
   if (m in vendor) return vendor[m];
   p = substr(m, 1, 8);
   if (p == "00:11:32") return "Synology Incorporated";
@@ -64,9 +64,9 @@ function format_ip6_list_json(m,   cnt, i, rk_pass, out, sep) {
 }
 
 BEGIN {
-  if (lan_ip == "") lan_ip = "10.0.0.1";
+  if (lan_ip == "") lan_ip = "192.168.100.1";
   if (router_mac == "") router_mac = "00:00:00:00:00:00";
-  if (router_host == "") router_host = "MAXNET GATEWAY (Host)";
+  if (router_host == "") router_host = "OpenWrt GATEWAY (Host)";
 
   init_bridge_ports(br_port_map, port_labels, port_wifi);
   load_self_ips(self_ips, lan_ip);
@@ -379,9 +379,9 @@ BEGIN {
   }
   close("/proc/net/nf_conntrack");
 
-  self_name = (op_mode == "router") ? "MAXNET GATEWAY (Host)" : (router_host " (Node)");
+  self_name = (op_mode == "router") ? "OpenWrt GATEWAY (Host)" : (router_host " (Node)");
   self_ip6 = (router_ip6 != "") ? router_ip6 : ((op_mode == "router") ? "fd00::1" : "");
-  printf "[{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LOCAL (Router)\",\"vendor\":\"MAXNET\",\"dns_name\":\"%s.lan\",\"domain\":\"lan\",\"mdns\":\"%s.local\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"is_self\":true,\"connected\":true,\"blocked\":false,\"last_seen\":0,\"cap_web\":true,\"cap_mdns\":true,\"cap_upnp\":false,\"cap_ping\":true}",
+  printf "[{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LOCAL (Router)\",\"vendor\":\"OpenWrt\",\"dns_name\":\"%s.lan\",\"domain\":\"lan\",\"mdns\":\"%s.local\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"is_self\":true,\"connected\":true,\"blocked\":false,\"last_seen\":0,\"cap_web\":true,\"cap_mdns\":true,\"cap_upnp\":false,\"cap_ping\":true}",
     esc_json(lan_ip), esc_json(self_ip6), esc_json(router_mac), esc_json(self_name), esc_json(tolower(router_host)), esc_json(tolower(router_host)), esc_json(toupper(router_host)), esc_json(toupper(router_host));
 
   for (mac in all_macs) {

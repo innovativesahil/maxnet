@@ -573,7 +573,7 @@ LAN_PROTO=$(uci -q get network.lan.proto || echo 'static')
 [ -n "$LAN_PROTO" ] || LAN_PROTO="static"
 LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1 | cut -d/ -f1)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+[ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
 NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
 GATEWAY=$(uci -q get network.lan.gateway || echo '')
 DNS_LIST=$(uci -q get network.lan.dns | tr '\n' ' ' | sed 's/ *$//')
@@ -687,8 +687,8 @@ USB_WAN_IP=$(ip -4 -o addr show dev usb0 2>/dev/null | awk '{print $4}' | cut -d
 USB_WAN_MAC=$(cat /sys/class/net/usb0/address 2>/dev/null || echo "")
 USB_WAN_UP=$([ "$USB_WAN_IP" != "--" ] && echo true || echo false)
 
-DEV_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'MAXNET')
-[ -z "$DEV_HOST" ] && DEV_HOST="MAXNET"
+DEV_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'home-router')
+[ -z "$DEV_HOST" ] && DEV_HOST="OpenWrt"
 HW_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null || cat /sys/class/net/eth0/address 2>/dev/null || echo '')
 CUST_MAC=$(uci -q get network.lan.macaddr || echo '')
 

@@ -154,7 +154,7 @@ func syncMeshHostsFile() {
 			}
 			ip = strings.TrimSpace(ip)
 			parsed := net.ParseIP(ip).To4()
-			if parsed == nil || ip == selfIP || ip == "10.0.0.254" {
+			if parsed == nil || ip == selfIP || ip == "10.0.0.254" || ip == "192.168.100.254" {
 				continue
 			}
 			host := p.Name

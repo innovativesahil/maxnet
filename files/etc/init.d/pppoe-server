@@ -30,7 +30,7 @@ write_pppoe_options() {
     local dns1="$1" dns2="$2" netmask="$3"
     mkdir -p /etc/ppp
     cat << EOF > "$OPTIONS_FILE"
-# MAXNET ISP-Optimized PPPoE Server Options
+# OpenWrt ISP-Optimized PPPoE Server Options
 auth
 refuse-eap
 lcp-echo-interval 15
@@ -69,8 +69,8 @@ start_service() {
     dns1=$(jq -r '.dns1 // "172.0.0.1"' "$CONF_SERVER" 2>/dev/null)
     dns2=$(jq -r '.dns2 // "1.1.1.1"' "$CONF_SERVER" 2>/dev/null)
     max_sess=$(jq -r '.max_sessions // 128' "$CONF_SERVER" 2>/dev/null)
-    serv_name=$(jq -r '.service_name // "MAXNET"' "$CONF_SERVER" 2>/dev/null)
-    [ -n "$serv_name" ] || serv_name="MAXNET"
+    serv_name=$(jq -r '.service_name // "OpenWrt"' "$CONF_SERVER" 2>/dev/null)
+    [ -n "$serv_name" ] || serv_name="OpenWrt"
 
     ifaces=$(jq -r 'if (.listen_ifaces | type) == "array" and (.listen_ifaces | length) > 0 then (.listen_ifaces | join(" ")) else (.listen_iface // "br-lan") end' "$CONF_SERVER" 2>/dev/null)
     for dev in $ifaces; do

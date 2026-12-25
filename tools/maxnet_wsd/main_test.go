@@ -81,16 +81,6 @@ func TestWebSocketOriginGuard(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for cross-origin /ws, got %d", rec.Code)
 	}
 
-	treq := httptest.NewRequest(http.MethodGet, "https://10.0.0.1/ws/terminal", nil)
-	treq.Host = "10.0.0.1"
-	treq.Header.Set("Origin", "https://evil.example")
-	treq.Header.Set("Upgrade", "websocket")
-	treq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-	trec := httptest.NewRecorder()
-	handleTerminalWebSocket(trec, treq)
-	if trec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden for cross-origin /ws/terminal, got %d", trec.Code)
-	}
 }
 
 func TestIsTokenValidInDir(t *testing.T) {
@@ -178,7 +168,7 @@ printf "HTTP_X_FORWARDED_FOR=%s\n" "${HTTP_X_FORWARDED_FOR:-}"
 printf "HTTP_FORWARDED=%s\n" "${HTTP_FORWARDED:-}"
 printf "HTTP_X_SESSION_TOKEN=%s\n" "${HTTP_X_SESSION_TOKEN:-}"
 printf "HTTP_X_FIRMWARE_SIGNATURE=%s\n" "${HTTP_X_FIRMWARE_SIGNATURE:-}"
-printf "HTTP_X_MAXNET_INTERNAL=%s\n" "${HTTP_X_MAXNET_INTERNAL:-}"
+printf "HTTP_X_OpenWrt_INTERNAL=%s\n" "${HTTP_X_OpenWrt_INTERNAL:-}"
 printf "HTTP_AUTHORIZATION=%s\n" "${HTTP_AUTHORIZATION:-}"
 `
 	if err := os.WriteFile(filepath.Join(cgiDir, "probe"), []byte(script), 0o755); err != nil {
@@ -195,7 +185,7 @@ printf "HTTP_AUTHORIZATION=%s\n" "${HTTP_AUTHORIZATION:-}"
 	req.Header.Set("Forwarded", "for=127.0.0.1")
 	req.Header.Set("X-Session-Token", "0123456789abcdef0123456789abcdef")
 	req.Header.Set("X-Firmware-Signature", "dGVzdC1zaWc=")
-	req.Header.Set("X-Maxnet-Internal", "spoofed-internal")
+	req.Header.Set("X-OpenWrt-Internal", "spoofed-internal")
 	req.Header.Set("Authorization", "Internal spoofed-secret")
 
 	rec := httptest.NewRecorder()
@@ -213,7 +203,7 @@ printf "HTTP_AUTHORIZATION=%s\n" "${HTTP_AUTHORIZATION:-}"
 		"HTTP_FORWARDED=\n",
 		"HTTP_X_SESSION_TOKEN=0123456789abcdef0123456789abcdef\n",
 		"HTTP_X_FIRMWARE_SIGNATURE=dGVzdC1zaWc=\n",
-		"HTTP_X_MAXNET_INTERNAL=\n",
+		"HTTP_X_OpenWrt_INTERNAL=\n",
 		"HTTP_AUTHORIZATION=\n",
 	} {
 		if !containsSubstring(body, want) {

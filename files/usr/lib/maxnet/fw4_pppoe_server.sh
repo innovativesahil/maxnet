@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manage nftables firewall rules for MAXNET PPPoE Server subscribers (ppp*, excluding pppoe-wan).
+# Manage nftables firewall rules for OpenWrt PPPoE Server subscribers (ppp*, excluding pppoe-wan).
 CONF_SERVER="/etc/pppoe-server.json"
 COMMENT_TAG="maxnet-pppoe-srv"
 

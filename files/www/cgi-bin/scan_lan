@@ -27,7 +27,7 @@ printf '%s\n' "$NOW_TS" > "$STAMP_FILE" 2>/dev/null || true
 
 LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
 [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+[ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
 LAN_BCAST=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet .* brd / {print $4; exit}')
 [ -z "$LAN_BCAST" ] && LAN_BCAST="${LAN_IP%.*}.255"
 

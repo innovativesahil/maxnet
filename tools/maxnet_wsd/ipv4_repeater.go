@@ -1294,6 +1294,6 @@ func (m *ipv4RepeaterManager) tick() {
 	}
 	m.lastRepairAt = time.Now()
 	cmd := exec.Command("/bin/sh", "/etc/hotplug.d/iface/40-maxnet-wwan")
-	cmd.Env = append(os.Environ(), "ACTION=ifup", "INTERFACE=wwan", "DEVICE="+activeSta.Name, "MAXNET_SKIP_WSD_RESTART=1")
+	cmd.Env = append(os.Environ(), "ACTION=ifup", "INTERFACE=wwan", "DEVICE="+activeSta.Name, "OpenWrt_SKIP_WSD_RESTART=1")
 	_ = cmd.Run()
 }

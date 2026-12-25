@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Copyright (c) 2011-2026 OpenWrt.org & MAXNET
+# Copyright (c) 2011-2026 OpenWrt.org & OpenWrt
 
 START=80
 

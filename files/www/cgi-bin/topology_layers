@@ -22,9 +22,9 @@ init_default() {
   [ "$op_mode" = "mesh_node" ] && root_type="mesh_node"
   [ "$op_mode" = "ap" ] || [ "$op_mode" = "bridge" ] && root_type="ap"
   local sys_name sys_ip sys_mac
-  sys_name=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'MAXNET Router')
+  sys_name=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'home-router')
   sys_ip=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-  [ -n "$sys_ip" ] || sys_ip='10.0.0.1'
+  [ -n "$sys_ip" ] || sys_ip='192.168.100.1'
   sys_mac=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]')
   [ -n "$sys_mac" ] || sys_mac='00:00:00:00:00:00'
   jq -n --arg rt "$root_type" --arg om "$op_mode" --arg nm "$sys_name" --arg ip "$sys_ip" --arg mac "$sys_mac" '{

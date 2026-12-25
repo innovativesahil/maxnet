@@ -9,8 +9,8 @@ printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, mus
 [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
 type ensure_storage_default_credentials >/dev/null 2>&1 && ensure_storage_default_credentials || true
 
-SMB_USER=$(uci -q get samba4.pendrive.users || echo "maxnet")
-[ -n "$SMB_USER" ] || SMB_USER="maxnet"
+SMB_USER=$(uci -q get samba4.pendrive.users || echo "openwrt")
+[ -n "$SMB_USER" ] || SMB_USER="openwrt"
 DEF_KEY=""
 [ -s /etc/maxnet_storage.key ] && DEF_KEY=$(tr -d '\r\n' < /etc/maxnet_storage.key 2>/dev/null)
 HAS_SMB_PASS=false
@@ -26,10 +26,10 @@ AUTO_MOUNT=true
 
 LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-[ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+[ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
 SMB_IP="$LAN_IP"
-SYS_HOST=$(uci -q get system.@system[0].hostname || echo "Maxnet-Gateway")
-[ -z "$SYS_HOST" ] && SYS_HOST="Maxnet-Gateway"
+SYS_HOST=$(uci -q get system.@system[0].hostname || echo "home-router")
+[ -z "$SYS_HOST" ] && SYS_HOST="home-router"
 SMB_HOST="$SYS_HOST"
 
 # Check if USB storage is mounted consistently with topology/storage daemon
@@ -164,19 +164,19 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     if [ "$ACTION" = "reset_default" ]; then
         DEF_PASS=$(type get_or_init_storage_key >/dev/null 2>&1 && get_or_init_storage_key || echo "")
         [ -n "$DEF_PASS" ] || { printf '{"status":"error","message":"Unable to load storage default key"}\n'; exit 0; }
-        type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "maxnet" "$DEF_PASS" 0 || {
-            type ensure_storage_system_user >/dev/null 2>&1 && ensure_storage_system_user "maxnet" || true
-            printf "%s\n%s\n" "$DEF_PASS" "$DEF_PASS" | smbpasswd -s -a "maxnet" >/dev/null 2>&1
-            uci set samba4.pendrive.users="maxnet"
+        type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "openwrt" "$DEF_PASS" 0 || {
+            type ensure_storage_system_user >/dev/null 2>&1 && ensure_storage_system_user "openwrt" || true
+            printf "%s\n%s\n" "$DEF_PASS" "$DEF_PASS" | smbpasswd -s -a "openwrt" >/dev/null 2>&1
+            uci set samba4.pendrive.users="openwrt"
             uci set samba4.pendrive.guest_ok="no"
             uci set samba4.pendrive.force_root="1"
             uci commit samba4
             printf '0\n' > /etc/maxnet_smb_custom 2>/dev/null || rm -f /etc/maxnet_smb_custom
-            jq -cn --arg pass "$DEF_PASS" '{username:"maxnet",password:$pass,custom:false}' > /etc/maxnet_smb.json.tmp 2>/dev/null && chmod 600 /etc/maxnet_smb.json.tmp 2>/dev/null && mv -f /etc/maxnet_smb.json.tmp /etc/maxnet_smb.json 2>/dev/null || true
+            jq -cn --arg pass "$DEF_PASS" '{username:"openwrt",password:$pass,custom:false}' > /etc/maxnet_smb.json.tmp 2>/dev/null && chmod 600 /etc/maxnet_smb.json.tmp 2>/dev/null && mv -f /etc/maxnet_smb.json.tmp /etc/maxnet_smb.json 2>/dev/null || true
             /etc/init.d/samba4 restart >/dev/null 2>&1
             /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
         }
-        jq -cn --arg pass "$DEF_PASS" '{status:"ok",username:"maxnet",password:$pass,default_key:$pass,is_custom_pass:false,guest_ok:false,message:"Storage credentials reset to secure default (user: maxnet)"}'
+        jq -cn --arg pass "$DEF_PASS" '{status:"ok",username:"openwrt",password:$pass,default_key:$pass,is_custom_pass:false,guest_ok:false,message:"Storage credentials reset to secure default (user: openwrt)"}'
         exit 0
     fi
 
@@ -242,7 +242,7 @@ fi
 
 IS_CUSTOM_PASS=false
 [ -f /etc/maxnet_smb_custom ] && [ "$(cat /etc/maxnet_smb_custom 2>/dev/null | tr -d '[:space:]')" = "1" ] && IS_CUSTOM_PASS=true
-[ "$SMB_USER" != "maxnet" ] && IS_CUSTOM_PASS=true
+[ "$SMB_USER" != "openwrt" ] && IS_CUSTOM_PASS=true
 
 SMB_PASS=""
 if [ -s /etc/maxnet_smb.json ]; then

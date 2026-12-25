@@ -1,62 +1,62 @@
 #!/bin/sh
-# MAXNET Modular 5 GHz Regulatory & Driver Capability Engine
+# OpenWrt Modular 5 GHz Regulatory & Driver Capability Engine
 # Evaluates real hardware (iw phy / iwinfo / board.json), installed kernel
 # regulatory.db (via regdb_inspect.uc), self-managed firmware regdomains
 # (ath11k), DFS/CAC state (ubus hostapd), and bounded anti-loop fallback.
 
-: "${MAXNET_REGDB_PATH:=/lib/firmware/regulatory.db}"
-: "${MAXNET_REGDB_INSPECT:=/usr/lib/maxnet/regdb_inspect.uc}"
-: "${MAXNET_BOARD_JSON:=/etc/board.json}"
-: "${MAXNET_SYSFS_IEEE:=/sys/class/ieee80211}"
-: "${MAXNET_BOARD_NAME_FILE:=/tmp/sysinfo/board_name}"
-: "${MAXNET_DIAG_FILE:=/tmp/maxnet_wifi5_diag.json}"
-: "${MAXNET_FALLBACK_STATE_FILE:=/tmp/maxnet_wifi5_fallback_state.json}"
-: "${MAXNET_FALLBACK_LOCK_FILE:=/tmp/maxnet_he160_fallback.last}"
-: "${MAXNET_VERIFY_PID_FILE:=/var/run/maxnet_wifi_verify.pid}"
+: "${OpenWrt_REGDB_PATH:=/lib/firmware/regulatory.db}"
+: "${OpenWrt_REGDB_INSPECT:=/usr/lib/maxnet/regdb_inspect.uc}"
+: "${OpenWrt_BOARD_JSON:=/etc/board.json}"
+: "${OpenWrt_SYSFS_IEEE:=/sys/class/ieee80211}"
+: "${OpenWrt_BOARD_NAME_FILE:=/tmp/sysinfo/board_name}"
+: "${OpenWrt_DIAG_FILE:=/tmp/maxnet_wifi5_diag.json}"
+: "${OpenWrt_FALLBACK_STATE_FILE:=/tmp/maxnet_wifi5_fallback_state.json}"
+: "${OpenWrt_FALLBACK_LOCK_FILE:=/tmp/maxnet_he160_fallback.last}"
+: "${OpenWrt_VERIFY_PID_FILE:=/var/run/maxnet_wifi_verify.pid}"
 
 maxnet_iw() {
-	if [ -n "${MAXNET_IW_BIN:-}" ]; then
-		"$MAXNET_IW_BIN" "$@"
+	if [ -n "${OpenWrt_IW_BIN:-}" ]; then
+		"$OpenWrt_IW_BIN" "$@"
 	else
 		iw "$@"
 	fi
 }
 
 maxnet_iwinfo() {
-	if [ -n "${MAXNET_IWINFO_BIN:-}" ]; then
-		"$MAXNET_IWINFO_BIN" "$@"
+	if [ -n "${OpenWrt_IWINFO_BIN:-}" ]; then
+		"$OpenWrt_IWINFO_BIN" "$@"
 	elif command -v iwinfo >/dev/null 2>&1; then
 		iwinfo "$@"
 	fi
 }
 
 maxnet_ubus() {
-	if [ -n "${MAXNET_UBUS_BIN:-}" ]; then
-		"$MAXNET_UBUS_BIN" "$@"
+	if [ -n "${OpenWrt_UBUS_BIN:-}" ]; then
+		"$OpenWrt_UBUS_BIN" "$@"
 	elif command -v ubus >/dev/null 2>&1; then
 		ubus "$@"
 	fi
 }
 
 maxnet_uci() {
-	if [ -n "${MAXNET_UCI_BIN:-}" ]; then
-		"$MAXNET_UCI_BIN" "$@"
+	if [ -n "${OpenWrt_UCI_BIN:-}" ]; then
+		"$OpenWrt_UCI_BIN" "$@"
 	else
 		uci "$@"
 	fi
 }
 
 maxnet_ucode() {
-	if [ -n "${MAXNET_UCODE_BIN:-}" ]; then
-		"$MAXNET_UCODE_BIN" "$@"
+	if [ -n "${OpenWrt_UCODE_BIN:-}" ]; then
+		"$OpenWrt_UCODE_BIN" "$@"
 	else
 		ucode "$@"
 	fi
 }
 
 maxnet_wifi_reload() {
-	if [ -n "${MAXNET_WIFI_BIN:-}" ]; then
-		"$MAXNET_WIFI_BIN" reload
+	if [ -n "${OpenWrt_WIFI_BIN:-}" ]; then
+		"$OpenWrt_WIFI_BIN" reload
 	else
 		/sbin/wifi reload
 	fi
@@ -141,16 +141,16 @@ resolve_5g_radio() {
 	IF_5G=""
 	STA_IF_5G=""
 	rpath=$(maxnet_uci -q get "wireless.${R5G_DEV}.path" 2>/dev/null || true)
-	if [ -r "$MAXNET_BOARD_JSON" ]; then
+	if [ -r "$OpenWrt_BOARD_JSON" ]; then
 		if [ -n "$rpath" ]; then
-			PHY_5G=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' "$MAXNET_BOARD_JSON" 2>/dev/null | head -n 1)
+			PHY_5G=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' "$OpenWrt_BOARD_JSON" 2>/dev/null | head -n 1)
 		fi
-		[ -n "$PHY_5G" ] || PHY_5G=$(jq -r '.wlan // {} | to_entries[] | select(.value.info.bands["5G"] != null) | .key' "$MAXNET_BOARD_JSON" 2>/dev/null | head -n 1)
+		[ -n "$PHY_5G" ] || PHY_5G=$(jq -r '.wlan // {} | to_entries[] | select(.value.info.bands["5G"] != null) | .key' "$OpenWrt_BOARD_JSON" 2>/dev/null | head -n 1)
 	fi
 
-	if [ -z "$PHY_5G" ] || { [ -z "${MAXNET_IW_BIN:-}" ] && [ ! -d "${MAXNET_SYSFS_IEEE}/${PHY_5G}" ]; }; then
+	if [ -z "$PHY_5G" ] || { [ -z "${OpenWrt_IW_BIN:-}" ] && [ ! -d "${OpenWrt_SYSFS_IEEE}/${PHY_5G}" ]; }; then
 		PHY_5G=""
-		if [ -n "${MAXNET_IW_BIN:-}" ]; then
+		if [ -n "${OpenWrt_IW_BIN:-}" ]; then
 			for pname in phy0 phy1 phy2; do
 				if maxnet_iw phy "$pname" info 2>/dev/null | grep -qE "5180(\.0)? MHz|Band 2:"; then
 					PHY_5G="$pname"
@@ -158,7 +158,7 @@ resolve_5g_radio() {
 				fi
 			done
 		else
-			for wpath in "${MAXNET_SYSFS_IEEE}"/phy*; do
+			for wpath in "${OpenWrt_SYSFS_IEEE}"/phy*; do
 				[ -d "$wpath" ] || continue
 				pname=$(basename "$wpath")
 				if maxnet_iw phy "$pname" info 2>/dev/null | grep -qE "5180(\.0)? MHz|Band 2:"; then
@@ -210,15 +210,15 @@ get_wifi_driver_profile() {
 	BOARD_NAME=""
 	BG_RADAR_HW=0
 
-	if [ -r "$MAXNET_BOARD_NAME_FILE" ]; then
-		BOARD_NAME=$(tr -d '\r\n' < "$MAXNET_BOARD_NAME_FILE" 2>/dev/null || true)
+	if [ -r "$OpenWrt_BOARD_NAME_FILE" ]; then
+		BOARD_NAME=$(tr -d '\r\n' < "$OpenWrt_BOARD_NAME_FILE" 2>/dev/null || true)
 	fi
-	if [ -z "$BOARD_NAME" ] && [ -r "$MAXNET_BOARD_JSON" ]; then
-		BOARD_NAME=$(jq -r '.model.id // .model.name // ""' "$MAXNET_BOARD_JSON" 2>/dev/null || true)
+	if [ -z "$BOARD_NAME" ] && [ -r "$OpenWrt_BOARD_JSON" ]; then
+		BOARD_NAME=$(jq -r '.model.id // .model.name // ""' "$OpenWrt_BOARD_JSON" 2>/dev/null || true)
 	fi
 
-	if [ -n "$PHY_5G" ] && [ -L "${MAXNET_SYSFS_IEEE}/${PHY_5G}/device/driver" ]; then
-		WIFI_DRIVER=$(basename "$(readlink -f "${MAXNET_SYSFS_IEEE}/${PHY_5G}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+	if [ -n "$PHY_5G" ] && [ -L "${OpenWrt_SYSFS_IEEE}/${PHY_5G}/device/driver" ]; then
+		WIFI_DRIVER=$(basename "$(readlink -f "${OpenWrt_SYSFS_IEEE}/${PHY_5G}/device/driver" 2>/dev/null)" 2>/dev/null || true)
 	fi
 
 	local compat=""
@@ -241,9 +241,9 @@ get_wifi_driver_profile() {
 
 query_regdb_country_lines() {
 	local cc="$1"
-	if [ -r "$MAXNET_REGDB_INSPECT" ] && [ -r "$MAXNET_REGDB_PATH" ]; then
+	if [ -r "$OpenWrt_REGDB_INSPECT" ] && [ -r "$OpenWrt_REGDB_PATH" ]; then
 		local out
-		out=$(maxnet_ucode "$MAXNET_REGDB_INSPECT" "$cc" "$MAXNET_REGDB_PATH" 2>/dev/null || true)
+		out=$(maxnet_ucode "$OpenWrt_REGDB_INSPECT" "$cc" "$OpenWrt_REGDB_PATH" 2>/dev/null || true)
 		if [ -n "$out" ]; then
 			printf '%s\n' "$out" | jq -r '
 				"REGDB\t" + ((.found // false) | tostring) + "\t" + (.dfs_region // "UNSET") + "\t" + (.country // ""),
@@ -267,8 +267,8 @@ probe_5g_reg_caps() {
 	local phy_idx="${PHY_5G_IDX:-1}"
 	local hw_list="" board_modes=""
 	[ -n "$IF_5G" ] && hw_list=$(maxnet_iwinfo "$IF_5G" htmodelist 2>/dev/null || true)
-	if [ -z "$hw_list" ] && [ -n "$PHY_5G" ] && [ -r "$MAXNET_BOARD_JSON" ]; then
-		board_modes=$(jq -r --arg phy "$PHY_5G" '.wlan[$phy].info.bands["5G"].modes // [] | join(" ")' "$MAXNET_BOARD_JSON" 2>/dev/null || true)
+	if [ -z "$hw_list" ] && [ -n "$PHY_5G" ] && [ -r "$OpenWrt_BOARD_JSON" ]; then
+		board_modes=$(jq -r --arg phy "$PHY_5G" '.wlan[$phy].info.bands["5G"].modes // [] | join(" ")' "$OpenWrt_BOARD_JSON" 2>/dev/null || true)
 		hw_list="$board_modes"
 	fi
 
@@ -857,7 +857,7 @@ read_5g_runtime_diag() {
 	fi
 
 	local fb_json='{}'
-	[ -r "$MAXNET_FALLBACK_STATE_FILE" ] && fb_json=$(cat "$MAXNET_FALLBACK_STATE_FILE" 2>/dev/null || echo '{}')
+	[ -r "$OpenWrt_FALLBACK_STATE_FILE" ] && fb_json=$(cat "$OpenWrt_FALLBACK_STATE_FILE" 2>/dev/null || echo '{}')
 	local fb_code fb_msg fb_req_ht
 	fb_code=$(printf '%s' "$fb_json" | jq -r '.reason_code // ""' 2>/dev/null || true)
 	fb_msg=$(printf '%s' "$fb_json" | jq -r '.reason_message // ""' 2>/dev/null || true)
@@ -1012,16 +1012,16 @@ read_5g_runtime_diag() {
 }
 
 write_5g_diag_snapshot() {
-	local tmp="${MAXNET_DIAG_FILE}.tmp.$$"
+	local tmp="${OpenWrt_DIAG_FILE}.tmp.$$"
 	if read_5g_runtime_diag > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-		mv -f "$tmp" "$MAXNET_DIAG_FILE" 2>/dev/null || true
+		mv -f "$tmp" "$OpenWrt_DIAG_FILE" 2>/dev/null || true
 	else
 		rm -f "$tmp" 2>/dev/null || true
 	fi
 }
 
 clear_5g_fallback_state() {
-	rm -f "$MAXNET_FALLBACK_STATE_FILE" "$MAXNET_FALLBACK_LOCK_FILE" 2>/dev/null || true
+	rm -f "$OpenWrt_FALLBACK_STATE_FILE" "$OpenWrt_FALLBACK_LOCK_FILE" 2>/dev/null || true
 }
 
 save_5g_fallback_state() {
@@ -1034,8 +1034,8 @@ save_5g_fallback_state() {
 		--arg country "$cc" \
 		--arg channel "$ch" \
 		--argjson ts "$(date +%s 2>/dev/null || echo 0)" \
-		'{reason_code:$reason_code,reason_message:$reason_message,requested_htmode:$requested_htmode,fallback_htmode:$fallback_htmode,country:$country,channel:$channel,timestamp:$ts}' > "${MAXNET_FALLBACK_STATE_FILE}.tmp" 2>/dev/null && \
-		mv -f "${MAXNET_FALLBACK_STATE_FILE}.tmp" "$MAXNET_FALLBACK_STATE_FILE" 2>/dev/null || true
+		'{reason_code:$reason_code,reason_message:$reason_message,requested_htmode:$requested_htmode,fallback_htmode:$fallback_htmode,country:$country,channel:$channel,timestamp:$ts}' > "${OpenWrt_FALLBACK_STATE_FILE}.tmp" 2>/dev/null && \
+		mv -f "${OpenWrt_FALLBACK_STATE_FILE}.tmp" "$OpenWrt_FALLBACK_STATE_FILE" 2>/dev/null || true
 }
 
 verify_and_fallback_once() {
@@ -1058,11 +1058,11 @@ verify_and_fallback_once() {
 		*) write_5g_diag_snapshot; return 0 ;;
 	esac
 
-	local wait_s=0 max_wait="${MAXNET_VERIFY_MAX_WAIT:-22}" diag_json cac_act cac_left st_ap act_w sta_act sta_w bg_rad
-	[ -z "${MAXNET_VERIFY_MAX_WAIT:-}" ] && [ "$is_apsta" = "true" ] && max_wait=14
+	local wait_s=0 max_wait="${OpenWrt_VERIFY_MAX_WAIT:-22}" diag_json cac_act cac_left st_ap act_w sta_act sta_w bg_rad
+	[ -z "${OpenWrt_VERIFY_MAX_WAIT:-}" ] && [ "$is_apsta" = "true" ] && max_wait=14
 	while [ "$wait_s" -lt "$max_wait" ]; do
 		write_5g_diag_snapshot
-		diag_json=$(cat "$MAXNET_DIAG_FILE" 2>/dev/null || echo '{}')
+		diag_json=$(cat "$OpenWrt_DIAG_FILE" 2>/dev/null || echo '{}')
 		cac_act=$(printf '%s' "$diag_json" | jq -r '.dfs_cac_active // false' 2>/dev/null || echo "false")
 		cac_left=$(printf '%s' "$diag_json" | jq -r '.dfs_cac_left // 0' 2>/dev/null || echo "0")
 		st_ap=$(printf '%s' "$diag_json" | jq -r '.hostapd_status // ""' 2>/dev/null || true)
@@ -1106,7 +1106,7 @@ verify_and_fallback_once() {
 	done
 
 	write_5g_diag_snapshot
-	diag_json=$(cat "$MAXNET_DIAG_FILE" 2>/dev/null || echo '{}')
+	diag_json=$(cat "$OpenWrt_DIAG_FILE" 2>/dev/null || echo '{}')
 	st_ap=$(printf '%s' "$diag_json" | jq -r '.hostapd_status // ""' 2>/dev/null || true)
 	act_w=$(printf '%s' "$diag_json" | jq -r '.actual_width_mhz // 0' 2>/dev/null || echo "0")
 	cac_act=$(printf '%s' "$diag_json" | jq -r '.dfs_cac_active // false' 2>/dev/null || echo "false")
@@ -1120,12 +1120,12 @@ verify_and_fallback_once() {
 
 	local cfg_hash last_hash=""
 	cfg_hash="${cur_cc}|${cur_ch}|${cur_ht}|${cur_he160}|${wwan_dis}|${cur_ssid}|${sta_w:-0}|${act_w:-0}"
-	[ -r "$MAXNET_FALLBACK_LOCK_FILE" ] && last_hash=$(cat "$MAXNET_FALLBACK_LOCK_FILE" 2>/dev/null || true)
+	[ -r "$OpenWrt_FALLBACK_LOCK_FILE" ] && last_hash=$(cat "$OpenWrt_FALLBACK_LOCK_FILE" 2>/dev/null || true)
 	if [ "$cfg_hash" = "$last_hash" ]; then
 		logger -t maxnet_wifi "HE160 post-apply verify skipped repeat reload for $cfg_hash (status=$st_ap width=$act_w)" 2>/dev/null || true
 		return 0
 	fi
-	printf '%s' "$cfg_hash" > "$MAXNET_FALLBACK_LOCK_FILE" 2>/dev/null || true
+	printf '%s' "$cfg_hash" > "$OpenWrt_FALLBACK_LOCK_FILE" 2>/dev/null || true
 
 	local safe_ht fb_code fb_msg new_he160="0" pfx="HE"
 	case "$cur_ht" in VHT*) pfx="VHT" ;; esac
@@ -1178,18 +1178,18 @@ verify_and_fallback_once() {
 }
 
 schedule_5g_post_apply_verify() {
-	if [ -r "$MAXNET_VERIFY_PID_FILE" ]; then
+	if [ -r "$OpenWrt_VERIFY_PID_FILE" ]; then
 		local old_pid
-		old_pid=$(cat "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true)
+		old_pid=$(cat "$OpenWrt_VERIFY_PID_FILE" 2>/dev/null || true)
 		[ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
 	fi
 	(
 		for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
 		sleep 4
 		verify_and_fallback_once
-		rm -f "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true
+		rm -f "$OpenWrt_VERIFY_PID_FILE" 2>/dev/null || true
 	) </dev/null >/dev/null 2>&1 &
-	echo "$!" > "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true
+	echo "$!" > "$OpenWrt_VERIFY_PID_FILE" 2>/dev/null || true
 }
 
 # Reconcile shared 5 GHz AP+STA radio channel & bandwidth after wwan up/roam/reconnect

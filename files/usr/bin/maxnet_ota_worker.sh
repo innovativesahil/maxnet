@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ASYNCHRONOUS OTA WORKER (Zero-Sig, Multi-Gate Verified Sysupgrade)
+# OpenWrt ASYNCHRONOUS OTA WORKER (Zero-Sig, Multi-Gate Verified Sysupgrade)
 # Downloads, verifies, snapshots fallback config, and executes sysupgrade with:
 # 1. Atomic Lock Guard (prevents concurrent/corrupted OTA runs)
 # 2. HTTPS Mirror Enforcement (no plaintext HTTP OTA)
@@ -46,7 +46,7 @@ set_status() {
 }
 
 mark_auto_failed() {
-    if [ "${MAXNET_OTA_SOURCE:-manual}" = "auto" ] && [ -n "$LATEST_BUILD" ] && [ "$LATEST_BUILD" -gt 0 ] 2>/dev/null; then
+    if [ "${OpenWrt_OTA_SOURCE:-manual}" = "auto" ] && [ -n "$LATEST_BUILD" ] && [ "$LATEST_BUILD" -gt 0 ] 2>/dev/null; then
         printf '%s\n' "$LATEST_BUILD" > "$FAILED_BUILD_FILE" 2>/dev/null || true
     fi
 }
@@ -231,7 +231,7 @@ if [ "$ACTION" != "flash_clean" ]; then
         && mv -f "${PREBACKUP_FILE}.tmp.$$" "$PREBACKUP_FILE" 2>/dev/null \
         || rm -f "${PREBACKUP_FILE}.tmp.$$" 2>/dev/null
     jq -cn --arg prev "$CURRENT_BUILD" --arg target "$LATEST_BUILD" --arg ver "$LATEST_TAG" \
-        --arg src "${MAXNET_OTA_SOURCE:-manual}" --argjson ts "$(date +%s)" \
+        --arg src "${OpenWrt_OTA_SOURCE:-manual}" --argjson ts "$(date +%s)" \
         '{prev_build:$prev,target_build:$target,target_ver:$ver,source:$src,ts:$ts}' > "${PENDING_FILE}.tmp.$$" 2>/dev/null \
         && mv -f "${PENDING_FILE}.tmp.$$" "$PENDING_FILE" 2>/dev/null \
         || rm -f "${PENDING_FILE}.tmp.$$" 2>/dev/null
@@ -242,7 +242,7 @@ mv "$DL_FILE" "$FINAL_FILE"
 chmod +x "$FINAL_FILE"
 rm -f "$FAILED_BUILD_FILE"
 
-if [ "${MAXNET_OTA_DRY_RUN:-0}" = "1" ]; then
+if [ "${OpenWrt_OTA_DRY_RUN:-0}" = "1" ]; then
     set_status "verified_dry_run" 100 "Dry run passed: SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
     rm -f "$FINAL_FILE" "$PENDING_FILE"
     exit 0

@@ -1,8 +1,0 @@
-config ttyd
-	option enable '0'
-	option port '7681'
-	option interface 'loopback'
-	option command '/bin/login'
-	option index '/www/ttyd.html'
-	list client_option 'allowTransparency=true'
-	list client_option 'theme={"background": "transparent"}'

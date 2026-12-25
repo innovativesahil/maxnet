@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET OS LED Internet Monitor
+# OpenWrt OS LED Internet Monitor
 # Red: Boot/Error | Blue Blink: Awaiting Uplink | Green: Internet Online
 
 CONF_FILE="/etc/maxnet_hardware.json"

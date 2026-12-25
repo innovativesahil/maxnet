@@ -1,5 +1,5 @@
 #!/bin/sh
-# Maxnet Gateway Persistent Traffic & 30-Day Device History Daemon
+# OpenWrt Gateway Persistent Traffic & 30-Day Device History Daemon
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || exit 1
 

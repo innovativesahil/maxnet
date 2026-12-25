@@ -165,22 +165,22 @@ let timer = null;
         if (!ct.includes("json")) return;
         const data = await res.json();
         if (data && data.status === 'ok') {
-          const host = data.hostname || (data.router && data.router.hostname) || 'MAXNET';
+          const host = data.hostname || (data.router && data.router.hostname) || 'home-router';
           const firmware = String(data.firmware || '').trim();
           if (firmware && firmware.toLowerCase() !== 'unknown') {
             const version = firmware.toUpperCase().startsWith('V') ? firmware.toUpperCase() : `V${firmware}`;
-            document.title = `MAXNET | ${version}`;
+            document.title = `OpenWrt | ${version}`;
             const hdrVer = document.getElementById('headerVer');
             if (hdrVer) hdrVer.textContent = version.toLowerCase();
           } else {
-            document.title = 'MAXNET';
+            document.title = 'OpenWrt';
             const hdrVer = document.getElementById('headerVer');
             if (hdrVer && !hdrVer.textContent) hdrVer.textContent = 'N/A';
           }
           const titleEl = document.getElementById('loginDeviceHostTitle');
           if (titleEl) {
-            titleEl.textContent = 'MAXNET';
-            if (host && host.toUpperCase() !== 'MAXNET') {
+            titleEl.textContent = host || 'home-router';
+            if (host && host.toUpperCase() !== 'home-router') {
               titleEl.title = host.toUpperCase();
             }
           }
@@ -269,7 +269,7 @@ let timer = null;
         setTopoLoadingState(true);
       }
       
-      initMaxnetWebSocket();
+      initOpenWrtWebSocket();
       fetchData();
       setupTimer();
       setTimeout(checkUpdateStatus, 2000);
@@ -477,13 +477,7 @@ let timer = null;
         title: 'Notifications',
         badge: 'NOTIFICATIONS',
         badgeColor: '#f59e0b'
-      },
-      'acc-webhooks': {
-        title: 'Webhooks',
-        badge: 'WEBHOOKS',
-        badgeColor: '#0ea5e9'
-      },
-      'acc-topo-layers': {
+      },      'acc-topo-layers': {
         title: 'Network Topology',
         badge: 'LAYERS 2 & 3',
         badgeColor: '#38bdf8'
@@ -527,13 +521,7 @@ let timer = null;
         title: 'Service Manager',
         badge: 'DYNAMIC SERVICES',
         badgeColor: '#8b5cf6'
-      },
-      'acc-adb-device': {
-        title: 'ADB Devices',
-        badge: 'ANDROID & HARDWARE',
-        badgeColor: '#38bdf8'
-      },
-      'acc-smb-storage': {
+      },      'acc-smb-storage': {
         title: 'Storage Manager',
         badge: 'NAS STORAGE',
         badgeColor: '#c084fc'
@@ -592,13 +580,7 @@ let timer = null;
         title: 'Package Manager',
         badge: 'SOFTWARE & PLUGINS',
         badgeColor: '#38bdf8'
-      },
-      'acc-terminal-cli': {
-        title: 'Terminal Console',
-        badge: 'ROOT SHELL',
-        badgeColor: '#10b981'
-      },
-      'acc-static-leases': {
+      },      'acc-static-leases': {
         title: 'Static IP Reservations',
         badge: 'DHCP LEASES',
         badgeColor: '#06b6d4'
@@ -850,16 +832,10 @@ let timer = null;
       } else if (id === 'acc-notifications') {
         document.body.classList.remove('terminal-active');
         if (typeof loadNotificationsPage === 'function') loadNotificationsPage();
-      } else if (id === 'acc-webhooks') {
-        document.body.classList.remove('terminal-active');
-        if (typeof loadWebhooksConfig === 'function') loadWebhooksConfig();
       } else if (id === 'acc-sys-info' || id === 'acc-device-info') {
         document.body.classList.remove('terminal-active');
         if (typeof initAboutSupportLink === 'function') initAboutSupportLink();
         if (typeof fetchDeviceInfo === 'function') fetchDeviceInfo();
-      } else if (id === 'acc-terminal-cli') {
-        document.body.classList.add('terminal-active');
-        if (typeof initNativeTerminal === 'function') initNativeTerminal();
       } else if (id === 'acc-wifi') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchWifiConfig === 'function') fetchWifiConfig();
@@ -948,16 +924,6 @@ let timer = null;
       } else if (id === 'acc-usb-wan') {
         document.body.classList.remove('terminal-active');
         if (typeof loadUsbWanConfig === 'function') loadUsbWanConfig();
-      } else if (id === 'acc-adb-device') {
-        document.body.classList.remove('terminal-active');
-        if (typeof fetchAdbDeviceList === 'function') fetchAdbDeviceList();
-        const curHash = window.location.hash || '';
-        if (curHash.includes('&dev=')) {
-          const devSer = decodeURIComponent(curHash.split('&dev=')[1].split('&')[0]);
-          if (devSer) openAdbDeviceDetail(devSer, false);
-        } else {
-          closeAdbDeviceDetail(false);
-        }
       }
 
       if (pushHistory) {
@@ -978,7 +944,7 @@ let timer = null;
 
     
     /* ========================================================================
-       MAXNET REAL-TIME LIVE INPUT VALIDATION & USB WAN ENGINE
+       OpenWrt REAL-TIME LIVE INPUT VALIDATION & USB WAN ENGINE
        ======================================================================== */
 
     function getValidationTypeForKey(key) {
@@ -1075,7 +1041,7 @@ let timer = null;
         errors.push('Static IPv4 address is required');
       } else if (!isValidUsableIpv4(ip)) {
         ipOk = false;
-        errors.push('Enter a valid unicast IPv4 address (e.g. 10.0.0.4)');
+        errors.push('Enter a valid unicast IPv4 address (e.g. 192.168.100.4)');
       }
 
       if (!isValidHostNetmask(mask)) {
@@ -1152,7 +1118,7 @@ let timer = null;
           errorText = 'IPv4 address cannot be empty';
         } else if (!isValidUsableIpv4(val)) {
           isValid = false;
-          errorText = 'Enter a valid unicast IPv4 host address (e.g. 10.0.0.1)';
+          errorText = 'Enter a valid unicast IPv4 host address (e.g. 192.168.100.1)';
         } else {
           const netMaskVal = document.getElementById('netMask')?.value?.trim() || '255.255.255.0';
           const netGwVal = key === 'lan_ip' ? '' : '';
@@ -1178,7 +1144,7 @@ let timer = null;
           isValid = false;
           errorText = 'Enter a valid unicast Gateway IPv4 (or leave blank)';
         } else if (key === 'net_gateway') {
-          const lanIpVal = (document.getElementById('netLanIp')?.value || '10.0.0.1').trim();
+          const lanIpVal = (document.getElementById('netLanIp')?.value || '192.168.100.1').trim();
           const netMaskVal = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
           const relErr = validateIPv4NetworkRelation(lanIpVal, netMaskVal, val);
           if (relErr) {
@@ -1359,7 +1325,7 @@ let timer = null;
     function validateRemApSystemInputs() {
       const st = _currentRemApData?.st || {};
       const ipMode = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
-      const hostname = (st.hostname || 'MAXNET-Node').trim();
+      const hostname = (st.hostname || 'home-router').trim();
       const hostOk = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(hostname);
       if (!hostOk) {
         return { valid: false, hostname, error: 'Node name must use 1-63 letters, digits, or hyphens' };
@@ -1387,7 +1353,7 @@ let timer = null;
       const macOk = isValidMac(mac);
       let ipOk = isValidUsableIpv4(ip);
       if (!macOk) err = 'Enter a valid client MAC address (AA:BB:CC:DD:EE:FF)';
-      else if (!ipOk) err = 'Enter a valid unicast reservation IPv4 (e.g. 10.0.0.50)';
+      else if (!ipOk) err = 'Enter a valid unicast reservation IPv4 (e.g. 192.168.100.50)';
       else {
         const lanIp = (document.getElementById('netLanIp')?.value || '').trim();
         const lanMask = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
@@ -2532,7 +2498,7 @@ function handleSettingsBack() {
       if (nodeType === 'modem') {
         const mob = d.mobile || {};
         const usbDevs = Array.isArray(d.usb_devices) ? d.usb_devices : [];
-        const currentLanIp = (d.network && d.network.lan_ip) || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+        const currentLanIp = (d.network && d.network.lan_ip) || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '192.168.100.1';
         const dev = (bwLinks && bwLinks[modemIndex] && bwLinks[modemIndex].deviceData) || usbDevs[modemIndex] || (modemIndex === 0 && mob.connected ? {
           model: mob.model,
           is_wan: true,
@@ -2803,7 +2769,7 @@ function handleSettingsBack() {
         const storTotal = stor.total || uDev.total_space || '--';
         const storFree = stor.free || uDev.free_space || '--';
         const storSpd = uDev.speed_mbps ? `${uDev.speed_mbps} Mbps` : '--';
-        const storShare = stor.share_path || uDev.share_path || `\\\\${d.network?.lan_ip || '10.0.0.1'}\\Pendrive`;
+        const storShare = stor.share_path || uDev.share_path || `\\\\${d.network?.lan_ip || '192.168.100.1'}\\Pendrive`;
 
         gridHtml = `
           <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; width:100%; box-sizing:border-box;">
@@ -2874,7 +2840,7 @@ function handleSettingsBack() {
             </div>
             <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
               <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Gateway IP</span>
-              <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">${escapeHtml(net.lan_ip || '10.0.0.1')}</strong>
+              <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">${escapeHtml(net.lan_ip || '192.168.100.1')}</strong>
             </div>
             <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
               <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Ethernet Ports</span>
@@ -3702,20 +3668,20 @@ function handleSettingsBack() {
       `;
     }
 
-    const MAXNET_MODE_META = {
-      router:    { type: 'router',    short: 'ROUTER',   badge: 'ROUTER',    color: '#10b981', chip: 'Rtr',  modelLabel: 'MAXNET Router' },
-      mesh_node: { type: 'mesh_node', short: 'MESH',     badge: 'MESH',      color: '#a855f7', chip: 'Mesh', modelLabel: 'MAXNET Mesh Node' },
-      ap:        { type: 'ap',        short: 'AP',       badge: 'AP ONLINE', color: '#10b981', chip: 'AP',   modelLabel: 'MAXNET Access Point' },
-      repeater:  { type: 'repeater',  short: 'REPEATER', badge: 'REPEATER',  color: '#38bdf8', chip: 'Rep',  modelLabel: 'MAXNET Repeater' },
-      bridge:    { type: 'bridge',    short: 'BRIDGE',   badge: 'BRIDGE',    color: '#f59e0b', chip: 'Br',   modelLabel: 'MAXNET Bridge' },
-      wisp:      { type: 'wisp',      short: 'WISP',     badge: 'WISP',      color: '#3b82f6', chip: 'WISP', modelLabel: 'MAXNET WISP Router' },
+    const OpenWrt_MODE_META = {
+      router:    { type: 'router',    short: 'ROUTER',   badge: 'ROUTER',    color: '#10b981', chip: 'Rtr',  modelLabel: 'OpenWrt Router' },
+      mesh_node: { type: 'mesh_node', short: 'MESH',     badge: 'MESH',      color: '#a855f7', chip: 'Mesh', modelLabel: 'OpenWrt Mesh Node' },
+      ap:        { type: 'ap',        short: 'AP',       badge: 'AP ONLINE', color: '#10b981', chip: 'AP',   modelLabel: 'OpenWrt Access Point' },
+      repeater:  { type: 'repeater',  short: 'REPEATER', badge: 'REPEATER',  color: '#38bdf8', chip: 'Rep',  modelLabel: 'OpenWrt Repeater' },
+      bridge:    { type: 'bridge',    short: 'BRIDGE',   badge: 'BRIDGE',    color: '#f59e0b', chip: 'Br',   modelLabel: 'OpenWrt Bridge' },
+      wisp:      { type: 'wisp',      short: 'WISP',     badge: 'WISP',      color: '#3b82f6', chip: 'WISP', modelLabel: 'OpenWrt WISP Router' },
       switch:    { type: 'switch',    short: 'SWITCH',   badge: 'SWITCH',    color: '#94a3b8', chip: 'Sw',   modelLabel: 'Network Switch' }
     };
 
-    function getMaxnetModeMeta(rawMode) {
+    function getOpenWrtModeMeta(rawMode) {
       const key = String(rawMode || '').toLowerCase().trim();
-      if (key === 'mesh') return MAXNET_MODE_META.mesh_node;
-      return MAXNET_MODE_META[key] || MAXNET_MODE_META.ap;
+      if (key === 'mesh') return OpenWrt_MODE_META.mesh_node;
+      return OpenWrt_MODE_META[key] || OpenWrt_MODE_META.ap;
     }
 
     function showTopoNodeDetail(target, isPort, e) {
@@ -3739,7 +3705,7 @@ function handleSettingsBack() {
       function getInitialGatewayHostIp() {
         return (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip)
           || (window.location && window.location.hostname)
-          || '10.0.0.1';
+          || '192.168.100.1';
       }
       function formatWanModeLabel(rawMode) {
         const s = String(rawMode || '').trim();
@@ -3844,7 +3810,7 @@ function handleSettingsBack() {
       // CASE 2: Main / Root Router / Local Gateway (any operation mode)
       else if (target.id === 'root' || (['router', 'mesh_node', 'ap', 'repeater', 'bridge', 'wisp'].includes(target.type) && !target.uplinkPort)) {
         const detectedMode = cache.operation_mode || target.operation_mode || _opModeState?.mode || ((cache.repeater && cache.repeater.connected) ? 'repeater' : (target.type === 'mesh_node' ? 'mesh_node' : 'router'));
-        title = router.hostname || target.name || 'MAXNET';
+        title = router.hostname || target.name || 'home-router';
         sub = (typeof getRoleDisplayLabel === 'function') ? getRoleDisplayLabel(detectedMode) : 'Main Router';
         statusText = 'ONLINE';
         badgeClass = 'card-badge emerald';
@@ -3879,7 +3845,7 @@ function handleSettingsBack() {
         rows += renderInfoRow(iconTemp, 'Temperature', tempVal);
         rows += renderInfoRow(iconClients, 'Active Clients', clientCount);
       }
-      // CASE 3: Subordinate MAXNET Node (Mesh / AP / Repeater / Bridge / WISP) or Router / Switch
+      // CASE 3: Subordinate OpenWrt Node (Mesh / AP / Repeater / Bridge / WISP) or Router / Switch
       else if (['mesh_node', 'ap', 'repeater', 'bridge', 'wisp'].includes(target.type) || (target.type === 'router' && target.uplinkPort)) {
         const matchedMeshAp = (_apDevicesCache || []).find(a =>
           (target.mac && a.device_id && a.device_id.toLowerCase() === target.mac.toLowerCase()) ||
@@ -3888,11 +3854,11 @@ function handleSettingsBack() {
         );
         const t = matchedMeshAp?.telemetry || {};
         const effMode = target.mode || matchedMeshAp?.mode || (target.type !== 'router' ? target.type : 'router');
-        const modeMeta = getMaxnetModeMeta(effMode);
+        const modeMeta = getOpenWrtModeMeta(effMode);
         const isMeshTarget = effMode === 'mesh_node';
-        const isMaxnetPeer = !!matchedMeshAp || ['mesh_node', 'repeater', 'bridge', 'wisp'].includes(target.type);
+        const isOpenWrtPeer = !!matchedMeshAp || ['mesh_node', 'repeater', 'bridge', 'wisp'].includes(target.type);
         title = target.name || t.hostname || modeMeta.modelLabel;
-        sub = target.model || t.model || (isMaxnetPeer ? modeMeta.modelLabel : (target.type === 'ap' ? 'Standalone Access Point' : 'Network Switch / Router'));
+        sub = target.model || t.model || (isOpenWrtPeer ? modeMeta.modelLabel : (target.type === 'ap' ? 'Standalone Access Point' : 'Network Switch / Router'));
         const isOnline = target.status !== 'offline' && (matchedMeshAp ? matchedMeshAp.online !== false : true);
         statusText = isOnline ? modeMeta.badge : 'OFFLINE';
         badgeClass = isOnline ? 'card-badge emerald' : 'card-badge red';
@@ -3923,7 +3889,7 @@ function handleSettingsBack() {
         if (wifi2 || wifi5) {
           rows += renderInfoRow(iconWifi, 'Wi-Fi Names', [wifi2, wifi5].filter(Boolean).join(' · '));
         }
-        if (isMaxnetPeer || target.type === 'ap' || matchedMeshAp) {
+        if (isOpenWrtPeer || target.type === 'ap' || matchedMeshAp) {
           rows += renderInfoRow(iconClients, 'Wi-Fi Clients', `${wifiClientsCnt} Connected`);
           if (t.cpu_pct !== undefined || target.cpu_pct !== undefined) {
             rows += renderInfoRow(iconCpu, 'CPU Load', `${Math.round(Number(t.cpu_pct ?? target.cpu_pct ?? 0))}%`);
@@ -3938,7 +3904,8 @@ function handleSettingsBack() {
             rows += `<div style="margin-top:8px;"><button type="button" class="mh-btn" data-ap-id="${escapeHtml(matchedMeshAp.device_id)}" onclick="closeTopoNodeDetail(); openApDetailPage(this.dataset.apId)" style="width:100%; justify-content:center; padding:8px;">OPEN MESH NODE SETTINGS</button></div>`;
           }
         } else {
-          const speed = target.wan_speed ? `${target.wan_speed} Mbps` : '1000 Mbps';
+          const wanSpdNum = Number(target.wan_speed || 0);
+          const speed = wanSpdNum > 0 ? (wanSpdNum >= 1000 ? `${wanSpdNum % 1000 === 0 ? (wanSpdNum / 1000) : (wanSpdNum / 1000).toFixed(1)} Gbps` : `${wanSpdNum} Mbps`) : 'Unknown';
           const ports = target.numPorts ? `${target.numPorts} Ports` : '4 Ports';
           rows += renderInfoRow(iconSpeed, 'Link Speed', speed);
           rows += renderInfoRow(iconLink, 'Ethernet Ports', ports);
@@ -3959,7 +3926,7 @@ function handleSettingsBack() {
         const devNode = stor.device || matchedStorDev.device || '/dev/sda1';
         const busSpd = Number(target.speed_mbps || matchedStorDev.speed_mbps || 0);
         const busLabel = busSpd >= 5000 ? 'USB 3.0 (5 Gbps)' : (busSpd > 0 && busSpd < 5000 ? 'USB 2.0 (480 Mbps)' : (matchedStorDev.standard || 'USB Storage'));
-        const lanHost = net.lan_ip || window.location.hostname || '10.0.0.1';
+        const lanHost = net.lan_ip || window.location.hostname || '192.168.100.1';
         const shareName = stor.share_name || matchedStorDev.share_name || 'Pendrive';
         const share = `\\\\${lanHost}\\${shareName}`;
 
@@ -3999,7 +3966,21 @@ function handleSettingsBack() {
         const attached = target.child ? (target.child.name || target.child.ip || 'Connected Entity') : 'None';
         const attachedIp = target.child?.ip || '--';
 
-        rows += renderInfoRow(iconPort, 'Port Status', hasChild ? '1000 Mbps Full Duplex' : 'Link Down');
+        let portStatusText = 'Link Down';
+        if (hasChild) {
+          const rawPSpd = Number(target.speed_mbps || target.speed || 0);
+          if (rawPSpd >= 1000) {
+            const g = rawPSpd % 1000 === 0 ? (rawPSpd / 1000) : (rawPSpd / 1000).toFixed(1);
+            portStatusText = `${g} Gbps Full Duplex`;
+          } else if (rawPSpd > 0) {
+            portStatusText = `${Math.round(rawPSpd)} Mbps ${target.duplex && target.duplex !== 'none' ? (target.duplex.charAt(0).toUpperCase() + target.duplex.slice(1) + ' Duplex') : 'Full Duplex'}`;
+          } else if (target.child || (target.child && target.child.status)) {
+            portStatusText = 'Link Up (speed unknown)';
+          } else {
+            portStatusText = 'Link Up';
+          }
+        }
+        rows += renderInfoRow(iconPort, 'Port Status', portStatusText);
         rows += renderInfoRow(iconLink, 'Port Role', role);
         rows += renderInfoRow(iconClients, 'Attached Host', attached);
         if (target.child?.ip) {
@@ -4021,9 +4002,34 @@ function handleSettingsBack() {
         badgeClass = isBlocked ? 'card-badge red' : (isOnline ? 'card-badge emerald' : 'card-badge zinc');
         iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 
-        const connType = (target.band || liveClient?.band || liveClient?.wifi) ? 'Wi-Fi Wireless' : 'Ethernet Cable';
-        const rawSpeedVal = target.linkSpeed || liveClient?.rate || liveClient?.link_speed;
-        const speed = rawSpeedVal ? (/mbps|gbps|kbps|bit\/s/i.test(String(rawSpeedVal)) ? String(rawSpeedVal) : `${rawSpeedVal} Mbps`) : 'Auto';
+        const connType = (target.band || liveClient?.band || liveClient?.wifi || target.linkSpeed) ? 'Wi-Fi Wireless' : 'Ethernet Cable';
+        let rawSpeedVal = target.linkSpeed || liveClient?.link_speed || liveClient?.rate;
+        if (!rawSpeedVal && target.speed_mbps) rawSpeedVal = target.speed_mbps;
+        if (!rawSpeedVal && window._topoTree) {
+          const walkPorts = (n) => {
+            if (!n || !Array.isArray(n.ports)) return 0;
+            for (const pp of n.ports) {
+              if (pp && pp.child === target) return Number(pp.speed_mbps || 0);
+              if (pp && pp.child) {
+                const hit = walkPorts(pp.child);
+                if (hit) return hit;
+              }
+            }
+            return 0;
+          };
+          const foundPortSpeed = walkPorts(window._topoTree);
+          if (foundPortSpeed > 0) rawSpeedVal = foundPortSpeed;
+        }
+        let speed = 'Auto';
+        if (rawSpeedVal) {
+          if (/mbps|gbps|kbps|bit\/s/i.test(String(rawSpeedVal))) {
+            speed = String(rawSpeedVal);
+          } else {
+            const numSpd = Number(rawSpeedVal) || 0;
+            if (numSpd >= 1000) speed = `${numSpd % 1000 === 0 ? (numSpd / 1000) : (numSpd / 1000).toFixed(1)} Gbps`;
+            else if (numSpd > 0) speed = `${Math.round(numSpd)} Mbps`;
+          }
+        }
         const leaseTime = liveClient?.lease_expires || liveClient?.lease || '--';
 
         rows += renderInfoRow(iconIp, 'IP Address', ip, ip !== '--' ? ip : null);
@@ -4077,8 +4083,8 @@ function handleSettingsBack() {
           actions.push(`<button type="button" class="mn-btn" onclick="closeTopoNodeDetail();openSettingPage('acc-usb-wan')">USB WAN</button>`);
           actions.push(`<button type="button" class="mn-btn mn-btn-primary" onclick="closeTopoNodeDetail();openSettingPage('acc-operation-mode')">Operation Mode</button>`);
         } else if (isPeerRouter) {
-          const hasPeerMaxnet = !!(target.is_maxnet_peer || target.mode || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge');
-          if (rawPeerIp && hasPeerMaxnet) {
+          const hasPeerOpenWrt = !!(target.is_maxnet_peer || target.mode || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge');
+          if (rawPeerIp && hasPeerOpenWrt) {
             actions.push(`<a class="mn-btn" href="https://${escapeHtml(rawPeerIp)}/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Router WebUI</a>`);
             actions.push(`<a class="mn-btn mn-btn-primary" href="https://${escapeHtml(rawPeerIp)}/#setting=acc-operation-mode" target="_blank" rel="noopener noreferrer" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">Operation Mode</a>`);
           } else if (target.type === 'mesh_node' || target.type === 'ap') {
@@ -4203,7 +4209,7 @@ function handleSettingsBack() {
 
       const evidenceList = (node && Array.isArray(node.evidence) && node.evidence.length > 0) ? node.evidence : [
         (node && node.type === 'router') ? 'Host Gateway configured as primary network router' :
-        (node && node.type === 'mesh_node') ? 'Synced MAXNET Mesh Node (802.11r/k/v Roaming)' :
+        (node && node.type === 'mesh_node') ? 'Synced OpenWrt Mesh Node (802.11r/k/v Roaming)' :
         (node && node.type === 'ap') ? 'Identified as infrastructure node via multi-MAC bridge port' :
         'Direct client connected to local network interface'
       ];
@@ -4957,7 +4963,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       lanPorts.forEach((p, idx) => {
-        const childModeChip = p.child ? getMaxnetModeMeta(p.child.mode || p.child.type).chip : 'Mesh';
+        const childModeChip = p.child ? getOpenWrtModeMeta(p.child.mode || p.child.type).chip : 'Mesh';
         let portLabel = p.link_type === 'wifi_backhaul' ? (p.short_label || childModeChip) : ('L' + (idx + 1));
         if (p.role === 'uplink' || p.uplink) {
           portLabel = portLabel + '↑';
@@ -5653,9 +5659,8 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       document.querySelectorAll(".topo-edge-speed-pill text[data-speed-ip]").forEach((el) => {
-        const ip = el.getAttribute("data-speed-ip");
         const fallback = el.getAttribute("data-fallback-speed") || "--";
-        el.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(ip), fallback);
+        el.textContent = fallback;
       });
     }
 
@@ -5797,7 +5802,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       };
 
       if (!window._topoTree) {
-        const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
+        const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '192.168.100.1';
         const currentMac = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_mac) || '--';
         window._topoTree = normalizeTopologyTree(window._topologyLayers, currentLanIp, currentMac);
       }
@@ -5890,7 +5895,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           attrs["data-fallback-speed"] = fallback;
         }
         const tSpd = mk("text", attrs, lblG);
-        tSpd.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(childIp), fallback);
+        tSpd.textContent = fallback;
       }
 
       let globalMinX = rtrCenterX - 100;
@@ -6656,7 +6661,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         const rawNodeMode = isRoot
           ? (d.operation_mode || d.mesh?.mode || node.mode || node.type || 'router')
           : (node.mode || node.type || 'ap');
-        const modeMeta = getMaxnetModeMeta(rawNodeMode);
+        const modeMeta = getOpenWrtModeMeta(rawNodeMode);
         const isMeshNode = (modeMeta.type === 'mesh_node');
         if (isMeshNode) {
           drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color, chassisG);
@@ -6676,7 +6681,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           y: l.y + 18.5,
           style: `font-size:10.8px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textMain};`
         }, chassisG);
-        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || modeMeta.modelLabel);
+        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "OpenWrt") : (node.name || modeMeta.modelLabel);
         if (apTitle.length > 14) apTitle = apTitle.substring(0, 13) + "…";
         tTitle.textContent = apTitle;
 
@@ -6686,11 +6691,11 @@ function drawStorageIconSmall(x, y, color, parent) {
           y: l.y + 31.5,
           style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${isRoot ? topoTheme.textMuted : modeMeta.color};`
         }, chassisG);
-        const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || (window.location && window.location.hostname) || "10.0.0.1") : (node.ip || "--"));
+        const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || (window.location && window.location.hostname) || "192.168.100.1") : (node.ip || "--"));
         const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
         tIp.textContent = rtrIp;
 
-        // Combined Live Speed in Root Header or Mode Badge on downstream MAXNET/Switch nodes
+        // Combined Live Speed in Root Header or Mode Badge on downstream OpenWrt/Switch nodes
         if (isRoot) {
           const spdG = mk("g", { class: "topo-router-combined-speed" }, chassisG);
           const softDarkSpeedColor = isLight ? "#334155" : "#cbd5e1";
@@ -7675,7 +7680,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           if (typeof normalizeTopologyTree === 'function') {
             window._topoTree = normalizeTopologyTree(
               d.topology_layers,
-              (d.network && d.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1',
+              (d.network && d.network.lan_ip) || (window.location && window.location.hostname) || '192.168.100.1',
               (d.network && d.network.lan_mac) || '--'
             );
           }
@@ -7728,13 +7733,13 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
       const verStr = String(d.firmware || d.router?.version || '').trim();
       const hTitle = document.getElementById('dashBrandTitle');
-      if (hTitle) hTitle.textContent = 'MAXNET';
+      if (hTitle) hTitle.textContent = 'OpenWrt';
       if (verStr) {
         const lowerVer = verStr.toLowerCase().startsWith('v') ? verStr.toLowerCase() : `v${verStr}`;
         const upperVer = verStr.toUpperCase().startsWith('V') ? verStr.toUpperCase() : `V${verStr}`;
         const hVer = document.getElementById('headerVer');
         if (hVer) hVer.textContent = lowerVer;
-        document.title = `MAXNET | ${upperVer}`;
+        document.title = `OpenWrt | ${upperVer}`;
       }
 
       // Update bottom telemetry dock (compact integer values to prevent mobile overlap)
@@ -8065,7 +8070,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         const phoneUptime = document.getElementById('topolPhoneUptime');
         if (phoneUptime) phoneUptime.innerText = mob.uptime || '--';
         const phoneLanIp = document.getElementById('topolPhoneLanIp');
-        if (phoneLanIp) phoneLanIp.innerText = mob.lan_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
+        if (phoneLanIp) phoneLanIp.innerText = mob.lan_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '192.168.100.1';
         const phoneUsbIp = document.getElementById('topolPhoneUsbIp');
         if (phoneUsbIp) phoneUsbIp.innerText = mob.usb_ip || '--';
         if (phoneOs) phoneOs.innerText = mob.os || '--';
@@ -8082,7 +8087,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         if (conduitPhoneRouter) conduitPhoneRouter.style.opacity = '0.35';
       }
 
-      // 5. Maxnet Gateway Node
+      // 5. OpenWrt Gateway Node
       const r = d.router || {};
       const net = d.network || {};
       const mem = r.memory || {};
@@ -8092,7 +8097,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (wanIpEl) wanIpEl.innerText = net.wan_ip || '--';
 
       const routerIp = document.getElementById('topolRouterIp');
-      if (routerIp) routerIp.innerText = net.lan_ip || (window.location && window.location.hostname) || '10.0.0.1';
+      if (routerIp) routerIp.innerText = net.lan_ip || (window.location && window.location.hostname) || '192.168.100.1';
 
       const routerCpu = document.getElementById('topolRouterCpu');
       const cPct = r.cpu_pct !== undefined ? r.cpu_pct : 14;
@@ -8516,7 +8521,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
     function isGatewayDevice(c) {
       if (!c) return false;
-      const curLan = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+      const curLan = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
       const clients = (window._lastDataCache && Array.isArray(window._lastDataCache.clients)) ? window._lastDataCache.clients : cachedClients;
       const gatewayClient = clients.find(item => item && (item.is_self || (item.port && item.port.toLowerCase().includes('local'))));
       const gatewayMac = (gatewayClient && gatewayClient.mac) ? gatewayClient.mac.toLowerCase() : '';
@@ -8962,12 +8967,12 @@ function drawStorageIconSmall(x, y, color, parent) {
     }
 
     function createDefaultTopologyTree(lanIp, routerMac) {
-      const ip = lanIp || (window.location && window.location.hostname) || '10.0.0.1';
+      const ip = lanIp || (window.location && window.location.hostname) || '192.168.100.1';
       const mac = routerMac || '--';
       return {
         id: 'root',
         type: 'router',
-        name: 'MAXNET',
+        name: 'home-router',
         ip: ip,
         mac: mac,
         uplinkPort: null,
@@ -9013,7 +9018,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       const rootMacLow = String(tree.mac || d.network?.lan_mac || '').toLowerCase();
       const rootIpStr = String(tree.ip || d.network?.lan_ip || '').trim();
-      const onlineMaxnetPeers = [];
+      const onlineOpenWrtPeers = [];
       meshNodesList.forEach(ap => {
         if (!ap || !ap.online) return;
         const mNorm = String(ap.mode || 'ap').toLowerCase();
@@ -9021,7 +9026,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         const macKey = String(ap.device_id || '').toLowerCase();
         const ipKey = String(ap.telemetry?.lan_ip || ap.ip || '').trim();
         if ((macKey && macKey === rootMacLow) || (ipKey && rootIpStr && ipKey === rootIpStr)) return;
-        onlineMaxnetPeers.push(ap);
+        onlineOpenWrtPeers.push(ap);
         if (macKey) apByKey.set(macKey, ap);
         if (ipKey) apByKey.set(ipKey, ap);
         const staMacList = Array.isArray(ap.sta_macs) ? ap.sta_macs : (Array.isArray(ap.telemetry?.sta_macs) ? ap.telemetry.sta_macs : []);
@@ -9068,7 +9073,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             mac: smac,
             status: 'online',
             band: st.band || '5 GHz',
-            linkSpeed: st.tx_bitrate || '866 Mbps'
+            linkSpeed: st.tx_bitrate || c.link_speed || 'Auto'
           };
         });
       };
@@ -9076,7 +9081,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const applyApLocalTopology = (targetNode, ap, depth, seenIds) => {
         if (!targetNode || !ap || depth > 5) return;
         const apMac = String(ap.device_id || '').toLowerCase();
-        const modeMeta = getMaxnetModeMeta(ap.mode);
+        const modeMeta = getOpenWrtModeMeta(ap.mode);
         const nextSeen = new Set(seenIds);
         if (apMac) nextSeen.add(apMac);
         const staMacs = Array.isArray(ap.sta_macs) ? ap.sta_macs : (Array.isArray(ap.telemetry?.sta_macs) ? ap.telemetry.sta_macs : []);
@@ -9225,15 +9230,21 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       if (d.operation_mode) tree.operation_mode = d.operation_mode;
       if (d.operation_mode && ['mesh_node', 'ap', 'repeater', 'bridge', 'wisp', 'router'].includes(d.operation_mode)) {
-        tree.type = getMaxnetModeMeta(d.operation_mode).type;
+        tree.type = getOpenWrtModeMeta(d.operation_mode).type;
       }
 
       // 0. Sync WAN uplink carrier & speed from live telemetry
       if (d.network) {
         if (d.network.wan_speed) tree.wan_speed = String(d.network.wan_speed);
-        if (d.network.ports && d.network.ports.wan) {
+        if (Array.isArray(d.network.ports)) {
+          const wp = d.network.ports.find(p => p && p.id === 'wan');
+          if (wp) {
+            tree.wan_carrier = (wp.status === 'up');
+            if (Number(wp.speed) > 0) tree.wan_speed = String(wp.speed);
+          }
+        } else if (d.network.ports && d.network.ports.wan) {
           tree.wan_carrier = !!d.network.ports.wan.carrier;
-          tree.wan_speed = String(d.network.ports.wan.speed || tree.wan_speed || '1000');
+          if (Number(d.network.ports.wan.speed) > 0) tree.wan_speed = String(d.network.ports.wan.speed);
         }
       }
 
@@ -9253,6 +9264,13 @@ function drawStorageIconSmall(x, y, color, parent) {
 
           const portNum = pIdx + 1;
           const portTag = `LAN ${portNum}`;
+          const livePorts = Array.isArray(d?.network?.ports) ? d.network.ports : [];
+          const livePortInfo = livePorts.find(lp => lp && (lp.id === `lan${portNum}` || lp.id === portTag || lp.id === `LAN ${portNum}`));
+          if (livePortInfo) {
+            const liveSpd = Number(livePortInfo.speed || livePortInfo.speed_mbps || 0);
+            if (liveSpd > 0) port.speed_mbps = liveSpd;
+            if (livePortInfo.status) port.link_up = (livePortInfo.status === 'up');
+          }
           const attachedClients = clients.filter(c => {
             const macLow = String(c.mac || '').toLowerCase();
             if (macLow && (remoteApStationMacs.has(macLow) || remoteApWiredMacs.has(macLow))) return false;
@@ -9261,7 +9279,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           const candidates = discoveryMode === 'mac' ? attachedClients.filter(c => c.mac) : attachedClients;
           const stableValue = port.child ? (discoveryMode === 'ip' ? port.child.ip : port.child.mac) : '';
 
-          // Prefer upstream switch/router/AP first if multiple LAN infrastructure nodes share a port, else Maxnet AP
+          // Prefer upstream switch/router/AP first if multiple LAN infrastructure nodes share a port, else OpenWrt AP
           let routerCandidate = candidates.find(c => {
             if (findApFor(c)) return false;
             const n = (c.name || '').toLowerCase();
@@ -9364,7 +9382,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                           mac: sc.mac || '',
                           status: 'online',
                           band: '5GHz',
-                          linkSpeed: sc.link_speed || '866 Mbps'
+                          linkSpeed: sc.link_speed || 'Auto'
                         });
                       }
                     } else if (subWiredIdx < port.child.ports.length) {
@@ -9418,6 +9436,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               }
             } else {
               port.role = 'device';
+              const portSpd = Number(port.speed_mbps || matchedClient.speed_mbps || 0);
               if (!port.child || port.child.mac !== matchedClient.mac) {
                 port.child = {
                   id: `dev-lan${portNum}-${(matchedClient.mac || '').replace(/[:]/g, '')}`,
@@ -9426,12 +9445,14 @@ function drawStorageIconSmall(x, y, color, parent) {
                   ip: matchedClient.ip || '',
                   mac: matchedClient.mac || '',
                   status: 'online',
+                  speed_mbps: portSpd,
                   uplinkPort: port.id
                 };
               } else {
                 port.child.name = matchedClient.name || matchedClient.dns_name || port.child.name;
                 port.child.ip = matchedClient.ip || port.child.ip;
                 port.child.status = 'online';
+                port.child.speed_mbps = portSpd || Number(port.child.speed_mbps || 0);
               }
             }
           } else if ((port.role === 'device' || port.role === 'node') && (!port.child || !port.child.isCustom)) {
@@ -9441,7 +9462,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         });
       }
 
-      // 1b. Attach any online wireless-backhaul MAXNET Peer (Repeater, Mesh Node, AP, WISP) not already placed on a LAN port
+      // 1b. Attach any online wireless-backhaul OpenWrt Peer (Repeater, Mesh Node, AP, WISP) not already placed on a LAN port
       if (Array.isArray(tree.ports)) {
         const placedPeerIDs = new Set();
         const markPlaced = (n) => {
@@ -9453,7 +9474,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         };
         tree.ports.forEach(p => { if (p.child) markPlaced(p.child); });
 
-        onlineMaxnetPeers.forEach((ap, idx) => {
+        onlineOpenWrtPeers.forEach((ap, idx) => {
           const bh = ap.telemetry?.backhaul || ap.backhaul || {};
           if (bh.type !== 'wifi') return;
           const apMac = String(ap.device_id || '').toLowerCase();
@@ -9462,7 +9483,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           const alreadyPlaced = (apMac && placedPeerIDs.has(apMac)) || (apIp && placedPeerIDs.has(apIp)) || staList.some(s => placedPeerIDs.has(String(s).toLowerCase()));
           if (alreadyPlaced) return;
 
-          const mm = getMaxnetModeMeta(ap.mode);
+          const mm = getOpenWrtModeMeta(ap.mode);
           const wpid = `root-wmesh-${apMac ? apMac.replace(/[:]/g, '') : (idx + 1)}`;
           const childNode = {
             id: `ap-${apMac ? apMac.replace(/[:]/g, '') : (idx + 1)}`,
@@ -9490,7 +9511,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         });
       }
 
-      // 2. Sync Direct Wireless Clients on Host Gateway (excluding clients & MACs owned by remote MAXNET peers)
+      // 2. Sync Direct Wireless Clients on Host Gateway (excluding clients & MACs owned by remote OpenWrt peers)
       if (!Array.isArray(tree.wireless_clients)) tree.wireless_clients = [];
 
       const activeWifi = [];
@@ -9529,7 +9550,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             existing.name = wc.name || existing.name || 'Wi-Fi Device';
             existing.ip = wc.ip || existing.ip;
             existing.band = wc.band || existing.band || '2.4G';
-            existing.linkSpeed = wc.link_speed || existing.linkSpeed || '144 Mbps';
+            existing.linkSpeed = wc.link_speed || existing.linkSpeed || 'Auto';
           }
         } else {
           tree.wireless_clients.push({
@@ -9539,7 +9560,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             mac: wc.mac || '',
             status: 'online',
             band: wc.band || '2.4G',
-            linkSpeed: wc.link_speed || '144 Mbps',
+            linkSpeed: wc.link_speed || 'Auto',
             discovered: true
           });
         }
@@ -9652,7 +9673,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                   ip: item.ip || '',
                   mac: item.mac || '',
                   band: (item.conn_type && item.conn_type.includes('5G')) ? '5G' : '2.4G',
-                  linkSpeed: item.link_speed || (item.conn_type && item.conn_type.includes('5G') ? '433 Mbps' : '72 Mbps')
+                  linkSpeed: item.link_speed || 'Auto'
                 });
               } else if (isRouter) {
                 if (wiredPortIdx < childNode.ports.length) {
@@ -10371,7 +10392,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         ip: freeClient.ip || '',
         mac: freeClient.mac || '',
         band: '5G',
-        linkSpeed: '433 Mbps',
+        linkSpeed: 'Auto',
         manual: true
       });
       triggerTopologyAutoSave();
@@ -10618,7 +10639,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       const container = document.getElementById('topoLayerPortsContainer');
       if (!container) return;
 
-      const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '10.0.0.1';
+      const currentLanIp = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || (window.location && window.location.hostname) || '192.168.100.1';
       const currentMac = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_mac) || '2e:dd:4c:b2:8c:fa';
 
       if (!window._topoTree || topoData) {
@@ -10733,7 +10754,7 @@ function drawStorageIconSmall(x, y, color, parent) {
                 <span class="setting-label-sub">Static or DHCP assigned IPv4 address for Layer ${depth} hardware</span>
               </div>
               <div>
-                <input type="text" class="mh-input" placeholder="e.g. 10.0.0.2" value="${escapeHtml(node.ip || '')}" data-node-id="${escapeHtml(node.id)}" oninput="onNodeFieldChange(this.dataset.nodeId, 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
+                <input type="text" class="mh-input" placeholder="e.g. 192.168.100.2" value="${escapeHtml(node.ip || '')}" data-node-id="${escapeHtml(node.id)}" oninput="onNodeFieldChange(this.dataset.nodeId, 'ip', this.value)" style="width:100%; box-sizing:border-box; font-size:12px; font-family:var(--font-mono);">
               </div>
             </div>
 
@@ -11146,7 +11167,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           mac: String(wc.mac || ''),
           status: String(wc.status || 'online'),
           band: String(wc.band || 'WiFi'),
-          linkSpeed: String(wc.linkSpeed || '144 Mbps'),
+          linkSpeed: String(wc.linkSpeed || 'Auto'),
           manual: !!wc.manual
         }));
       }
@@ -11520,7 +11541,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (isStorage) {
           const cap = (d.total_space && d.total_space !== '--') ? d.total_space : 'Ready';
           const mount = d.mount_point || '/mnt/storage';
-          const shareIp = d.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+          const shareIp = d.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '192.168.100.1';
           subInfo = `Storage (${escapeHtml(d.filesystem || 'ext4')}) &middot; Mount: ${escapeHtml(mount)} &middot; ${escapeHtml(cap)} &middot; Share: \\\\${escapeHtml(shareIp)}\\${escapeHtml(d.share_name || 'sda1')}`;
           const isSmbUp = d.smb_running !== false;
           controlHtml = `
@@ -11608,7 +11629,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'maxnet-kernel-dmesg.log';
+        a.download = 'openwrt-kernel-dmesg.log';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -11643,7 +11664,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const sSpd = document.getElementById('storDevSpeed');
         if (sSpd) sSpd.innerText = `${dev.speed_mbps || 480} Mbps (${dev.standard || 'USB 2.0'})`;
         const sIp = document.getElementById('storDevIp');
-        if (sIp) sIp.innerText = dev.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '10.0.0.1';
+        if (sIp) sIp.innerText = dev.virtual_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || '192.168.100.1';
         const sHost = document.getElementById('storDevHost');
         if (sHost) sHost.innerText = dev.hostname || 'usb3-Disk-2-0.lan';
         const sMount = document.getElementById('storDevMount');
@@ -12046,7 +12067,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             format: "adbmax",
             version: "1.0",
             exported_at: new Date().toISOString(),
-            source_router: "MAXNET Gateway (10.0.0.1)",
+            source_router: "OpenWrt Gateway (192.168.100.1)",
             device_count: connectedDevs.length,
             devices: connectedDevs.map(d => ({
               serial: d.serial || d.bus || 'unknown',
@@ -12128,7 +12149,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           const devices = (manifest && Array.isArray(manifest.devices) && manifest.devices.length > 0)
             ? manifest.devices
-            : [{ serial: 'adb_master_keypair', model: 'Master RSA Keypair', brand: 'MAXNET / Android', adb_status: 'ready' }];
+            : [{ serial: 'adb_master_keypair', model: 'Master RSA Keypair', brand: 'OpenWrt / Android', adb_status: 'ready' }];
 
           if (countLabel) countLabel.textContent = `Detected Devices (${devices.length})`;
           if (listItems) {
@@ -12990,7 +13011,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         hostname: document.getElementById('netDeviceHostname') ? document.getElementById('netDeviceHostname').value.trim() : '',
         custom_mac: document.getElementById('netCustomMac') ? document.getElementById('netCustomMac').value.trim() : '',
         reset_mac: (document.getElementById('netCustomMac') && document.getElementById('netCustomMac').dataset.reset === '1') ? 1 : 0,
-        lan_ip: ipEl ? ipEl.value.trim() : '10.0.0.1',
+        lan_ip: ipEl ? ipEl.value.trim() : '192.168.100.1',
         netmask: maskEl ? maskEl.value.trim() : '255.255.255.0',
         gateway: gwEl ? gwEl.value.trim() : '',
         mtu: mtuEl ? mtuEl.value.trim() : '1500',
@@ -13165,17 +13186,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'device_hostname') {
         titleEl.textContent = 'Device Hostname';
         descEl.textContent = 'System hostname of this router across local network, DNS queries, and DHCP announcements.';
-        const curHost = (document.getElementById('netDeviceHostname') ? document.getElementById('netDeviceHostname').value : 'Maxnet-Gateway') || 'Maxnet-Gateway';
+        const curHost = (document.getElementById('netDeviceHostname') ? document.getElementById('netDeviceHostname').value : 'home-router') || 'home-router';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Router Hostname</label>
-            <input type="text" id="modalInput_device_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="Maxnet-Gateway" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_device_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="home-router" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div>
             <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Suggestions:</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='Maxnet-Gateway'">Maxnet-Gateway</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='MAXNET-GATEWAY'">MAXNET-GATEWAY</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='home-router'">home-router</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='home-router'">home-router</button>
               <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='Router-Main'">Router-Main</button>
               <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_device_hostname').value='Home-Gateway'">Home-Gateway</button>
             </div>
@@ -13245,7 +13266,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">IPv4 Address</label>
-            <input type="text" id="modalInput_node_ip" class="mh-input" value="${escapeHtml(st.lan_ip || '')}" placeholder="10.0.0.2" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_node_ip" class="mh-input" value="${escapeHtml(st.lan_ip || '')}" placeholder="192.168.100.2" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'node_static_mask') {
@@ -13265,24 +13286,24 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'node_static_gateway') {
         const st = _opModeState || {};
-        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const gwDef = st.gateway || st.paired_controller?.ip || '192.168.100.1';
         titleEl.textContent = 'Default Gateway IP';
         descEl.textContent = 'Main Router IP address used as upstream gateway.';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Gateway IPv4</label>
-            <input type="text" id="modalInput_node_gw" class="mh-input" value="${escapeHtml(gwDef)}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_node_gw" class="mh-input" value="${escapeHtml(gwDef)}" placeholder="192.168.100.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'node_static_dns') {
         const st = _opModeState || {};
-        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const gwDef = st.gateway || st.paired_controller?.ip || '192.168.100.1';
         titleEl.textContent = 'Node DNS Servers';
         descEl.textContent = 'Optional space-separated DNS resolvers.';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">DNS Servers</label>
-            <input type="text" id="modalInput_node_dns" class="mh-input" value="${escapeHtml(st.dns || gwDef)}" placeholder="10.0.0.1 1.1.1.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_node_dns" class="mh-input" value="${escapeHtml(st.dns || gwDef)}" placeholder="192.168.100.1 1.1.1.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             <button type="button" class="dns-preset-pill" data-dns="${escapeHtml(gwDef)} 1.1.1.1" onclick="const el=document.getElementById('modalInput_node_dns'); el.value=this.dataset.dns||''; el.dispatchEvent(new Event('input'))">Main Router + Cloudflare</button>
@@ -13353,12 +13374,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'lan_ip') {
         titleEl.textContent = 'Gateway IP Address';
-        descEl.textContent = 'Primary IPv4 address for the bridge router interface (br-lan). Default is 10.0.0.1.';
-        const curVal = document.getElementById('netLanIp').value || '10.0.0.1';
+        descEl.textContent = 'Primary IPv4 address for the bridge router interface (br-lan). Default is 192.168.100.1.';
+        const curVal = document.getElementById('netLanIp').value || '192.168.100.1';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">IPv4 Address</label>
-            <input type="text" id="modalInput_lan_ip" class="mh-input" value="${escapeHtml(curVal)}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_lan_ip" class="mh-input" value="${escapeHtml(curVal)}" placeholder="192.168.100.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'net_mask') {
@@ -13390,7 +13411,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Gateway IPv4</label>
-            <input type="text" id="modalInput_gateway" class="mh-input" value="${escapeHtml(curVal)}" placeholder="Optional (e.g. 10.0.0.254)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_gateway" class="mh-input" value="${escapeHtml(curVal)}" placeholder="Optional (e.g. 192.168.100.254)" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'net_mtu') {
@@ -13470,23 +13491,23 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           </div>
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Static IPv4 Address</label>
-            <input type="text" id="modalInput_lease_ip" class="mh-input" placeholder="10.0.0.50" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_lease_ip" class="mh-input" placeholder="192.168.100.50" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'ts_hostname') {
         titleEl.textContent = 'Router Name on Tailscale';
         descEl.textContent = 'Set the friendly name shown for this router in your Tailscale device list.';
-        const curHost = document.getElementById('tsHostname') ? document.getElementById('tsHostname').value : 'MAXNET';
+        const curHost = document.getElementById('tsHostname') ? document.getElementById('tsHostname').value : 'home-router';
         bodyEl.innerHTML = `
           <div>
             <label class="mh-label" for="modalInput_ts_hostname">Device Name</label>
-            <input type="text" id="modalInput_ts_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="MAXNET" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_ts_hostname" class="mh-input" value="${escapeHtml(curHost)}" placeholder="home-router" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div style="font-size:11px; color:var(--text-dim); margin-top:6px;">Use letters, numbers, hyphens (-), or dots (up to 63 characters).</div>
         `;
       } else if (key === 'ts_subnet') {
         const tsData = window._lastTailscaleData || {};
-        const lanIp = tsData.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+        const lanIp = tsData.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
         const lanPfx = Number(tsData.lan_prefix) || 24;
         const curPrefix = (document.getElementById('tsSubnetPrefix')?.value || tsData.subnet_prefix || 'auto').trim();
         const curCustom = (document.getElementById('tsCustomRoutes')?.value || tsData.custom_routes || '').trim();
@@ -13541,7 +13562,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'ts_add_route') {
         const tsData = window._lastTailscaleData || {};
-        const lanIp = tsData.lan_ip || window.location.hostname || '10.0.0.1';
+        const lanIp = tsData.lan_ip || window.location.hostname || '192.168.100.1';
         const parts = String(lanIp).split('.');
         const hintIp = parts.length === 4 ? `${parts[0]}.${parts[1]}.${Math.min(254, Number(parts[2] || 0) + 1)}.0` : '192.168.10.0';
         window._tsModalAddRoutePrefix = '24';
@@ -13706,7 +13727,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         }).catch(() => {});
       } else if (key === 'pkg_install') {
         titleEl.textContent = 'Install Gateway Package';
-        descEl.textContent = 'Enter package name (e.g. htop, tcpdump, curl, iperf3, wireguard-tools) to install from MAXNET package repository.';
+        descEl.textContent = 'Enter package name (e.g. htop, tcpdump, curl, iperf3, wireguard-tools) to install from OpenWrt package repository.';
         if (saveBtn) setModalSaveLabel(saveBtn, 'INSTALL');
         bodyEl.innerHTML = `
           <div>
@@ -13726,12 +13747,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'diag_dns_server') {
         titleEl.textContent = 'DNS Resolver Nameserver';
-        descEl.textContent = 'Upstream DNS server IPv4 address to inspect and trace queries (default: router br-lan 10.0.0.1).';
-        const curDns = (document.getElementById('diagDnsServerInput') ? document.getElementById('diagDnsServerInput').value : '10.0.0.1') || '10.0.0.1';
+        descEl.textContent = 'Upstream DNS server IPv4 address to inspect and trace queries (default: router br-lan 192.168.100.1).';
+        const curDns = (document.getElementById('diagDnsServerInput') ? document.getElementById('diagDnsServerInput').value : '192.168.100.1') || '192.168.100.1';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">DNS Server IPv4</label>
-            <input type="text" id="modalInput_dns_server" class="mh-input" value="${escapeHtml(curDns)}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_dns_server" class="mh-input" value="${escapeHtml(curDns)}" placeholder="192.168.100.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'diag_ports_list') {
@@ -13827,11 +13848,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'webhook_ntfy_url') {
         titleEl.textContent = 'ntfy.sh Topic URL';
         descEl.textContent = 'ntfy.sh server or topic endpoint for instant push alerts to phone/desktop.';
-        const cur = (window._cachedWebhooksConfig?.ntfy?.topic_url) || 'https://ntfy.sh/maxnet-alerts';
+        const cur = (window._cachedWebhooksConfig?.ntfy?.topic_url) || 'https://ntfy.sh/openwrt-alerts';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Topic URL</label>
-            <input type="text" id="modalInput_ntfy_url" class="mh-input" value="${escapeHtml(cur)}" placeholder="https://ntfy.sh/maxnet-alerts" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_ntfy_url" class="mh-input" value="${escapeHtml(cur)}" placeholder="https://ntfy.sh/openwrt-alerts" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
       } else if (key === 'webhook_data_quota') {
@@ -13892,17 +13913,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <input type="radio" name="usb_restart_mode" value="soft" checked style="margin-top:2px;">
                 <span><strong>Interface Soft Reset &amp; Renew DHCP</strong><br><span style="color:var(--text-dim);">Re-cycles interface link and gets fresh IP from carrier. Zero downtime for phone.</span></span>
               </label>
-              <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:12px; line-height:1.4;">
-                <input type="radio" name="usb_restart_mode" value="adb" style="margin-top:2px;">
-                <span><strong>Reboot Phone Hardware via ADB</strong><br><span style="color:var(--text-dim);">Dispatches hardware reboot signal to restart the physical Android smartphone.</span></span>
-              </label>
             </div>
           </div>
           <div id="usbRestartModalStatus" style="margin-top:12px; font-size:12px; font-family:var(--font-mono); color:var(--primary); min-height:18px;"></div>
-          <div style="margin-top:14px; padding-top:10px; border-top:1px solid var(--border-sub);">
-            <a href="javascript:void(0)" onclick="closeSettingModal(); openSettingPage('acc-adb-device');" style="color:var(--primary, #0ea5e9); font-size:12px; text-decoration:none; font-weight:600;">Manage Phone Hardware Controls in ADB Devices &rarr;</a>
-          </div>
-        `;
+                  `;
       } else if (key === 'wan_static_ip') {
         titleEl.textContent = 'Static IPv4 Address';
         descEl.textContent = 'Fixed IPv4 address assigned to the router by your upstream provider.';
@@ -14002,7 +14016,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const port = Number(cfg.port) > 0 ? Number(cfg.port) : 5000;
         const dufsScheme = ((cfg.url && String(cfg.url).startsWith('https://')) || window.location.protocol === 'https:') ? 'https' : 'http';
         const plainUrl = hostFmt ? `${dufsScheme}://${hostFmt}:${port}/` : '/';
-        const user = (cfg.user || smbCfg.username || document.getElementById('dufsUserInput')?.value || 'maxnet').trim();
+        const user = (cfg.user || smbCfg.username || document.getElementById('dufsUserInput')?.value || 'openwrt').trim();
         const pass = (cfg.pass || smbCfg.password || smbCfg.default_key || document.getElementById('dufsPassInput')?.value || '').trim();
         const allowOpen = !!(cfg.allow_open || smbCfg.guest_ok);
         const hasAuth = !!(user && pass);
@@ -14122,7 +14136,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               </label>
             `).join('')}
           </div>
-          <div style="font-size:11px; color:var(--text-dim); margin-top:10px;">If you choose a LAN port (e.g. LAN 4), MAXNET automatically moves it out of the LAN bridge for isolated WAN dial-in.</div>
+          <div style="font-size:11px; color:var(--text-dim); margin-top:10px;">If you choose a LAN port (e.g. LAN 4), OpenWrt automatically moves it out of the LAN bridge for isolated WAN dial-in.</div>
         `;
       } else if (key === 'pppoe_server_ports') {
         titleEl.textContent = 'PPPoE Server Listen Ports';
@@ -14214,7 +14228,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </div>
             <div>
               <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Service / AC Name</label>
-              <input type="text" id="modalInput_pppoe_srv_name" class="mh-input" value="${escapeHtml(srv.service_name || 'MAXNET')}" placeholder="MAXNET" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="text" id="modalInput_pppoe_srv_name" class="mh-input" value="${escapeHtml(srv.service_name || 'OpenWrt')}" placeholder="OpenWrt" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
             </div>
           </div>
         `;
@@ -14342,18 +14356,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'wifi24_ssid') {
         titleEl.textContent = '2.4 GHz Network Name (SSID)';
         descEl.textContent = 'Set wireless broadcast network name for the 2.4 GHz band.';
-        const cur = (document.getElementById('wifi2gSsid')?.value || 'MAXNET');
+        const cur = (document.getElementById('wifi2gSsid')?.value || 'OpenWrt');
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">SSID Network Name</label>
-            <input type="text" id="modalInput_wifi24_ssid" class="mh-input" value="${escapeHtml(cur)}" placeholder="MAXNET" maxlength="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_wifi24_ssid" class="mh-input" value="${escapeHtml(cur)}" placeholder="OpenWrt" maxlength="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div>
             <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Presets:</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='MAXNET'">MAXNET</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='MAXNET-2.4G'">MAXNET-2.4G</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='MAXNET-WiFi'">MAXNET-WiFi</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='OpenWrt'">OpenWrt</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='OpenWrt-2.4G'">OpenWrt-2.4G</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi24_ssid').value='OpenWrt-WiFi'">OpenWrt-WiFi</button>
             </div>
           </div>
         `;
@@ -14419,18 +14433,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'wifi5_ssid') {
         titleEl.textContent = '5 GHz Network Name (SSID)';
         descEl.textContent = 'Set high-speed wireless broadcast network name for the 5 GHz band.';
-        const cur = (document.getElementById('wifi5gSsid')?.value || 'MAXNET-5G');
+        const cur = (document.getElementById('wifi5gSsid')?.value || 'OpenWrt-5G');
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">SSID Network Name</label>
-            <input type="text" id="modalInput_wifi5_ssid" class="mh-input" value="${escapeHtml(cur)}" placeholder="MAXNET-5G" maxlength="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_wifi5_ssid" class="mh-input" value="${escapeHtml(cur)}" placeholder="OpenWrt-5G" maxlength="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
           <div>
             <span style="font-size:10px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; display:block;">Quick Presets:</span>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='MAXNET-5G'">MAXNET-5G</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='MAXNET-Ultra'">MAXNET-Ultra</button>
-              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='MAXNET-Gaming'">MAXNET-Gaming</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='OpenWrt-5G'">OpenWrt-5G</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='OpenWrt-Ultra'">OpenWrt-Ultra</button>
+              <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_wifi5_ssid').value='OpenWrt-Gaming'">OpenWrt-Gaming</button>
             </div>
           </div>
         `;
@@ -15205,7 +15219,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 const dlUrl = URL.createObjectURL(pngBlob || svgBlob);
                 const a = document.createElement('a');
                 a.href = dlUrl;
-                a.download = pngBlob ? 'maxnet-personal-cloud-qr.png' : 'maxnet-personal-cloud-qr.svg';
+                a.download = pngBlob ? 'openwrt-personal-cloud-qr.png' : 'openwrt-personal-cloud-qr.svg';
                 document.body.appendChild(a);
                 a.click();
                 setTimeout(() => { a.remove(); URL.revokeObjectURL(dlUrl); }, 250);
@@ -15218,7 +15232,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             URL.revokeObjectURL(objUrl);
             const a = document.createElement('a');
             a.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
-            a.download = 'maxnet-personal-cloud-qr.svg';
+            a.download = 'openwrt-personal-cloud-qr.svg';
             document.body.appendChild(a);
             a.click();
             setTimeout(() => a.remove(), 200);
@@ -15371,7 +15385,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'ap_ip_config' || currentModalKey === 'node_ip_mode') {
         const st = _opModeState || {};
-        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const gwDef = st.gateway || st.paired_controller?.ip || '192.168.100.1';
         const ipDef = st.lan_ip || gwDef.replace(/\.\d+$/, '.200');
         const applied = await applyLocalApIpSettings(_localApIpType, {
           lan_ip: ipDef,
@@ -15382,7 +15396,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (!applied) return;
       } else if (currentModalKey === 'node_static_ip' || currentModalKey === 'node_static_mask' || currentModalKey === 'node_static_gateway' || currentModalKey === 'node_static_dns') {
         const st = _opModeState || {};
-        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const gwDef = st.gateway || st.paired_controller?.ip || '192.168.100.1';
         const vals = {
           lan_ip: currentModalKey === 'node_static_ip' ? (document.getElementById('modalInput_node_ip')?.value || '').trim() : (st.lan_ip || ''),
           netmask: currentModalKey === 'node_static_mask' ? (document.getElementById('modalInput_node_mask')?.value || '').trim() : (st.netmask || '255.255.255.0'),
@@ -15487,7 +15501,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (currentModalKey === 'net_gateway') {
         const val = (document.getElementById('modalInput_gateway').value || '').trim();
         if (val) {
-          const curIp = (document.getElementById('netLanIp')?.value || '10.0.0.1').trim();
+          const curIp = (document.getElementById('netLanIp')?.value || '192.168.100.1').trim();
           const curMask = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
           const relErr = validateIPv4NetworkRelation(curIp, curMask, val);
           if (relErr) {
@@ -15691,7 +15705,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const disp = document.getElementById('disp_diag_ping_size');
         if (disp) disp.textContent = `${sz} bytes (ICMP payload buffer)`;
       } else if (currentModalKey === 'diag_dns_server') {
-        const srv = (document.getElementById('modalInput_dns_server').value || '10.0.0.1').trim();
+        const srv = (document.getElementById('modalInput_dns_server').value || '192.168.100.1').trim();
         if (document.getElementById('diagDnsServerInput')) document.getElementById('diagDnsServerInput').value = srv;
         const disp = document.getElementById('disp_diag_dns_server');
         if (disp) disp.textContent = `${srv} (Resolver)`;
@@ -15766,7 +15780,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         window._cachedWebhooksConfig.ntfy = window._cachedWebhooksConfig.ntfy || {};
         window._cachedWebhooksConfig.ntfy.topic_url = url;
         const disp = document.getElementById('disp_webhook_ntfy_url');
-        if (disp) disp.textContent = url || 'https://ntfy.sh/maxnet-alerts';
+        if (disp) disp.textContent = url || 'https://ntfy.sh/openwrt-alerts';
         saveWebhooksConfig();
       } else if (currentModalKey === 'webhook_data_quota') {
         const val = parseInt((document.getElementById('modalInput_data_quota')?.value || '1024').trim()) || 1024;
@@ -15881,7 +15895,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const dns1 = (document.getElementById('modalInput_pppoe_srv_dns1')?.value || srv_ip).trim();
         const dns2 = (document.getElementById('modalInput_pppoe_srv_dns2')?.value || '1.1.1.1').trim();
         const max_sess = parseInt(document.getElementById('modalInput_pppoe_srv_max')?.value, 10) || 128;
-        const service_name = (document.getElementById('modalInput_pppoe_srv_name')?.value || 'MAXNET').trim();
+        const service_name = (document.getElementById('modalInput_pppoe_srv_name')?.value || 'OpenWrt').trim();
         savePppoeServerConfig(srv_ip, pool_start, pool_end, dns1, dns2, max_sess, netmask, service_name);
       } else if (currentModalKey === 'usb_lb_mode') {
         const sel = document.querySelector('input[name="modal_usb_mode"]:checked');
@@ -16911,7 +16925,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <div class="setting-row-item">
               <div class="setting-label-col">
                 <span class="setting-label-bold">${escapeHtml(dev.device)} &bull; ${escapeHtml(dev.browser)}</span>
-                <span class="setting-label-sub">${escapeHtml(s.ip || '10.0.0.1')} &bull; ${timeStr}</span>
+                <span class="setting-label-sub">${escapeHtml(s.ip || '192.168.100.1')} &bull; ${timeStr}</span>
               </div>
               <div class="setting-control-col">
                 <button type="button" class="round-action-btn btn-danger-action" title="Remove Session" data-tok="${escapeHtml(s.token)}" onclick="logoutSingleDevice(this.dataset.tok)">
@@ -17128,7 +17142,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = _activeSupportReport.filename || 'maxnet-support-report.txt';
+      a.download = _activeSupportReport.filename || 'openwrt-support-report.txt';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -17138,11 +17152,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     async function shareActiveSupportReport() {
       if (!_activeSupportReport || !_activeSupportReport.content) return;
-      const fname = _activeSupportReport.filename || 'maxnet-support-report.txt';
+      const fname = _activeSupportReport.filename || 'openwrt-support-report.txt';
       try {
         const file = new File([_activeSupportReport.content], fname, { type: 'text/plain' });
         if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
-          await navigator.share({ title: 'MAXNET Support Report', text: fname, files: [file] });
+          await navigator.share({ title: 'OpenWrt Support Report', text: fname, files: [file] });
           return;
         }
       } catch (e) {
@@ -17175,7 +17189,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           throw new Error((data && data.message) || 'Failed to generate report');
         }
         _activeSupportReport = {
-          filename: data.filename || 'maxnet-report.txt',
+          filename: data.filename || 'openwrt-report.txt',
           content: data.content,
           size_bytes: Number(data.size_bytes || data.content.length || 0)
         };
@@ -18229,7 +18243,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const netSub = document.getElementById('disp_net_wan_as_lan_sub');
       if (netSub) {
         netSub.textContent = enabled
-          ? 'WAN port is bridged into br-lan (10.0.0.1/24) as 5th switch port. WAN uplink routing disabled.'
+          ? 'WAN port is bridged into br-lan (192.168.100.1/24) as 5th switch port. WAN uplink routing disabled.'
           : 'Convert physical WAN port into a 5th Gigabit LAN switch port (bridged into br-lan). Default: Disabled (WAN Uplink).';
       }
       const protoBox = document.getElementById('wanProtocolSection');
@@ -18745,7 +18759,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         dns1: overrides.dns1 || srv.dns1 || '172.0.0.1',
         dns2: overrides.dns2 || srv.dns2 || '1.1.1.1',
         max_sessions: overrides.max_sessions || srv.max_sessions || 128,
-        service_name: overrides.service_name || srv.service_name || 'MAXNET'
+        service_name: overrides.service_name || srv.service_name || 'OpenWrt'
       };
     }
 
@@ -18797,7 +18811,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             dns1,
             dns2,
             max_sessions,
-            service_name: service_name || 'MAXNET'
+            service_name: service_name || 'OpenWrt'
           }))
         });
         const data = await res.json();
@@ -18977,7 +18991,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
           const inlineUserEl = document.getElementById('dufsInlineUserInput');
           if (inlineUserEl && document.activeElement !== inlineUserEl) {
-            inlineUserEl.value = user || 'maxnet';
+            inlineUserEl.value = user || 'openwrt';
           }
           const inlinePassEl = document.getElementById('dufsInlinePassInput');
           if (inlinePassEl && document.activeElement !== inlinePassEl) {
@@ -18994,10 +19008,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const dispAuth = document.getElementById('disp_dufs_auth');
           if (dispAuth) {
             if (data.allow_open) {
-              dispAuth.textContent = `${user || 'maxnet'} \u2022 Guest Open (Personal Cloud & Samba)`;
+              dispAuth.textContent = `${user || 'openwrt'} \u2022 Guest Open (Personal Cloud & Samba)`;
             } else {
               dispAuth.textContent = hasAuth
-                ? `${user || 'maxnet'} \u2022 Protected (Personal Cloud & Samba)`
+                ? `${user || 'openwrt'} \u2022 Protected (Personal Cloud & Samba)`
                 : 'Open Access';
             }
           }
@@ -19196,7 +19210,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const cfg = window._dufsConfigCache || {};
       const uEl = document.getElementById('dufsInlineUserInput');
       const pEl = document.getElementById('dufsInlinePassInput');
-      if (uEl) uEl.value = cfg.user || document.getElementById('dufsUserInput')?.value || 'maxnet';
+      if (uEl) uEl.value = cfg.user || document.getElementById('dufsUserInput')?.value || 'openwrt';
       if (pEl) pEl.value = cfg.pass || document.getElementById('dufsPassInput')?.value || '';
     }
 
@@ -19435,7 +19449,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               const activeDom = (data.custom_config && data.custom_config.domain) ? data.custom_config.domain : 'duckdns.org';
               descEl.innerHTML = `Domain: <strong>${escapeHtml(activeDom)}</strong> &bull; Issuer: <strong>Let's Encrypt Public Authority</strong> &bull; Valid to: ${escapeHtml(data.expires || '90 days')}`;
             } else {
-              descEl.innerHTML = `Domain: <strong>maxnet.local</strong> &bull; Issuer: <strong>MAXNET Root CA</strong> &bull; Valid to: ${escapeHtml(data.expires || '2029')}`;
+              descEl.innerHTML = `Domain: <strong>openwrt.local</strong> &bull; Issuer: <strong>OpenWrt Root CA</strong> &bull; Valid to: ${escapeHtml(data.expires || '2029')}`;
             }
           }
           if (badgeEl) {
@@ -19540,7 +19554,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       if (Notification.permission === 'granted') {
         if (typeof showToast === 'function') showToast('Browser push notifications are already enabled', 'info');
-        new Notification('MAXNET Gateway', { body: 'Web Push alerts are actively monitoring your router health and security.', icon: '/favicon.ico' });
+        new Notification('OpenWrt Gateway', { body: 'Web Push alerts are actively monitoring your router health and security.', icon: '/favicon.ico' });
         updatePushNotificationButtonState();
         return;
       }
@@ -19548,7 +19562,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const perm = await Notification.requestPermission();
         if (perm === 'granted') {
           if (typeof showToast === 'function') showToast('Browser Web Push alerts activated!', 'success');
-          new Notification('MAXNET Gateway', { body: 'Push alerts enabled. You will receive notifications on critical events.', icon: '/favicon.ico' });
+          new Notification('OpenWrt Gateway', { body: 'Push alerts enabled. You will receive notifications on critical events.', icon: '/favicon.ico' });
         } else {
           if (typeof showToast === 'function') showToast('Web Push notification permission was denied', 'warning');
         }
@@ -20067,7 +20081,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (upSec < 180 && window._lastRecordedUptime > 300) {
           dispatchAlertNotification({
             title: 'Router Reboot & Power Event',
-            message: `MAXNET Gateway router has rebooted or recovered from power interruption. Current uptime: ${router.uptime || '1 minute'}.`,
+            message: `OpenWrt Gateway router has rebooted or recovered from power interruption. Current uptime: ${router.uptime || '1 minute'}.`,
             level: 'warning',
             event_type: 'power_event'
           });
@@ -20111,7 +20125,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const queries = (data.dns_queries || data.conntrack_flows || []);
         queries.forEach(q => {
           const domain = (q.domain || q.host || '').toLowerCase();
-          const clientIp = q.client_ip || q.src || '10.0.0.x';
+          const clientIp = q.client_ip || q.src || '192.168.100.x';
           const match = adultKeywords.find(k => domain.includes(k));
           if (match && !window._notifiedAdultEvents.has(domain + clientIp)) {
             window._notifiedAdultEvents.add(domain + clientIp);
@@ -20137,7 +20151,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             window._notifiedUpdates.add(alertId);
             dispatchAlertNotification({
               id: alertId,
-              title: `MAXNET OS Update Available (${up.latest})`,
+              title: `OpenWrt OS Update Available (${up.latest})`,
               message: `New firmware build ${up.latest_build} is ready for installation (Current: ${up.current}). Tap to review & install.`,
               level: 'info',
               event_type: 'system_update'
@@ -20183,7 +20197,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const ntSub = document.getElementById('dispNtfyStatusSub');
           if (ntSub) ntSub.textContent = nt.enabled ? 'Active • Pushing to ntfy.sh' : 'Disabled • Mobile push notifications';
           const ntUrlDisp = document.getElementById('disp_webhook_ntfy_url');
-          if (ntUrlDisp) ntUrlDisp.textContent = nt.topic_url || 'https://ntfy.sh/maxnet-alerts';
+          if (ntUrlDisp) ntUrlDisp.textContent = nt.topic_url || 'https://ntfy.sh/openwrt-alerts';
 
           const ev = data.events || {};
           const elCpu = document.getElementById('evCpuToggle');
@@ -20390,7 +20404,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const blob = new Blob([currentRawLogText], { type: 'text/plain;charset=utf-8' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `maxnet-${currentLogType}-log-${Date.now()}.txt`;
+      a.download = `openwrt-${currentLogType}-log-${Date.now()}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -21808,7 +21822,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         stopPkgProgressPolling();
         const ok = data && data.status === 'ok';
         if (ok) updatePkgPlayRing(pkgName, 100);
-        showToast((data && data.message) || (ok ? `Package "${pkgName}" installed successfully!` : 'Installation failed.'), ok ? 'success' : 'error');
+        let failDetail = '';
+        if (!ok && data && typeof data.output === 'string' && data.output.trim()) {
+          failDetail = ' — ' + data.output.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ').slice(0, 240);
+        }
+        showToast(((data && data.message) || (ok ? `Package "${pkgName}" installed successfully!` : 'Installation failed.')) + failDetail, ok ? 'success' : 'error');
         window._pkgInstallingName = null;
         window._pkgInstallPct = 0;
         await fetchDiscoveredIntegrations(true);
@@ -22348,7 +22366,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const pfx = Math.min(32, Math.max(1, parseInt(prefix, 10) || 24));
       const parts = String(ip || '').trim().split('.');
       if (parts.length !== 4 || parts.some(x => !/^\d+$/.test(x) || Number(x) < 0 || Number(x) > 255)) {
-        return `10.0.0.0/${pfx}`;
+        return `192.168.100.0/${pfx}`;
       }
       const ipInt = (((Number(parts[0]) << 24) >>> 0) + (Number(parts[1]) << 16) + (Number(parts[2]) << 8) + Number(parts[3])) >>> 0;
       const mask = pfx === 32 ? 0xffffffff : ((0xffffffff << (32 - pfx)) >>> 0);
@@ -22413,7 +22431,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const summary = document.getElementById('tsSubnetHostSummary');
       if (preset !== 'custom') {
         const effPfx = preset === 'auto' ? (st.lanPfx || 24) : Number(preset);
-        const cidr = calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', effPfx);
+        const cidr = calcIpv4NetworkCidr(st.lanIp || '192.168.100.1', effPfx);
         if (inp) inp.value = cidr;
         if (preview) preview.textContent = cidr;
         if (summary) summary.textContent = formatTsPrefixSummary(effPfx, cidr);
@@ -22428,9 +22446,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function onTsCustomRoutesInput(val) {
       const st = window._tsModalSubnetState || {};
       const trimmed = String(val || '').trim();
-      const autoCidr = calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', st.lanPfx || 24);
+      const autoCidr = calcIpv4NetworkCidr(st.lanIp || '192.168.100.1', st.lanPfx || 24);
       const matchingPreset = ['24', '22', '20', '16', '8', '25', '26', '28'].find(
-        p => calcIpv4NetworkCidr(st.lanIp || '10.0.0.1', Number(p)) === trimmed
+        p => calcIpv4NetworkCidr(st.lanIp || '192.168.100.1', Number(p)) === trimmed
       );
       let nextPreset = 'custom';
       if (trimmed === autoCidr) nextPreset = 'auto';
@@ -22558,7 +22576,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function renderTsRoutesTable(data) {
       const tbody = document.getElementById('tsRoutesTableBody');
       if (!tbody) return;
-      const lanIp = data.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+      const lanIp = data.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
       const lanPfx = Number(data.lan_prefix) || 24;
       const subPrefix = data.subnet_prefix || 'auto';
       const customRaw = (data.custom_routes || '').trim();
@@ -22809,7 +22827,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         if (notInstalledEl) notInstalledEl.style.display = 'none';
 
-        const lanIp = data.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+        const lanIp = data.lan_ip || (_lastDataCache && _lastDataCache.network && _lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
         const lanPfx = Number(data.lan_prefix) || 24;
         const lanMask = data.lan_netmask || '255.255.255.0';
         const subPrefix = data.subnet_prefix || 'auto';
@@ -22890,7 +22908,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           document.getElementById('tsHostname').value = data.hostname;
         }
         if (document.getElementById('disp_ts_hostname')) {
-          document.getElementById('disp_ts_hostname').textContent = data.hostname || 'MAXNET';
+          document.getElementById('disp_ts_hostname').textContent = data.hostname || 'home-router';
         }
         if (document.getElementById('tsSubnetPrefix')) document.getElementById('tsSubnetPrefix').value = subPrefix;
         if (document.getElementById('tsCustomRoutes')) document.getElementById('tsCustomRoutes').value = customRoutes;
@@ -22951,8 +22969,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           dispNf.textContent = nfMap[nf] || nf;
         }
 
-        renderTailscaleFunnelUI(data);
-        renderTsRoutesTable(data);
+          renderTsRoutesTable(data);
         renderTailscaleAccount(data);
         renderTailscaleDevices(data);
 
@@ -23149,7 +23166,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         advertise_connector: getChk('tsAdvertiseConnector', false),
         webclient: getChk('tsWebclient', false),
         netfilter_mode: getVal('tsNetfilterMode', 'on'),
-        hostname: getVal('tsHostname', 'MAXNET')
+        hostname: getVal('tsHostname', 'home-router')
       };
 
       try {
@@ -23615,18 +23632,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
           const shareAddrEl = document.getElementById('smbShareAddressText');
           if (shareAddrEl) {
-            const ip = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+            const ip = data.share_ip || (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
             const shareName = data.share_name || 'Pendrive';
             shareAddrEl.textContent = data.share_url || `smb://${ip}/${shareName}`;
           }
           window._smbConfigCache = data;
           const activePass = (data.password !== undefined && data.password !== '') ? data.password : (!data.is_custom_pass && data.default_key ? data.default_key : '');
           const smbUserInput = document.getElementById('smbUsernameInput');
-          if (smbUserInput) smbUserInput.value = data.username || 'maxnet';
+          if (smbUserInput) smbUserInput.value = data.username || 'openwrt';
           const smbPassInput = document.getElementById('smbPasswordInput');
           if (smbPassInput) smbPassInput.value = activePass;
           const smbInlineUser = document.getElementById('smbInlineUserInput');
-          if (smbInlineUser && document.activeElement !== smbInlineUser) smbInlineUser.value = data.username || 'maxnet';
+          if (smbInlineUser && document.activeElement !== smbInlineUser) smbInlineUser.value = data.username || 'openwrt';
           const smbInlinePass = document.getElementById('smbInlinePassInput');
           if (smbInlinePass && document.activeElement !== smbInlinePass) smbInlinePass.value = activePass;
           const guestToggle = document.getElementById('smbGuestToggle');
@@ -23636,8 +23653,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const userDescEl = document.getElementById('disp_smb_user_desc');
           if (userDescEl) {
             userDescEl.textContent = data.guest_ok
-              ? `Guest Access Enabled • User "${data.username || 'maxnet'}"`
-              : `User "${data.username || 'maxnet'}" • Expand to view or edit`;
+              ? `Guest Access Enabled • User "${data.username || 'openwrt'}"`
+              : `User "${data.username || 'openwrt'}" • Expand to view or edit`;
           }
           const masterToggle = document.getElementById('smbMasterToggle');
           if (masterToggle) masterToggle.checked = isUp;
@@ -23717,7 +23734,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const activePass = (sc.password !== undefined && sc.password !== '') ? sc.password : (!sc.is_custom_pass && sc.default_key ? sc.default_key : '');
       const uEl = document.getElementById('smbInlineUserInput');
       const pEl = document.getElementById('smbInlinePassInput');
-      if (uEl) uEl.value = sc.username || document.getElementById('smbUsernameInput')?.value || 'maxnet';
+      if (uEl) uEl.value = sc.username || document.getElementById('smbUsernameInput')?.value || 'openwrt';
       if (pEl) pEl.value = activePass || document.getElementById('smbPasswordInput')?.value || '';
     }
 
@@ -23817,7 +23834,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function copySmbPath(type) {
       const displayed = (document.getElementById('smbShareAddressText')?.textContent || '').trim();
-      const ip = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '10.0.0.1';
+      const ip = (window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || window.location.hostname || '192.168.100.1';
       const path = (displayed && displayed.startsWith('smb://')) ? displayed : `smb://${ip}/Pendrive`;
       copyTextToClipboard(path, `Copied ${path}`);
     }
@@ -23838,11 +23855,6 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function onSelectMultiLinkSlot(slotNum) {
       switchTab('settings');
-      toggleAccordion('acc-adb-device');
-      const dropdown = document.getElementById('adbDeviceDropdown');
-      if (dropdown && dropdown.options.length > 0) {
-        fetchDeviceTelemetry();
-      }
     }
 
     // ROOT PASSWORD
@@ -24201,7 +24213,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       const titleEl = document.getElementById('flashUpdateTitle');
       const chgEl = document.getElementById('flashUpdateChangelog');
-      if (titleEl) titleEl.textContent = d.title || (d.latest ? ('MAXNET ' + d.latest) : 'MAXNET Release');
+      if (titleEl) titleEl.textContent = d.title || (d.latest ? ('OpenWrt ' + d.latest) : 'OpenWrt Release');
       if (chgEl) chgEl.textContent = (d.description && d.description !== 'N/A') ? d.description : 'Tested and approved firmware release ready for flashing.';
 
       const content = document.getElementById('flashModalContent');
@@ -24359,7 +24371,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             if (pTitle) pTitle.textContent = 'Flashing NAND & Rebooting...';
             if (pDesc) pDesc.textContent = 'Writing firmware to SPI-NAND flash. System is rebooting. Please DO NOT power off router!';
             if (pBar) pBar.style.width = '96%';
-            if (pTimer) pTimer.textContent = 'Rebooting Maxnet Gateway...';
+            if (pTimer) pTimer.textContent = 'Rebooting OpenWrt Gateway...';
 
             let pingAttempts = 0;
             const pingInterval = setInterval(async () => {
@@ -24597,7 +24609,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
 
           if (fwBadge) fwBadge.textContent = (updateData && updateData.current) || 'v2.2.59';
-          if (fwModel) fwModel.textContent = (updateData && updateData.model) || 'MAXNET Gateway AX6000';
+          if (fwModel) fwModel.textContent = (updateData && updateData.model) || 'OpenWrt Gateway AX6000';
           if (fwSoc) fwSoc.textContent = (updateData && updateData.target_soc) || 'Detecting SoC...';
           if (fwLatest) fwLatest.textContent = (updateData && updateData.latest) || ((updateData && updateData.current) || 'v2.2.59');
           if (fwFile) fwFile.textContent = (updateData && updateData.file) || 'sysupgrade.bin';
@@ -24611,7 +24623,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           if (updateAvailable && updateData) {
             const latVer = updateData.latest || 'v2.2.59';
-            const modName = updateData.model || 'MAXNET Gateway AX6000';
+            const modName = updateData.model || 'OpenWrt Gateway AX6000';
 
             if (pulseEl) {
               pulseEl.style.background = '#38bdf8';
@@ -24626,7 +24638,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             const sysSub = document.getElementById('fwSysupgradeSub');
             if (sysSub) {
               const szStr = updateData.size ? ((updateData.size / 1048576).toFixed(2) + ' MB') : '29.40 MB';
-              const titleStr = updateData.title || ('MAXNET ' + latVer);
+              const titleStr = updateData.title || ('OpenWrt ' + latVer);
               sysSub.innerHTML = `<strong>${escapeHtml(titleStr)}</strong> (${szStr})`;
             }
 
@@ -24655,7 +24667,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               if (typeof dispatchAlertNotification === 'function') {
                 dispatchAlertNotification({
                   id: alertId,
-                  title: `MAXNET Update Available (${latVer})`,
+                  title: `OpenWrt Update Available (${latVer})`,
                   message: `New firmware ${updateData.title || latVer} is ready for installation. Tap to review & flash.`,
                   level: 'info',
                   event_type: 'system_update',
@@ -24665,7 +24677,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             }
           } else {
             const curVer = (updateData && updateData.current) || 'v2.2.59';
-            const modName = (updateData && updateData.model) || 'MAXNET Gateway AX6000';
+            const modName = (updateData && updateData.model) || 'OpenWrt Gateway AX6000';
 
             if (pulseEl) {
               pulseEl.style.background = '#10b981';
@@ -24696,7 +24708,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (iconPage) iconPage.classList.remove('spinning');
         if (btnPage) btnPage.classList.remove('btn-pulse');
         if (pill) { pill.className = 'setting-pill pill-green'; pill.textContent = 'UP TO DATE'; }
-        if (sub) sub.textContent = 'MAXNET AX6000 Firmware • Up to date';
+        if (sub) sub.textContent = 'OpenWrt AX6000 Firmware • Up to date';
       }
     }
 
@@ -24927,7 +24939,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               pBar.style.width = '96%';
               pBar.style.background = '#10b981';
             }
-            if (pTimer) pTimer.textContent = 'Rebooting Maxnet Gateway...';
+            if (pTimer) pTimer.textContent = 'Rebooting OpenWrt Gateway...';
 
             let pingAttempts = 0;
             const pingInterval = setInterval(async () => {
@@ -25034,7 +25046,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function confirmRebootRouter() {
-      showToast('Rebooting Maxnet Gateway...', 'warning');
+      showToast('Rebooting OpenWrt Gateway...', 'warning');
       try {
         const res = await apiFetch('/cgi-bin/restore?action=reboot', { method: 'POST' });
         const data = await res.json().catch(() => ({}));
@@ -25526,7 +25538,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             cancelText: 'Cancel',
             paragraphs: [
               '160 MHz uses a wider frequency range and may require DFS radar detection. Availability depends on your country, regulatory domain, channel and hardware capabilities. Some devices may experience channel changes or temporary disconnections during DFS channel availability checks.',
-              'MAXNET will enforce the active regulatory rules. Unsupported configurations will not be applied.'
+              'OpenWrt will enforce the active regulatory rules. Unsupported configurations will not be applied.'
             ]
           }
         );
@@ -25627,7 +25639,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       };
 
       // 2.4 GHz
-      const s2 = (document.getElementById('wifi2gSsid')?.value || 'MAXNET');
+      const s2 = (document.getElementById('wifi2gSsid')?.value || 'OpenWrt');
       const e2 = (document.getElementById('wifi2gEnc')?.value || 'sae-mixed');
       const k2 = (document.getElementById('wifi2gKey')?.value || '');
       const c2 = (document.getElementById('wifi2gChannel')?.value || 'auto');
@@ -25647,7 +25659,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
       // 5 GHz
       const cc = (document.getElementById('wifiCountry')?.value || 'US').toUpperCase();
-      const s5 = (document.getElementById('wifi5gSsid')?.value || 'MAXNET-5G');
+      const s5 = (document.getElementById('wifi5gSsid')?.value || 'OpenWrt-5G');
       const e5 = (document.getElementById('wifi5gEnc')?.value || 'sae-mixed');
       const k5 = (document.getElementById('wifi5gKey')?.value || '');
       const c5 = (document.getElementById('wifi5gChannel')?.value || 'auto');
@@ -26016,7 +26028,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const r2gHid = document.getElementById('wifi2gHidden');
 
         if (r2gEn && data.radio_2g) r2gEn.checked = data.radio_2g.enabled === 1;
-        if (r2gSsid && data.radio_2g) r2gSsid.value = data.radio_2g.ssid || 'MAXNET';
+        if (r2gSsid && data.radio_2g) r2gSsid.value = data.radio_2g.ssid || 'OpenWrt';
         if (r2gEnc && data.radio_2g) r2gEnc.value = data.radio_2g.encryption || 'none';
         if (r2gKey && data.radio_2g) r2gKey.value = data.radio_2g.key || '';
         if (r2gCh && data.radio_2g) r2gCh.value = data.radio_2g.channel || '1';
@@ -26045,7 +26057,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const r5gHid = document.getElementById('wifi5gHidden');
 
         if (r5gEn && data.radio_5g) r5gEn.checked = data.radio_5g.enabled === 1;
-        if (r5gSsid && data.radio_5g) r5gSsid.value = data.radio_5g.ssid || 'MAXNET-5G';
+        if (r5gSsid && data.radio_5g) r5gSsid.value = data.radio_5g.ssid || 'OpenWrt-5G';
         if (r5gEnc && data.radio_5g) r5gEnc.value = data.radio_5g.encryption || 'none';
         if (r5gKey && data.radio_5g) r5gKey.value = data.radio_5g.key || '';
         if (r5gCh && data.radio_5g) {
@@ -27191,7 +27203,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           country_5g: curCC,
           master_enabled: document.getElementById('wifiMasterToggle')?.checked ? 1 : 0,
           enable_2g: document.getElementById('wifi2gEnable')?.checked ? 1 : 0,
-          ssid_2g: document.getElementById('wifi2gSsid')?.value || 'MAXNET',
+          ssid_2g: document.getElementById('wifi2gSsid')?.value || 'OpenWrt',
           enc_2g: document.getElementById('wifi2gEnc')?.value || 'none',
           key_2g: document.getElementById('wifi2gKey')?.value || '',
           channel_2g: document.getElementById('wifi2gChannel')?.value || '1',
@@ -27199,7 +27211,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           hidden_2g: document.getElementById('wifi2gHidden')?.checked ? 1 : 0,
 
           enable_5g: document.getElementById('wifi5gEnable')?.checked ? 1 : 0,
-          ssid_5g: document.getElementById('wifi5gSsid')?.value || 'MAXNET-5G',
+          ssid_5g: document.getElementById('wifi5gSsid')?.value || 'OpenWrt-5G',
           enc_5g: document.getElementById('wifi5gEnc')?.value || 'none',
           key_5g: document.getElementById('wifi5gKey')?.value || '',
           channel_5g: document.getElementById('wifi5gChannel')?.value || '36',
@@ -27325,7 +27337,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (enabled) setupTimer(true);
     }
 
-    function initMaxnetWebSocket(attempt = 0) {
+    function initOpenWrtWebSocket(attempt = 0) {
       if (localStorage.getItem('maxnet_lite_mode') === '1') {
         return;
       }
@@ -27336,7 +27348,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!token) return;
 
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsHostname = window.location.hostname || '10.0.0.1';
+      const wsHostname = window.location.hostname || '192.168.100.1';
       const endpoints = [
         `${wsProto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`,
         `${wsProto}//${wsHostname}:7682/ws?token=${encodeURIComponent(token)}`
@@ -27437,11 +27449,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           setupTimer();
           const dash = document.getElementById('dashboardContainer');
           if (!openedOnce && attempt < endpoints.length - 1) {
-            initMaxnetWebSocket(attempt + 1);
+            initOpenWrtWebSocket(attempt + 1);
             return;
           }
           if (dash && dash.style.display !== 'none' && localStorage.getItem('maxnet_token') && localStorage.getItem('maxnet_lite_mode') !== '1') {
-            setTimeout(() => initMaxnetWebSocket(0), 3000);
+            setTimeout(() => initOpenWrtWebSocket(0), 3000);
           }
         };
       } catch (e) {
@@ -27631,7 +27643,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (document.getElementById('autoRefresh')) document.getElementById('autoRefresh').checked = !!prev.ar;
         if (document.getElementById('toggleAnimFlow')) document.getElementById('toggleAnimFlow').checked = !!prev.anim;
         if (document.getElementById('toggleCyberGlow')) document.getElementById('toggleCyberGlow').checked = !!prev.glow;
-        initMaxnetWebSocket(0);
+        initOpenWrtWebSocket(0);
       }
     }
 
@@ -28022,7 +28034,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         // System & Firmware
         const boardModelEl = document.getElementById('sysBoardModel');
-        if (boardModelEl) boardModelEl.textContent = sys.model || 'MAXNET Gateway AX6000';
+        if (boardModelEl) boardModelEl.textContent = sys.model || 'OpenWrt Gateway AX6000';
 
         const kernelEl = document.getElementById('sysKernelVersion');
         if (kernelEl) kernelEl.textContent = sys.kernel || 'Linux 6.18';
@@ -28354,7 +28366,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (wifiNotice) wifiNotice.style.display = isSyncedMeshNode ? 'flex' : 'none';
       if (wifiNoticeText && isSyncedMeshNode) {
         const pc = d.paired_controller || {};
-        wifiNoticeText.textContent = `SSID & Roaming synced with Main Router (${pc.name || 'MAXNET'} · ${pc.ip || '10.0.0.1'}). Edit Wi-Fi from Main Router Mesh Network.`;
+        wifiNoticeText.textContent = `SSID & Roaming synced with Main Router (${pc.name || 'OpenWrt'} · ${pc.ip || '192.168.100.1'}). Edit Wi-Fi from Main Router Mesh Network.`;
       }
       if (wifiWrap) {
         wifiWrap.classList.toggle('setting-ap-disabled', isSyncedMeshNode);
@@ -28436,7 +28448,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function buildRoleStaticIpRows(d) {
       const ipMode = d.ap_ip_mode === 'static' ? 'static' : 'dhcp';
-      const gwDef = d.gateway || d.paired_controller?.ip || '10.0.0.1';
+      const gwDef = d.gateway || d.paired_controller?.ip || '192.168.100.1';
       _opModeLanDraft = {
         origMode: ipMode,
         origIp: (d.lan_ip || '').trim(),
@@ -28467,7 +28479,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <div class="mn-field">
               <div class="mn-field-head"><label class="mn-field-label" for="opLanIp">Static IP Address</label></div>
               <input class="mn-input" id="opLanIp" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${escapeHtml(_opModeLanDraft.ip)}" oninput="onOpModeLanInput('ip', this.value)">
-              <div class="mn-field-err" id="errOpLanIp">Enter a valid host IPv4 address (e.g. 10.0.0.228).</div>
+              <div class="mn-field-err" id="errOpLanIp">Enter a valid host IPv4 address (e.g. 192.168.100.228).</div>
             </div>
             <div class="mn-field">
               <div class="mn-field-head"><label class="mn-field-label" for="opLanMask">Subnet Mask</label></div>
@@ -28666,7 +28678,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           <div class="setting-row-item">
             <div class="setting-label-col">
               <span class="setting-label-bold">Node Status</span>
-              <span class="setting-label-sub">${escapeHtml(data.hostname || 'Maxnet-Node')} &bull; ${escapeHtml(data.model || 'Router')} &bull; ${escapeHtml(data.lan_ip || '--')}</span>
+              <span class="setting-label-sub">${escapeHtml(data.hostname || 'home-router')} &bull; ${escapeHtml(data.model || 'Router')} &bull; ${escapeHtml(data.lan_ip || '--')}</span>
             </div>
             <span class="opmode-status-dot ${pc.id ? 'online' : ''}"></span>
           </div>
@@ -28713,7 +28725,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             rows += `
               <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('acc-wifi')">
                 <div class="setting-label-col">
-                  <span class="setting-label-bold">${escapeHtml(r.ssid || 'MAXNET Wi-Fi')} <span style="font-weight:600; color:var(--text-dim); font-size:11.5px;">(${escapeHtml(r.band || 'Wi-Fi')})</span></span>
+                  <span class="setting-label-bold">${escapeHtml(r.ssid || 'OpenWrt Wi-Fi')} <span style="font-weight:600; color:var(--text-dim); font-size:11.5px;">(${escapeHtml(r.band || 'Wi-Fi')})</span></span>
                   <span class="setting-label-sub">${escapeHtml(chTxt)} &bull; ${escapeHtml(secTxt)} &bull; ${escapeHtml(cliTxt)}</span>
                 </div>
                 <div class="setting-arrow-col" style="display:flex; align-items:center; gap:6px;">
@@ -28776,7 +28788,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         rows += `<div class="setting-section-header">WISP Router Settings</div>`;
         rows += `<div class="mn-surface-group">`;
         rows += buildRoleNavRow('NAT & Firewall', data.nat_enabled !== false ? 'WWAN zone Masquerade & Firewall active' : 'NAT disabled', data.nat_enabled !== false ? 'Active' : 'Off', "openSettingPage('acc-security')");
-        rows += buildRoleNavRow('Local DHCP Server', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '10.0.0.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
+        rows += buildRoleNavRow('Local DHCP Server', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '192.168.100.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
         rows += buildRoleNavRow('Local LAN & Wi-Fi', 'Manage private local subnet & Wi-Fi radios', '', "openSettingPage('acc-network')");
         rows += `</div>`;
       }
@@ -28910,10 +28922,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
       const rolePrompts = {
         router: 'Enable full routing, WAN, DHCP server, NAT firewall, DNS, and QoS.',
-        mesh_node: 'Switch to Mesh Node mode using upstream DHCP (with 10.0.0.254 recovery IP if unplugged), pairing, and SSID/roaming sync.',
-        ap: 'Bridge ports with Main Router via DHCP (with 10.0.0.254 recovery IP if unplugged) and run standalone Wi-Fi AP radios.',
+        mesh_node: 'Switch to Mesh Node mode using upstream DHCP (with 192.168.100.254 recovery IP if unplugged), pairing, and SSID/roaming sync.',
+        ap: 'Bridge ports with Main Router via DHCP (with 192.168.100.254 recovery IP if unplugged) and run standalone Wi-Fi AP radios.',
         repeater: 'Switch to Wi-Fi Repeater Mode. Your current LAN IP, DHCP server, and Web UI stay active until you scan and connect an upstream Wi-Fi network.',
-        bridge: 'Turn this router into a Layer-2 switch bridge using DHCP (with 10.0.0.254 recovery IP if unplugged) and optional 802.1Q VLAN.',
+        bridge: 'Turn this router into a Layer-2 switch bridge using DHCP (with 192.168.100.254 recovery IP if unplugged) and optional 802.1Q VLAN.',
         wisp: 'Use Wi-Fi as WAN uplink with NAT firewall and private local DHCP for your LAN & Wi-Fi.'
       };
       const ok = await customConfirm(
@@ -29119,7 +29131,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <span class="opmode-status-dot ${pc.id ? 'online' : ''}"></span>
                 <span class="setting-label-bold">This router is a Mesh Node</span>
               </div>
-              <span class="setting-label-sub">${pc.ip ? `Paired to Main Router (${escapeHtml(pc.name || 'MAXNET')} · ${escapeHtml(pc.ip)}). Open Mesh Network on Main Router to inspect all nodes.` : 'Waiting for Main Router pairing.'}</span>
+              <span class="setting-label-sub">${pc.ip ? `Paired to Main Router (${escapeHtml(pc.name || 'OpenWrt')} · ${escapeHtml(pc.ip)}). Open Mesh Network on Main Router to inspect all nodes.` : 'Waiting for Main Router pairing.'}</span>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 ${pcUrl ? `<a href="${pcUrl}" target="_blank" rel="noopener noreferrer" class="mh-btn btn-outline btn-sm" style="font-size:11px;">Open Main Router Mesh Network</a>` : `<button type="button" class="mh-btn btn-outline btn-sm" onclick="triggerMeshJoinNow()" style="font-size:11px;">Trigger Join Request</button>`}
               </div>
@@ -29336,7 +29348,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (navTitle) navTitle.textContent = st.hostname || 'Mesh Node Details';
 
       setTxt('remApModalTitle', st.hostname || 'Mesh Node');
-      setTxt('remApModalSub', `${st.model || 'MAXNET Mesh Node'} • ${isOnline ? 'Online' : 'Offline'} • ID: ${apId}`);
+      setTxt('remApModalSub', `${st.model || 'OpenWrt Mesh Node'} • ${isOnline ? 'Online' : 'Offline'} • ID: ${apId}`);
       const dotEl = document.getElementById('remApDetailDot');
       if (dotEl) dotEl.className = 'opmode-status-dot ' + (isOnline ? 'online' : 'offline');
 
@@ -29366,7 +29378,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (syncSub) {
         syncSub.textContent = customWifi
           ? 'Enabled. Using custom Wi-Fi settings for this Mesh Node.'
-          : `Disabled. Synced with Main Router (${w2.ssid || 'MAXNET'} / ${w5.ssid || 'MAXNET-5G'}).`;
+          : `Disabled. Synced with Main Router (${w2.ssid || 'OpenWrt'} / ${w5.ssid || 'OpenWrt-5G'}).`;
       }
       const manualBox = document.getElementById('remApWifiManualBox');
       if (manualBox) manualBox.style.display = customWifi ? 'flex' : 'none';
@@ -29376,7 +29388,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (el) el.checked = !!v;
       };
       setChk('remAp2gEn', w2.enabled);
-      setTxt('disp_rem_2g_ssid', w2.ssid || 'MAXNET');
+      setTxt('disp_rem_2g_ssid', w2.ssid || 'OpenWrt');
       setTxt('disp_rem_2g_enc', formatRemSecurityLabel(w2.encryption || 'sae-mixed'));
       setTxt('disp_rem_2g_key', (w2.encryption === 'none') ? 'No Password (Open)' : (w2.key ? '•••••••• (Tap to change)' : 'Not Set'));
       setTxt('disp_rem_2g_channel', formatRemChannelLabel(w2.channel || 'auto'));
@@ -29384,7 +29396,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setChk('remAp2gHidden', w2.hidden);
 
       setChk('remAp5gEn', w5.enabled);
-      setTxt('disp_rem_5g_ssid', w5.ssid || 'MAXNET-5G');
+      setTxt('disp_rem_5g_ssid', w5.ssid || 'OpenWrt-5G');
       setTxt('disp_rem_5g_enc', formatRemSecurityLabel(w5.encryption || 'sae-mixed'));
       setTxt('disp_rem_5g_key', (w5.encryption === 'none') ? 'No Password (Open)' : (w5.key ? '•••••••• (Tap to change)' : 'Not Set'));
       setTxt('disp_rem_5g_channel', formatRemChannelLabel(w5.channel || '36'));
@@ -29392,14 +29404,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       setChk('remAp5gHidden', w5.hidden);
 
       const ipMode = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
-      setTxt('disp_rem_hostname', st.hostname || 'MAXNET-Node');
+      setTxt('disp_rem_hostname', st.hostname || 'home-router');
       setTxt('disp_rem_ip_mode', ipMode === 'static' ? 'Custom Static IP' : 'Auto IP (Main Router DHCP)');
       const staticBox = document.getElementById('remApStaticIpBox');
       if (staticBox) staticBox.style.display = ipMode === 'static' ? 'flex' : 'none';
       setTxt('disp_rem_static_ip', st.lan_ip || cachedAp?.ip || '--');
       setTxt('disp_rem_static_mask', st.netmask || '255.255.255.0');
-      setTxt('disp_rem_static_gw', st.gateway || '10.0.0.1');
-      setTxt('disp_rem_static_dns', st.dns || '10.0.0.1 1.1.1.1');
+      setTxt('disp_rem_static_gw', st.gateway || '192.168.100.1');
+      setTxt('disp_rem_static_dns', st.dns || '192.168.100.1 1.1.1.1');
       setChk('remApLedAuto', st.led_auto !== false);
     }
 
@@ -29635,14 +29647,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const w5 = st.wifi?.radio_5g || {};
       return saveRemoteApWifiPatch({
         enable_2g: !!w2.enabled,
-        ssid_2g: w2.ssid || 'MAXNET',
+        ssid_2g: w2.ssid || 'OpenWrt',
         enc_2g: w2.encryption || 'sae-mixed',
         key_2g: w2.key || '',
         channel_2g: w2.channel || 'auto',
         htmode_2g: w2.htmode || 'HE20',
         hidden_2g: !!w2.hidden,
         enable_5g: !!w5.enabled,
-        ssid_5g: w5.ssid || 'MAXNET-5G',
+        ssid_5g: w5.ssid || 'OpenWrt-5G',
         enc_5g: w5.encryption || 'sae-mixed',
         key_5g: w5.key || '',
         channel_5g: w5.channel || '36',
@@ -29657,7 +29669,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const cur = _currentRemApData?.st || {};
       const cached = _currentRemApData?.cachedAp || {};
       const ipMode = patch.ap_ip_mode !== undefined ? patch.ap_ip_mode : (cur.ap_ip_mode === 'static' ? 'static' : 'dhcp');
-      const hostname = (patch.hostname !== undefined ? patch.hostname : (cur.hostname || 'MAXNET-Node')).trim();
+      const hostname = (patch.hostname !== undefined ? patch.hostname : (cur.hostname || 'home-router')).trim();
       const ledAuto = patch.led_auto !== undefined ? !!patch.led_auto : (cur.led_auto !== false);
       if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(hostname)) {
         showToast('Node name must use 1-63 letters, digits, or hyphens', 'error');
@@ -29667,8 +29679,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (ipMode === 'static') {
         const lanIp = (patch.lan_ip !== undefined ? patch.lan_ip : (cur.lan_ip || cached.ip || '')).trim();
         const netmask = (patch.netmask !== undefined ? patch.netmask : (cur.netmask || '255.255.255.0')).trim();
-        const gateway = (patch.gateway !== undefined ? patch.gateway : (cur.gateway || _opModeState?.lan_ip || '10.0.0.1')).trim();
-        const dnsRaw = (patch.dns !== undefined ? patch.dns : (cur.dns || '10.0.0.1 1.1.1.1')).trim();
+        const gateway = (patch.gateway !== undefined ? patch.gateway : (cur.gateway || _opModeState?.lan_ip || '192.168.100.1')).trim();
+        const dnsRaw = (patch.dns !== undefined ? patch.dns : (cur.dns || '192.168.100.1 1.1.1.1')).trim();
         const relErr = validateIPv4NetworkRelation(lanIp, netmask, gateway);
         if (relErr) {
           showToast(relErr, 'error');
@@ -29733,7 +29745,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         field,
         bandTitle,
         bandObj,
-        cur: field === 'ssid' ? (bandObj.ssid || (band === '2g' ? 'MAXNET' : 'MAXNET-5G'))
+        cur: field === 'ssid' ? (bandObj.ssid || (band === '2g' ? 'OpenWrt' : 'OpenWrt-5G'))
           : field === 'enc' ? (bandObj.encryption || 'sae-mixed')
           : field === 'key' ? (bandObj.key || '')
           : field === 'channel' ? (bandObj.channel || (band === '2g' ? 'auto' : '36'))
@@ -29750,7 +29762,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Hostname</label>
-            <input type="text" id="modalInput_rem_node_hostname" class="mh-input" value="${escapeHtml(st.hostname || 'MAXNET-Node')}" placeholder="MAXNET-NODE" maxlength="63" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+            <input type="text" id="modalInput_rem_node_hostname" class="mh-input" value="${escapeHtml(st.hostname || 'home-router')}" placeholder="OpenWrt-NODE" maxlength="63" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
           </div>
         `;
         return;
@@ -29782,8 +29794,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const sysFieldSpecs = {
         rem_node_static_ip: ['Static IP Address', 'Fixed IPv4 address for this Mesh Node on the Main Router LAN.', 'IPv4 Address', st.lan_ip || cached.ip || '', '10.0.0.4'],
         rem_node_static_mask: ['Subnet Mask', 'Contiguous IPv4 subnet mask matching Main Router LAN.', 'Subnet Mask', st.netmask || '255.255.255.0', '255.255.255.0'],
-        rem_node_static_gw: ['Gateway', 'Main Router IPv4 gateway address for this Mesh Node.', 'Gateway IPv4', st.gateway || '10.0.0.1', '10.0.0.1'],
-        rem_node_static_dns: ['DNS Server', 'Space-separated DNS resolver IPs (IPv4 or IPv6).', 'DNS Servers', st.dns || '10.0.0.1 1.1.1.1', '10.0.0.1 1.1.1.1']
+        rem_node_static_gw: ['Gateway', 'Main Router IPv4 gateway address for this Mesh Node.', 'Gateway IPv4', st.gateway || '192.168.100.1', '192.168.100.1'],
+        rem_node_static_dns: ['DNS Server', 'Space-separated DNS resolver IPs (IPv4 or IPv6).', 'DNS Servers', st.dns || '192.168.100.1 1.1.1.1', '192.168.100.1 1.1.1.1']
       };
       if (sysFieldSpecs[key]) {
         const [title, desc, label, curVal, ph] = sysFieldSpecs[key];
@@ -29800,7 +29812,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         } else if (key === 'rem_node_static_dns') {
           presetsHtml = `
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_dns'); i.value='10.0.0.1 1.1.1.1'; i.dispatchEvent(new Event('input'))">Main Router + 1.1.1.1</button>
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_dns'); i.value='192.168.100.1 1.1.1.1'; i.dispatchEvent(new Event('input'))">Main Router + 1.1.1.1</button>
               <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_dns'); i.value='1.1.1.1 8.8.8.8'; i.dispatchEvent(new Event('input'))">1.1.1.1 8.8.8.8</button>
             </div>`;
         }

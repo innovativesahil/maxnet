@@ -122,7 +122,7 @@ func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || strings.HasPrefix(p, "/s/") || p == "/maxnet-root-ca.crt" {
+	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || strings.HasPrefix(p, "/s/") || p == "/openwrt-root-ca.crt" {
 		return false
 	}
 	return true
@@ -139,7 +139,7 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 		reqPath = "/index.html"
 	case strings.HasPrefix(reqPath, "/assets/"):
 		isImmutable = true
-	case reqPath == "/favicon.svg" || reqPath == "/icons.svg" || reqPath == "/ttyd.html":
+	case reqPath == "/favicon.svg" || reqPath == "/icons.svg":
 	default:
 		return false
 	}
@@ -177,7 +177,7 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("ETag", etag)
 	if isImmutable {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else if reqPath == "/index.html" || reqPath == "/ttyd.html" {
+	} else if reqPath == "/index.html" {
 		w.Header().Set("Cache-Control", "no-cache")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -226,7 +226,7 @@ func newUhttpdReverseProxyTo(backendOrigin string) http.Handler {
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       30 * time.Second,
-		ResponseHeaderTimeout: 180 * time.Second,
+		ResponseHeaderTimeout: 600 * time.Second,
 	}
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -251,7 +251,7 @@ func newUhttpdReverseProxyTo(backendOrigin string) http.Handler {
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = fmt.Fprintf(w, "<!doctype html><html><body style=\"font-family:sans-serif;background:#0b0d12;color:#e5e7eb;padding:32px;\"><h2>MAXNET Web Service Starting</h2><p>Local CGI backend (%s) is starting up. Retrying automatically...</p><script>setTimeout(function(){location.reload();},1500);</script></body></html>", backendOrigin)
+		_, _ = fmt.Fprintf(w, "<!doctype html><html><body style=\"font-family:sans-serif;background:#0b0d12;color:#e5e7eb;padding:32px;\"><h2>OpenWrt Web Service Starting</h2><p>Local CGI backend (%s) is starting up. Retrying automatically...</p><script>setTimeout(function(){location.reload();},1500);</script></body></html>", backendOrigin)
 	}
 	return proxy
 }
@@ -292,13 +292,13 @@ func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool
 		return true
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 600*time.Second)
 	defer cancel()
 	r2 := r.Clone(ctx)
 	r2.Header.Del("X-Real-IP")
 	r2.Header.Del("X-Forwarded-For")
 	r2.Header.Del("Forwarded")
-	r2.Header.Del("X-Maxnet-Internal")
+	r2.Header.Del("X-OpenWrt-Internal")
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r2.Header.Get("Authorization"))), "internal ") {
 		r2.Header.Del("Authorization")
 	}
@@ -331,7 +331,6 @@ func buildUnifiedWebMux() *http.ServeMux {
 	proxy := newUhttpdReverseProxy()
 
 	mux.HandleFunc("/ws", handleWebSocket)
-	mux.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerStorageRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if serveStaticWebAsset(w, r) {
@@ -351,13 +350,13 @@ func buildUnifiedWebMux() *http.ServeMux {
 func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	mux := buildUnifiedWebMux()
 
-	// 1. HTTPS Listener (:443) - Same origin for WebUI, WSS telemetry, and WSS PTY terminal
+	// 1. HTTPS Listener (:443) - Same origin for WebUI and WSS telemetry
 	ln443, err := net.Listen("tcp", ":443")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 listen failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[OpenWrt-WEB] HTTPS :443 listen failed: %v\n", err)
 	} else {
 		httpsListenerReady.Store(true)
-		fmt.Printf("[MAXNET-WEB] Unified HTTPS + WSS listening on :443\n")
+		fmt.Printf("[OpenWrt-WEB] Unified HTTPS + WSS listening on :443\n")
 		tlsLn := tls.NewListener(ln443, tlsCfg)
 		srv443 := &http.Server{
 			Handler:           mux,
@@ -368,7 +367,7 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 		go func() {
 			if sErr := srv443.Serve(tlsLn); sErr != nil {
 				httpsListenerReady.Store(false)
-				fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 stopped: %v\n", sErr)
+				fmt.Fprintf(os.Stderr, "[OpenWrt-WEB] HTTPS :443 stopped: %v\n", sErr)
 			}
 		}()
 	}
@@ -376,10 +375,10 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	// 2. HTTP Listener (:80) - Redirects to HTTPS when enabled & cert valid, otherwise serves UI directly
 	ln80, err := net.Listen("tcp", ":80")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 listen failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[OpenWrt-WEB] HTTP :80 listen failed: %v\n", err)
 		return
 	}
-	fmt.Printf("[MAXNET-WEB] HTTP entrypoint listening on :80\n")
+	fmt.Printf("[OpenWrt-WEB] HTTP entrypoint listening on :80\n")
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shouldRedirectHTTPToHTTPS(r) {
 			host := sanitizeRedirectHost(r.Host)
@@ -398,6 +397,6 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 		IdleTimeout:       60 * time.Second,
 	}
 	if sErr := srv80.Serve(ln80); sErr != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 stopped: %v\n", sErr)
+		fmt.Fprintf(os.Stderr, "[OpenWrt-WEB] HTTP :80 stopped: %v\n", sErr)
 	}
 }

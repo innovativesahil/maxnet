@@ -56,11 +56,11 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/cgi-bin': {
-        target: 'http://10.0.0.1',
+        target: 'http://192.168.100.1',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://10.0.0.1:7681',
+        target: 'ws://192.168.100.1:7681',
         ws: true,
       },
     },

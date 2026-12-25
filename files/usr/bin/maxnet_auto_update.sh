@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET AUTONOMOUS DUAL-CHANNEL BACKGROUND AUTO-UPDATE CHECKER
+# OpenWrt AUTONOMOUS DUAL-CHANNEL BACKGROUND AUTO-UPDATE CHECKER
 # Scheduled via /etc/crontabs/root. Default Auto-Update ON, Channel STABLE.
 #   - Channel "stable" (default 11k+ users): ONLY installs pushed releases (.push_update == true or .tested == true)
 #     with optional staged rollout_pct canary bucket check & yank kill-switch (.yanked != true).
@@ -69,7 +69,7 @@ case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
 [ "$CURRENT_BUILD" -le 0 ] && exit 0
 
 # 7. Fetch HTTPS release manifest cleanly
-MANIFEST_URL="https://raw.githubusercontent.com/ohhmax/maxnet/main/updates/${DEV_KEY}.json"
+MANIFEST_URL="https://raw.githubusercontent.com/innovativesahil/maxnet/main/updates/${DEV_KEY}.json"
 curl -f -sL --connect-timeout 6 --max-time 12 -o "${UPDATES_CACHE}.tmp.$$" "$MANIFEST_URL" 2>/dev/null || {
     rm -f "${UPDATES_CACHE}.tmp.$$"
     exit 0
@@ -121,4 +121,4 @@ case "$BIN_URL" in https://*) ;; *) exit 0 ;; esac
 [ -n "$EXPECTED_SUM" ] || exit 0
 
 logger -t maxnet_auto_update "Detected [${ACTIVE_CHANNEL}] update v${LATEST_VER} (b${LATEST_BUILD} > b${CURRENT_BUILD}); launching background OTA worker."
-MAXNET_OTA_SOURCE="auto" exec /usr/bin/maxnet_ota_worker.sh "flash" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "2.2.0" "$DEV_KEY"
+OpenWrt_OTA_SOURCE="auto" exec /usr/bin/maxnet_ota_worker.sh "flash" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "2.2.0" "$DEV_KEY"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared network inspection helpers for MAXNET CGI scripts and daemons.
+# Shared network inspection helpers for OpenWrt CGI scripts and daemons.
 
 get_runtime_lan_ip() {
     local ip mode rep_ip
@@ -15,7 +15,7 @@ get_runtime_lan_ip() {
     ip=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / && $2 !~ /^10\.0\.0\.254\// {print $2; exit}' | cut -d/ -f1)
     [ -z "$ip" ] && ip=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
     [ -z "$ip" ] && ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
-    [ -z "$ip" ] && ip="10.0.0.1"
+    [ -z "$ip" ] && ip="192.168.100.1"
     printf '%s' "$ip"
 }
 
@@ -174,13 +174,13 @@ sync_router_identity_hosts() {
     local explicit_ip="${1:-}" mode host h_lower lan_ip avahi_if="br-lan" wwan_json w_ip w_if
     mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
     [ -n "$mode" ] || mode="router"
-    host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
     host=$(printf '%s' "$host" | tr -cd 'a-zA-Z0-9.-')
-    [ -n "$host" ] || host="MAXNET"
+    [ -n "$host" ] || host="OpenWrt"
     h_lower=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
 
     lan_ip="$explicit_ip"
-    [ -n "$lan_ip" ] || lan_ip=$(get_runtime_lan_ip 2>/dev/null || echo "10.0.0.1")
+    [ -n "$lan_ip" ] || lan_ip=$(get_runtime_lan_ip 2>/dev/null || echo "192.168.100.1")
 
     if [ "$mode" = "repeater" ]; then
         wwan_json=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
@@ -209,9 +209,9 @@ sync_router_identity_hosts() {
 
     if [ "$mode" = "router" ] || [ "$mode" = "wisp" ] || { [ "$mode" = "repeater" ] && [ "$avahi_if" != "br-lan" ]; }; then
         if [ "$h_lower" = "maxnet" ]; then
-            printf '%s maxnet.lan %s maxnet smb.lan disk.lan\n' "$lan_ip" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
+            printf '%s openwrt.lan %s maxnet smb.lan disk.lan\n' "$lan_ip" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
         else
-            printf '%s %s.lan %s maxnet.lan maxnet smb.lan disk.lan\n' "$lan_ip" "$h_lower" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
+            printf '%s %s.lan %s openwrt.lan maxnet smb.lan disk.lan\n' "$lan_ip" "$h_lower" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
         fi
     elif [ "$(uci -q get network.lan.proto 2>/dev/null)" = "static" ] && [ -n "$lan_ip" ]; then
         printf '%s %s.lan %s\n' "$lan_ip" "$h_lower" "$host" >> "/tmp/hosts.maxnet.tmp.$$"
@@ -278,15 +278,15 @@ mask_to_prefix() {
 
 # Compute canonical <network>/<prefix> CIDR for any IPv4 address and prefix length (1..32).
 ipv4_calc_cidr() {
-    local ip="${1:-10.0.0.1}" pfx="${2:-24}"
+    local ip="${1:-192.168.100.1}" pfx="${2:-24}"
     awk -v ip="$ip" -v p="$pfx" '
         BEGIN {
             p = int(p + 0)
             if (p < 1 || p > 32) p = 24
-            if (split(ip, a, ".") != 4) { print "10.0.0.0/24"; exit 1 }
+            if (split(ip, a, ".") != 4) { print "192.168.100.0/24"; exit 1 }
             for (i = 1; i <= 4; i++) {
                 if (a[i] !~ /^[0-9]+$/ || a[i] + 0 < 0 || a[i] + 0 > 255) {
-                    print "10.0.0.0/24"; exit 1
+                    print "192.168.100.0/24"; exit 1
                 }
             }
             ip_int = ((a[1] + 0) * 16777216) + ((a[2] + 0) * 65536) + ((a[3] + 0) * 256) + (a[4] + 0)
@@ -513,7 +513,7 @@ ipv4_in_subnet() {
 
 # Pick a non-overlapping private /24 LAN gateway IP relative to WWAN subnet.
 pick_noncolliding_lan_ip() {
-    local w_ip="$1" w_mask="$2" pref="${3:-10.0.0.1}" l_mask="${4:-255.255.255.0}" cand
+    local w_ip="$1" w_mask="$2" pref="${3:-192.168.100.1}" l_mask="${4:-255.255.255.0}" cand
     if [ -n "$pref" ] && ! ipv4_subnets_overlap "$pref" "$l_mask" "$w_ip" "$w_mask"; then
         printf '%s\n' "$pref"
         return 0
@@ -706,11 +706,11 @@ remove_lan_failsafe_iface() {
         uci commit network 2>/dev/null || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
     fi
-    ip addr del 10.0.0.254/24 dev br-lan 2>/dev/null || true
+    ip addr del 192.168.100.254/24 dev br-lan 2>/dev/null || true
 }
 
 ensure_lan_failsafe_iface() {
-    local mode cur_proto cur_ip fb_ip="${1:-10.0.0.254}"
+    local mode cur_proto cur_ip fb_ip="${1:-192.168.100.254}"
     mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
     cur_proto=$(uci -q get network.lan.proto || echo "static")
     case "$mode" in
@@ -1079,7 +1079,7 @@ apply_repeater_bridge_live() {
     sync_router_identity_hosts "$w_ip" >/dev/null 2>&1 || true
     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$w_ip" "$w_mask" >/dev/null 2>&1 || true
     [ -x /etc/hotplug.d/iface/35-repeater-opt ] && sh /etc/hotplug.d/iface/35-repeater-opt --force >/dev/null 2>&1 || true
-    if [ "${MAXNET_SKIP_WSD_RESTART:-0}" != "1" ] && [ -x /etc/init.d/maxnet_wsd ]; then
+    if [ "${OpenWrt_SKIP_WSD_RESTART:-0}" != "1" ] && [ -x /etc/init.d/maxnet_wsd ]; then
         /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     fi
     [ "$wifi_changed" -eq 1 ] && /sbin/wifi reload >/dev/null 2>&1 || true
@@ -1107,7 +1107,7 @@ kick_lan_wifi_clients_renew() {
 # Stage-1 Recovery: restore reachable local static IP + DHCP server when repeater has no uplink.
 teardown_repeater_to_stage1() {
     local restore_ip="${1:-$(uci -q get maxnet_mesh.backup.lan_ip)}" restore_mask
-    [ -n "$restore_ip" ] || restore_ip="10.0.0.1"
+    [ -n "$restore_ip" ] || restore_ip="192.168.100.1"
     restore_mask=$(uci -q get maxnet_mesh.backup.netmask || echo "255.255.255.0")
 
     lock_repeater_sync || true

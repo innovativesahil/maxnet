@@ -60,7 +60,7 @@ if [ "$ACTION" = "disconnect" ]; then
     RESTORE_LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
     if [ "$MESH_MODE_CUR" = "repeater" ]; then
         RESTORE_LAN_IP=$(uci -q get maxnet_mesh.backup.lan_ip || echo "$RESTORE_LAN_IP")
-        [ -n "$RESTORE_LAN_IP" ] || RESTORE_LAN_IP="10.0.0.1"
+        [ -n "$RESTORE_LAN_IP" ] || RESTORE_LAN_IP="192.168.100.1"
     fi
     jq -n --arg lan_ip "$RESTORE_LAN_IP" '{"status": "ok", "lan_ip": $lan_ip, "message": "Disconnected Wi-Fi Uplink"}'
     (

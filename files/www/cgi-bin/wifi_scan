@@ -105,9 +105,9 @@ ${fb_scan}"
 
     SCAN_JSON=$( {
         printf '%s\n' "$IW_DUMP_RAW"
-        printf '===MAXNET_SCAN_SPLIT===\n'
+        printf '===OpenWrt_SCAN_SPLIT===\n'
         printf '%s\n' "$SCAN_RAW"
-        printf '===MAXNET_FALLBACK_SPLIT===\n'
+        printf '===OpenWrt_FALLBACK_SPLIT===\n'
         printf '%s\n' "$IW_FALLBACK_RAW"
     } | awk -v r2g="$R2G_DEV" -v r5g="$R5G_DEV" '
     function quote_json(value, result, i, character) {
@@ -183,8 +183,8 @@ ${fb_scan}"
         emit_network()
     }
     BEGIN { printf "["; first = 1; phase = 0 }
-    /^===MAXNET_SCAN_SPLIT===$/ { phase = 1; next }
-    /^===MAXNET_FALLBACK_SPLIT===$/ { emit_network(); bssid = ""; ssid = ""; phase = 2; next }
+    /^===OpenWrt_SCAN_SPLIT===$/ { phase = 1; next }
+    /^===OpenWrt_FALLBACK_SPLIT===$/ { emit_network(); bssid = ""; ssid = ""; phase = 2; next }
 
     phase == 0 && /^BSS / {
         d_b = tolower($2); sub(/\(.*/, "", d_b)

@@ -713,13 +713,11 @@ func main() {
 
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
-	http.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerStorageRoutes(http.DefaultServeMux)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()
 	go startMeshAutoDiscoveryLoop()
-	go startUSBADBProxy()
 	go startIPv6NDPManager()
 	go startIPv4RepeaterManager()
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -727,7 +725,7 @@ func main() {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		hostname, _ := os.Hostname()
 		if hostname == "" {
-			hostname = "MAXNET"
+			hostname = "home-router"
 		}
 		fw := firmwareVer
 		if data, err := os.ReadFile("/etc/maxnet_version"); err == nil {
@@ -776,13 +774,12 @@ func main() {
 	}
 
 	tlsCfg := newDynamicTLSConfig()
-	go startTerminalServer(tlsCfg)
 	go startUnifiedWebFrontends(tlsCfg)
 	go startStorageProxy(tlsCfg)
 	if _, certErr := getDynamicCertificate(nil); certErr == nil {
-		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
+		fmt.Printf("[OpenWrt-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
 	} else {
-		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
+		fmt.Printf("[OpenWrt-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
 	}
 
 	srv := &http.Server{

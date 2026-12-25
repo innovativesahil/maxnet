@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET Router OS - Dedicated USB WAN & Multi-Device Load Balancing Engine
+# OpenWrt Router OS - Dedicated USB WAN & Multi-Device Load Balancing Engine
 # Developed by Mahendra Mali - Max
 # ==============================================================================
 # Require administrator authentication

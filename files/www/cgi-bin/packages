@@ -57,31 +57,17 @@ release_pkg_lock() {
 }
 
 acquire_pkg_lock() {
-    PKG_LOCK_FILE="/tmp/maxnet_pkg_mgr.lock"
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>"$PKG_LOCK_FILE"
-        _lock_tries=0
-        while ! flock -n -x 9 2>/dev/null; do
-            _lock_tries=$((_lock_tries + 1))
-            if [ "$_lock_tries" -ge 60 ]; then
-                echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
-                exit 0
-            fi
-            sleep 1
-        done
-    else
-        _lock_tries=0
-        while ! mkdir "$PKG_LOCK_DIR" 2>/dev/null; do
-            _lock_tries=$((_lock_tries + 1))
-            if [ "$_lock_tries" -ge 60 ]; then
-                echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
-                exit 0
-            fi
-            sleep 1
-        done
-        trap 'release_pkg_lock' EXIT INT TERM
-    fi
-    # Recover stale opkg lock left behind by interrupted operations when no opkg process is running
+    _lock_tries=0
+    while ! mkdir "$PKG_LOCK_DIR" 2>/dev/null; do
+        _lock_tries=$((_lock_tries + 1))
+        if [ "$_lock_tries" -ge 600 ]; then
+            echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
+            exit 0
+        fi
+        sleep 1
+    done
+    trap 'release_pkg_lock' EXIT INT TERM
+    # Recover stale opkg/apk lock left behind by interrupted operations when no package process is running
     if [ "$MGR" = "opkg" ] && [ -f /var/lock/opkg.lock ] && ! pgrep -x opkg >/dev/null 2>&1; then
         rm -f /var/lock/opkg.lock 2>/dev/null || true
     fi
@@ -205,7 +191,7 @@ case "$ACTION" in
         if [ -r /lib/apk/db/installed ] && grep -qxF "P:$PKG" /lib/apk/db/installed 2>/dev/null; then
             ALREADY=true
         fi
-        INFO_RAW=$(apk info -- "$PKG" 2>/dev/null || true)
+        INFO_RAW=$(apk info "$PKG" 2>/dev/null || true)
         INFO_META=$(printf '%s\n' "$INFO_RAW" | awk '
             /installed size:/ { if (!got_sz) { getline; v=$1+0; u=$2; b=v; if(u=="KiB")b=int(v*1024); else if(u=="MiB")b=int(v*1048576); else if(u=="GiB")b=int(v*1073741824); sz=b; got_sz=1 } }
             /description:/ { if (!got_desc) { getline; desc=$0; got_desc=1 } }
@@ -216,7 +202,7 @@ case "$ACTION" in
         PKG_BYTES=$(printf '%s' "$INFO_META" | cut -f1)
         DESC=$(printf '%s' "$INFO_META" | cut -f2-)
         [ -z "$PKG_BYTES" ] && PKG_BYTES=0
-        SIM_OUT=$(timeout 15 apk add -s -- "$PKG" 2>&1)
+        SIM_OUT=$(timeout 45 apk add -s "$PKG" 2>&1)
         SIM_RET=$?
         if [ "$SIM_RET" -ne 0 ]; then
             ERR_JSON=$(printf '%s' "$SIM_OUT" | jq -Rs .)
@@ -329,7 +315,7 @@ case "$ACTION" in
     acquire_pkg_lock
     set_pkg_live_meta "update" "repositories"
     if [ "$MGR" = "apk" ]; then
-        timeout 90 apk update </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        timeout 180 apk update </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
         RET=$?
     elif [ "$MGR" = "opkg" ]; then
         timeout 90 opkg update </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
@@ -373,7 +359,7 @@ case "$ACTION" in
     fi
     if [ "$MGR" = "apk" ]; then
         [ -r /etc/apk/world ] && cp -f /etc/apk/world /tmp/maxnet_pkg_world.bak 2>/dev/null || true
-        timeout 120 apk add -- "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        timeout 300 apk add "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
         RET=$?
         OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
         if [ "$RET" -ne 0 ] && [ -s /tmp/maxnet_pkg_world.bak ]; then
@@ -381,7 +367,7 @@ case "$ACTION" in
         fi
         rm -f /tmp/maxnet_pkg_world.bak
     else
-        timeout 120 opkg install "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
+        timeout 300 opkg install "$PKG" </dev/null 9>&- > "$PKG_LIVE_LOG" 2>&1
         RET=$?
         OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
     fi
@@ -508,7 +494,7 @@ case "$ACTION" in
                 fi
             done
         fi
-        OUT=$(timeout 120 apk del -- $DEL_ARGS 2>&1)
+        OUT=$(timeout 180 apk del $DEL_ARGS 2>&1)
         RET=$?
         # apk del exits 0 even when held back by reverse dependencies; verify removal actually happened
         if [ "$RET" -eq 0 ] && [ -r /lib/apk/db/installed ] && grep -qxF "P:$PKG" /lib/apk/db/installed 2>/dev/null; then
@@ -517,7 +503,7 @@ case "$ACTION" in
 Package '$PKG' is still required by another installed package."
         fi
     else
-        OUT=$(timeout 120 opkg remove "$PKG" 2>&1)
+        OUT=$(timeout 180 opkg remove "$PKG" 2>&1)
         RET=$?
         if [ "$RET" -eq 0 ] && [ -r /usr/lib/opkg/status ] && awk -v p="$PKG" '
             /^Package:[ ]*/ { cur = substr($0, index($0, ":") + 2) }
@@ -571,7 +557,8 @@ Package '$PKG' is still required by another installed package."
 
     if [ "$MGR" = "apk" ]; then
         # apk list returns both uninstalled and [installed] duplicate entries; deduplicate and prioritize non-i18n/non-kmod
-        RAW_TSV=$(apk list -- "$PATTERN" 2>/dev/null | awk -v q="$RAW_TERM" -v want_i18n="$WANT_I18N" '
+        RAW_TSV=$(apk list "$PATTERN" 2>/dev/null)
+        RAW_TSV=$(printf '%s\n' "$RAW_TSV" | awk -v q="$RAW_TERM" -v want_i18n="$WANT_I18N" '
         NF >= 1 {
             line = $0
             nv = $1

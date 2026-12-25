@@ -1,5 +1,5 @@
 config system
-	option hostname 'MAXNET'
+	option hostname 'home-router'
 	option timezone 'IST-5:30'
 	option zonename 'Asia/Kolkata'
 	option ttylogin '0'

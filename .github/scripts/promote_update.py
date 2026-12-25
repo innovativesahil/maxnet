@@ -7,7 +7,7 @@ import os
 
 
 def main():
-    p = argparse.ArgumentParser(description="Promote, stage rollout %, or yank a MAXNET build per router model.")
+    p = argparse.ArgumentParser(description="Promote, stage rollout %, or yank a OpenWrt build per router model.")
     p.add_argument("--build", type=int, required=True, help="Numeric build number (e.g. 70)")
     p.add_argument("--models", default="all", help="Comma-separated models (e.g. jidu6911,jidu6801) or 'all'")
     p.add_argument("--updates-dir", default="updates", help="Directory containing model JSON manifests")

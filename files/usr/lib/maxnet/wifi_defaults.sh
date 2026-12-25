@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared MAXNET Wi-Fi radio and default SSID initializer.
+# Shared OpenWrt Wi-Fi radio and default SSID initializer.
 # Configures only radios whose default interface is unconfigured or still 'OpenWrt'.
 
 # Pick a regulatory-valid, non-DFS primary channel with minimum cached interference across ANY router/region.
@@ -246,9 +246,9 @@ apply_maxnet_wifi_defaults() {
 
         if [ -z "$cur_ssid" ] || [ "$cur_ssid" = "OpenWrt" ]; then
             if [ "$band" = "5g" ]; then
-                uci set "wireless.${iface}.ssid=MAXNET-5G" 2>/dev/null || true
+                uci set "wireless.${iface}.ssid=OpenWrt-5G" 2>/dev/null || true
             else
-                uci set "wireless.${iface}.ssid=MAXNET" 2>/dev/null || true
+                uci set "wireless.${iface}.ssid=OpenWrt" 2>/dev/null || true
             fi
             uci set "wireless.${iface}.encryption=none" 2>/dev/null || true
             uci delete "wireless.${iface}.key" 2>/dev/null || true

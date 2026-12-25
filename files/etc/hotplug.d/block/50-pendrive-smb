@@ -1,5 +1,5 @@
 #!/bin/sh
-# MAXNET Multi-Drive Hotplug Automounter (/mnt/storage/<dev>, e.g. sda, sda1, sdb1)
+# OpenWrt Multi-Drive Hotplug Automounter (/mnt/storage/<dev>, e.g. sda, sda1, sdb1)
 
 BUSY_LOCK="/tmp/maxnet_disk_busy.lock"
 

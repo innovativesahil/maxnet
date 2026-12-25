@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# MAXNET OPENWRT LOCAL MULTI-DEVICE FIRMWARE BUILD ENGINE
+# OpenWrt OPENWRT LOCAL MULTI-DEVICE FIRMWARE BUILD ENGINE
 # Supports both Qualcomm (JIDU6811/6911/6611/6411/6111) and MediaTek (JIDU6801/6401/6101/6j01)
 # Usage:
 #   ./build_firmware.sh qualcommbe   (or jidu6811 / jidu6911)
@@ -29,7 +29,7 @@ case "$REQ_TARGET" in
 esac
 
 echo "========================================================"
-echo " [*] MAXNET OPENWRT FIRMWARE BUILD ENGINE"
+echo " [*] OpenWrt OPENWRT FIRMWARE BUILD ENGINE"
 echo " [*] Selected Architecture: ${TARGET_NAME}"
 echo "========================================================"
 
@@ -40,7 +40,7 @@ fi
 
 cd "${BUILD_DIR}"
 
-echo "[*] Compiling verified modern MAXNET UI..."
+echo "[*] Compiling verified modern OpenWrt UI..."
 if [ -d "${CUSTOM_DIR}/frontend" ]; then
     (
         cd "${CUSTOM_DIR}/frontend"

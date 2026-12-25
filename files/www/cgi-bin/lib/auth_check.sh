@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ENTERPRISE CGI AUTHENTICATION GUARDIAN
+# OpenWrt ENTERPRISE CGI AUTHENTICATION GUARDIAN
 # POSIX-Compliant Central Session Authorization Verifier
 # Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 # ==============================================================================
@@ -181,7 +181,7 @@ is_trusted_internal_request() {
         *) return 1 ;;
     esac
     [ -n "${HTTP_X_REAL_IP:-}" ] || [ -n "${HTTP_X_FORWARDED_FOR:-}" ] && return 1
-    local expected provided="${HTTP_X_MAXNET_INTERNAL:-}"
+    local expected provided="${HTTP_X_OpenWrt_INTERNAL:-}"
     if [ -z "$provided" ] && [ -n "${HTTP_AUTHORIZATION:-}" ]; then
         case "$HTTP_AUTHORIZATION" in
             Internal\ *) provided="${HTTP_AUTHORIZATION#Internal }" ;;

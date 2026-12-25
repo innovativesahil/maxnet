@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>MAXNET // GATEWAY STATUS</title>
+  <title>OpenWrt // GATEWAY STATUS</title>
   <script>
     (function() {
       try {
@@ -210,7 +210,7 @@
   <div class="error-card">
     <div class="header-bar">
       <span class="status-badge" id="statusBadge">403 FORBIDDEN</span>
-      <span class="sys-mark">MAXNET GATEWAY</span>
+      <span class="sys-mark">OpenWrt GATEWAY</span>
     </div>
 
     <div class="title-block">
@@ -227,7 +227,7 @@
       </div>
       <div class="detail-row">
         <span class="detail-label">Gateway Host</span>
-        <span class="detail-val" id="detailHost">10.0.0.1</span>
+        <span class="detail-val" id="detailHost">192.168.100.1</span>
       </div>
       <div class="detail-row">
         <span class="detail-label">Client Address</span>
@@ -252,13 +252,13 @@
   </div>
 
   <div class="footer-note">
-    MAXNET Cybernetic Gateway OS &bull; Secure Embedded Architecture
+    OpenWrt Cybernetic Gateway OS &bull; Secure Embedded Architecture
   </div>
 
   <script>
     (function() {
       var path = window.location.pathname || '/';
-      var host = window.location.host || '10.0.0.1';
+      var host = window.location.host || '192.168.100.1';
       document.getElementById('detailPath').textContent = path;
       document.getElementById('detailHost').textContent = host;
       document.getElementById('detailTime').textContent = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';

@@ -1,5 +1,5 @@
 /* ==============================================================================
-   MAXNET CONTROLLER WINDOW BRIDGE
+   OpenWrt CONTROLLER WINDOW BRIDGE
    Exposes all verified controller functions to global window for HTML event handlers
    ============================================================================== */
 import {

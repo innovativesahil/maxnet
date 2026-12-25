@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ENTERPRISE MULTI-DRIVE AUTO-MOUNT & DYNAMIC SAMBA EXPORTER
+# OpenWrt ENTERPRISE MULTI-DRIVE AUTO-MOUNT & DYNAMIC SAMBA EXPORTER
 # Mounts every USB/NVMe storage partition cleanly at /mnt/storage/<dev> (sda, sda1, sdb1)
 # Matches professional router layout and exports per-device Samba & Dufs shares
 # ==============================================================================
@@ -77,9 +77,9 @@ update_samba_shares() {
         [ "$dufs_up" = "false" ] && dufs_ro="yes"
     fi
 
-    nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
     nb_host=$(printf '%s' "$nb_host" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9-' | cut -c1-15)
-    [ -n "$nb_host" ] || nb_host="MAXNET"
+    [ -n "$nb_host" ] || nb_host="OpenWrt"
 
     guest_raw=$(uci -q get samba4.pendrive.guest_ok 2>/dev/null || echo "no")
     case "$guest_raw" in
@@ -114,7 +114,7 @@ update_samba_shares() {
     cat << EOF > "${SMB_CONF}.tmp.$$"
 [global]
 	netbios name = $nb_host
-	server string = MAXNET High-Speed Multi-Drive Storage
+	server string = OpenWrt High-Speed Multi-Drive Storage
 	workgroup = WORKGROUP
 	security = user
 	map to guest = Bad User
@@ -371,7 +371,7 @@ while true; do
             fi
             [ -z "$CACHED_LAN_IP" ] && CACHED_LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}' | head -n 1)
         fi
-        LAN_IP="${CACHED_LAN_IP:-10.0.0.1}"
+        LAN_IP="${CACHED_LAN_IP:-192.168.100.1}"
         share_unc="\\\\${LAN_IP}\\${pname}"
         disp_label="${vol_label:-$pname}"
 

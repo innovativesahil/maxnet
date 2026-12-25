@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET OS 2-HOUR 5-MINUTE RECURRING HEALTH & KERNEL LOG WATCHDOG DAEMON
+# OpenWrt OS 2-HOUR 5-MINUTE RECURRING HEALTH & KERNEL LOG WATCHDOG DAEMON
 # Engineered & Developed by Mahendra Mali - Max (c) 2026
 # ==============================================================================
 
@@ -61,7 +61,7 @@ log_msg() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$AUDIT_LOG"
 }
 
-log_msg "=== MAXNET CONTINUOUS HEALTH & KERNEL WATCHDOG STARTED (5-Min Intervals) ==="
+log_msg "=== OpenWrt CONTINUOUS HEALTH & KERNEL WATCHDOG STARTED (5-Min Intervals) ==="
 
 while true; do
     CYCLE=$((CYCLE + 1))
@@ -102,7 +102,6 @@ while true; do
     # 5. Core Services Health Check & Auto-Healing
     PROC_UHTTPD=$(pgrep uhttpd >/dev/null && echo "OK" || echo "DOWN")
     PROC_WSD=$(pgrep -x maxnet_wsd >/dev/null && echo "OK" || echo "DOWN")
-    PROC_MONITOR=$(pgrep -f maxnet_alert_monitor.sh >/dev/null && echo "OK" || echo "DOWN")
     PROC_DNSMASQ=$(pgrep dnsmasq >/dev/null && echo "OK" || echo "DOWN")
 
     # Protect essential resident control-plane services including maxnet_wsd, uhttpd, dropbear, and relayd
@@ -172,7 +171,7 @@ while true; do
 --------------------------------------------------------------------------------
 [CYCLE $CYCLE] - $TS
 CPU Usage: ${CPU_USAGE}% | Load: $LOAD | RAM Used: ${MEM_USED}% (${MEM_AVAIL}kB free)
-Core Daemons: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD, alert_monitor=$PROC_MONITOR, dnsmasq=$PROC_DNSMASQ
+Core Daemons: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD, dnsmasq=$PROC_DNSMASQ
 LAN Carriers: $CARRIER_LAN
 Kernel Errors: ${DMESG_ERRS:-None detected}
 Kernel Warnings: ${DMESG_WARNS:-None detected}
@@ -182,15 +181,15 @@ EOF
 
     # Anomaly Detection & Webhook Triggers
     if [ "$CPU_USAGE" -gt 45 ]; then
-        dispatch_alert "CPU Spike Detected (${CPU_USAGE}%)" "MAXNET CPU spike at ${CPU_USAGE}%. Load: ${LOAD}. System under high load." "warning" "cpu_spike"
+        dispatch_alert "CPU Spike Detected (${CPU_USAGE}%)" "OpenWrt CPU spike at ${CPU_USAGE}%. Load: ${LOAD}. System under high load." "warning" "cpu_spike"
     fi
 
     if [ -n "$DMESG_ERRS" ]; then
         dispatch_alert "Kernel Anomaly Detected" "Kernel log report: ${DMESG_ERRS}" "danger" "system_error"
     fi
 
-    if [ "$PROC_UHTTPD" = "DOWN" ] || [ "$PROC_WSD" = "DOWN" ] || [ "$PROC_MONITOR" = "DOWN" ]; then
-        dispatch_alert "Core Daemon Down" "Service failure detected: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD, monitor=$PROC_MONITOR" "danger" "system_error"
+    if [ "$PROC_UHTTPD" = "DOWN" ] || [ "$PROC_WSD" = "DOWN" ]; then
+        dispatch_alert "Core Daemon Down" "Service failure detected: uhttpd=$PROC_UHTTPD, wsd=$PROC_WSD" "danger" "system_error"
     fi
 
     # Wait 300s (5 minutes) for next cycle, minus the 1s sleep in CPU calculation

@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# MAXNET OS ath11k Calibration & Firmware Data Extraction Service
+# OpenWrt OS ath11k Calibration & Firmware Data Extraction Service
 # Ensures 2.4GHz IPQ9574 SoC and 5GHz QCN9074 PCIe radios have proper calibration data
 
 START=15

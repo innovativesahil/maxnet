@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ENTERPRISE SECURE CRYPTOGRAPHIC AUTHENTICATION ENGINE
+# OpenWrt ENTERPRISE SECURE CRYPTOGRAPHIC AUTHENTICATION ENGINE
 # Hardware-Accelerated RSA-OAEP Encryption | Zero Plain-Text Network Exposure
 # POSIX Shell Compliant | Replay-Resistant Single-Use Nonce Validation
 # Strict Token Whitelisting | Session Authorization Verification
@@ -221,7 +221,7 @@ dispatch_login_alert() {
         (
             ikey=$(type get_internal_webhook_key >/dev/null 2>&1 && get_internal_webhook_key || true)
             unset GATEWAY_INTERFACE HTTP_X_REAL_IP HTTP_X_FORWARDED_FOR
-            REMOTE_ADDR="127.0.0.1" HTTP_X_MAXNET_INTERNAL="$ikey" POST_DATA="$payload" REQUEST_METHOD="POST" CONTENT_LENGTH=${#payload} /www/cgi-bin/webhooks
+            REMOTE_ADDR="127.0.0.1" HTTP_X_OpenWrt_INTERNAL="$ikey" POST_DATA="$payload" REQUEST_METHOD="POST" CONTENT_LENGTH=${#payload} /www/cgi-bin/webhooks
         ) </dev/null >/dev/null 2>&1 &
     fi
 }
@@ -315,7 +315,7 @@ if [ "$ACTION" = "login_encrypted" ]; then
         jq -n --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" --arg ua "$UA" --argjson now "$NOW" \
             '{token:$t, user:$u, ip:$ip, ua:$ua, created:$now, last_active:$now, encrypted:true}' > "$SESS_DIR/$T"
         chmod 600 "$SESS_DIR/$T"
-        dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into MAXNET Gateway WebUI via RSA-OAEP encrypted session from IP $CLIENT_IP." "info" "router_login"
+        dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into OpenWrt Gateway WebUI via RSA-OAEP encrypted session from IP $CLIENT_IP." "info" "router_login"
         EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Strict; Max-Age=604800"
         send_json_str "$(jq -cn --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" '{status:"ok", token:$t, user:$u, ip:$ip, encrypted:true}')"
     else
@@ -344,7 +344,7 @@ if [ "$ACTION" = "login" ]; then
         jq -n --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" --arg ua "$UA" --argjson now "$NOW" \
             '{token:$t, user:$u, ip:$ip, ua:$ua, created:$now, last_active:$now, encrypted:false}' > "$SESS_DIR/$T"
         chmod 600 "$SESS_DIR/$T"
-        dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into MAXNET Gateway WebUI from IP $CLIENT_IP." "info" "router_login"
+        dispatch_login_alert "Router WebUI Login: $USER" "Administrator '$USER' logged into OpenWrt Gateway WebUI from IP $CLIENT_IP." "info" "router_login"
         EXTRA_HEADER="Set-Cookie: maxnet_token=$T; Path=/; SameSite=Strict; Max-Age=604800"
         send_json_str "$(jq -cn --arg t "$T" --arg u "$USER" --arg ip "$CLIENT_IP" '{status:"ok", token:$t, user:$u, ip:$ip, encrypted:false}')"
     else

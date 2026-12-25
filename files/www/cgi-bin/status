@@ -128,12 +128,12 @@ OVERLAY_PCT=$(df -m /overlay 2>/dev/null | tail -n 1 | awk '{print $5}' | tr -d 
 
 LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
 [ -z "$LAN_IP" ] && LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
-[ -z "$LAN_IP" ] && LAN_IP=$(uci get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | sed 's/\/.*//' || echo "10.0.0.1")
+[ -z "$LAN_IP" ] && LAN_IP=$(uci get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | sed 's/\/.*//' || echo "192.168.100.1")
 LAN_IP=$(echo "$LAN_IP" | awk '{print $1}' | sed 's/\/.*//')
 LAN_NETMASK=$(uci -q get network.lan.netmask 2>/dev/null | head -n 1)
 [ -n "$LAN_NETMASK" ] || LAN_NETMASK="255.255.255.0"
-ROUTER_HOST=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-[ -n "$ROUTER_HOST" ] || ROUTER_HOST="MAXNET"
+ROUTER_HOST=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
+[ -n "$ROUTER_HOST" ] || ROUTER_HOST="OpenWrt"
 ROUTER_IP6=$(get_runtime_public_ipv6 2>/dev/null)
 [ -z "$ROUTER_IP6" ] && ROUTER_IP6=$(ip -6 addr show dev br-lan scope global 2>/dev/null | awk '/inet6 / {sub(/\/.*/, "", $2); print $2; exit}')
 LAN_IP6=$(ip -6 addr show dev br-lan scope global 2>/dev/null | awk '/inet6 / {sub(/\/.*/, "", $2); print $2; exit}')
@@ -144,7 +144,7 @@ ROUTER_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:l
 LAN_PFX=$(ip -4 -o addr show 2>/dev/null | awk -v ip="$LAN_IP" '$4 ~ ("^" ip "/") {split($4,a,"/"); print a[2]; exit}')
 [ -n "$LAN_PFX" ] && type prefix_to_mask >/dev/null 2>&1 && LAN_NETMASK=$(prefix_to_mask "$LAN_PFX")
 ROUTER_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || cat /proc/device-tree/model 2>/dev/null | tr -d '\0')
-[ -z "$ROUTER_MODEL" ] && ROUTER_MODEL="MAXNET AX6000 Gateway"
+[ -z "$ROUTER_MODEL" ] && ROUTER_MODEL="OpenWrt AX6000 Gateway"
 
 DEFAULT_ROUTE=$(ip route show default 2>/dev/null | awk 'NR == 1 {print; exit}')
 DEFAULT_WAN_DEV=$(printf '%s\n' "$DEFAULT_ROUTE" | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
@@ -298,13 +298,13 @@ if printf '%s' "$MESH_PEERS_RAW" | jq -e '.devices | type == "array"' >/dev/null
   printf '%s' "$MESH_PEERS_RAW" | jq -r '
     .devices[]? | select((.device_id // "") != "") |
     (.telemetry.lan_ip // .ip // "") as $ip |
-    (.telemetry.hostname // .hostname // "MAXNET-NODE") as $nm |
+    (.telemetry.hostname // .hostname // "home-router") as $nm |
     (if .online == true then "1" else "0" end) as $on |
     (.mode // "mesh_node") as $md |
     ([(.device_id | ascii_downcase), ((.sta_macs // .telemetry.sta_macs // [])[]? | ascii_downcase)] | unique[] | [., $ip, $nm, $on, $md] | @tsv)
   ' > "$PEERS_STAGE" 2>/dev/null || true
-  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.wifi_stations[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, (.band // "5 GHz"), ((.signal_dbm // -65)|tostring), (.tx_bitrate // "866 Mbps")]) | @tsv' > "$STAS_STAGE" 2>/dev/null || true
-  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "MAXNET-NODE") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.local_topology.ports[]? | select(.is_uplink != true) | .label as $plabel | .name as $pname | (.speed_mbps // 0) as $pspd | .clients[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, ($plabel // "LAN"), ($pname // "lan"), (($pspd // 0)|tostring)]) | @tsv' > "$WIRED_STAGE" 2>/dev/null || true
+  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "home-router") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.wifi_stations[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, (.band // "5 GHz"), ((.signal_dbm // -65)|tostring), (.tx_bitrate // "866 Mbps")]) | @tsv' > "$STAS_STAGE" 2>/dev/null || true
+  printf '%s' "$MESH_PEERS_RAW" | jq -r '.devices[]? | select(.online == true) | . as $ap | ($ap.device_id | ascii_downcase) as $apid | ($ap.telemetry.hostname // $ap.hostname // "home-router") as $apname | ($ap.telemetry.lan_ip // $ap.ip // "") as $apip | ($ap.mode // "mesh_node") as $apmode | ($ap.telemetry.local_topology.ports[]? | select(.is_uplink != true) | .label as $plabel | .name as $pname | (.speed_mbps // 0) as $pspd | .clients[]? | [(.mac // "" | ascii_downcase), $apid, $apname, $apip, $apmode, ($plabel // "LAN"), ($pname // "lan"), (($pspd // 0)|tostring)]) | @tsv' > "$WIRED_STAGE" 2>/dev/null || true
   MESH_NODES_JSON=$(printf '%s' "$MESH_PEERS_RAW" | jq -c '.devices // []' 2>/dev/null || echo '[]')
   [ -z "$MESH_NODES_JSON" ] && MESH_NODES_JSON="[]"
 fi
@@ -313,7 +313,7 @@ if [ "$OP_MODE" != "router" ] && [ "$OP_MODE" != "wisp" ]; then
   CTRL_IP_ST=$(printf '%s' "$MESH_LOCAL_JSON" | jq -r '.controller_ip // empty' 2>/dev/null)
   CTRL_NAME_ST=$(printf '%s' "$MESH_LOCAL_JSON" | jq -r '.controller_name // empty' 2>/dev/null)
   if [ -n "$CTRL_ID_ST" ] && [ -n "$CTRL_IP_ST" ]; then
-    printf '%s\t%s\t%s\t1\trouter\n' "$CTRL_ID_ST" "$CTRL_IP_ST" "${CTRL_NAME_ST:-MAXNET}" >> "$PEERS_STAGE"
+    printf '%s\t%s\t%s\t1\trouter\n' "$CTRL_ID_ST" "$CTRL_IP_ST" "${CTRL_NAME_ST:-OpenWrt}" >> "$PEERS_STAGE"
   fi
 fi
 mv -f "$PEERS_STAGE" /tmp/maxnet_status_mesh_peers.tsv 2>/dev/null || rm -f "$PEERS_STAGE"
@@ -355,11 +355,7 @@ else
 fi
 
 # 3. High-Speed Low-Overhead Telemetry from Daemon Cache (0ms latency, zero phone load)
-if [ -f /tmp/phone_telemetry.json ]; then
-    MOBILE_JSON=$(cat /tmp/phone_telemetry.json)
-else
-    MOBILE_JSON='{"connected":false,"model":"No Device","cellular":{"pci":0,"band":"--","frequency":"--","arfcn":"--","rsrp_dbm":0,"sinr_db":0,"operator":"Offline"}}'
-fi
+MOBILE_JSON='{}'
 
 IFS='	' read -r P_CONN P_PCI P_BAND P_FREQ P_ARFCN P_RSRP P_SINR P_OP P_PA_TEMP P_CELL_IP <<EOF_MOB
 $(printf '%s' "$MOBILE_JSON" | jq -r '[(.connected // false), (.cellular.pci // 0), ((.cellular.band // "--") | tostring | sub("^[nB]"; "")), (.cellular.frequency // "--"), (.cellular.arfcn // "--"), (.cellular.rsrp_dbm // 0), (.cellular.sinr_db // 0), (.cellular.operator // "Offline"), (.cellular.pa_temp_c // 0), (.cell_ip // "--")] | @tsv' 2>/dev/null)
@@ -386,18 +382,18 @@ else
     WAN_TX_B=$USB_TX_B
     WAN_TOT_MB=$(awk -v r="$USB_RX_MB" -v t="$USB_TX_MB" 'BEGIN {printf "%.2f", r + t}')
 fi
-TS_STATE="Stopped"; TS_ONLINE=false; TS_IP=""; TS_HOST="MAXNET"
+TS_STATE="Stopped"; TS_ONLINE=false; TS_IP=""; TS_HOST="OpenWrt"
 if pidof tailscaled >/dev/null 2>&1; then
     TS_RAW=$(timeout 1 tailscale status --json 2>/dev/null || echo "")
     if [ -n "$TS_RAW" ]; then
         IFS='	' read -r TS_STATE TS_ONLINE TS_IP TS_HOST <<EOF_TS
-$(printf '%s' "$TS_RAW" | jq -r '[(.BackendState // "Stopped"), (.Self.Online // false), (.Self.TailscaleIPs[0] // ""), (.Self.HostName // "MAXNET")] | @tsv' 2>/dev/null)
+$(printf '%s' "$TS_RAW" | jq -r '[(.BackendState // "Stopped"), (.Self.Online // false), (.Self.TailscaleIPs[0] // ""), (.Self.HostName // "OpenWrt")] | @tsv' 2>/dev/null)
 EOF_TS
     fi
 fi
 [ -n "$TS_STATE" ] || TS_STATE="Stopped"
 [ -n "$TS_ONLINE" ] || TS_ONLINE=false
-[ -n "$TS_HOST" ] || TS_HOST="MAXNET"
+[ -n "$TS_HOST" ] || TS_HOST="OpenWrt"
 
 if [ "$P_CONN" = "true" ] && [ -n "$P_PCI" ] && [ "$P_PCI" != "0" ]; then
     TOWERS_JSON=$(jq -n \
@@ -694,9 +690,9 @@ cat << JSON
   "adb_devices": ${ADB_DEVS},
   "tailscale": {"backend_state": "${TS_STATE}", "online": ${TS_ONLINE:-false}, "ip": "${TS_IP}", "hostname": "${TS_HOST}"},
   "router": {
-    "hostname": "$(uci get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")",
+    "hostname": "$(uci get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")",
     "model": "${ROUTER_MODEL}",
-    "kernel": "Linux $(uname -r 2>/dev/null || echo "6.18") MAXNET",
+    "kernel": "Linux $(uname -r 2>/dev/null || echo "6.18") OpenWrt",
     "boot_id": "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '')",
     "reboot_required": ${REBOOT_REQUIRED},
     "reboot_reason": "${REBOOT_REASON}",

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET OS CENTRALIZED WEBHOOK NOTIFICATION ENGINE
+# OpenWrt OS CENTRALIZED WEBHOOK NOTIFICATION ENGINE
 # Engineered & Developed by Mahendra Mali - Max (c) 2026
 # ==============================================================================
 # Require administrator authentication
@@ -63,9 +63,9 @@ format_telegram_msg() {
     _l="$3"
     _e="$4"
 
-    # Strip any [MAXNET...] tags
-    _clean_t=$(echo "$_t" | sed -E 's/\[MAXNET[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
-    _clean_m=$(echo "$_m" | sed -E 's/\[MAXNET[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
+    # Strip any [OpenWrt...] tags
+    _clean_t=$(echo "$_t" | sed -E 's/\[OpenWrt[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
+    _clean_m=$(echo "$_m" | sed -E 's/\[OpenWrt[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
 
     _emoji="🔔"
     _category="Notification"
@@ -170,7 +170,7 @@ init_config() {
         cat << 'CFG' > "$CONF_FILE"
 {
   "status": "ok",
-  "master_enabled": true,
+  "master_enabled": false,
   "telegram": {
     "enabled": false,
     "bot_token": "",
@@ -182,7 +182,7 @@ init_config() {
   },
   "ntfy": {
     "enabled": false,
-    "topic_url": "https://ntfy.sh/maxnet-alerts"
+    "topic_url": "https://ntfy.sh/openwrt-alerts"
   },
   "events": {
     "cpu_spike": true,
@@ -307,7 +307,7 @@ if [ "$ACTION" = "test" ]; then
 
     LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
     [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-    [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+    [ -z "$LAN_IP" ] && LAN_IP="192.168.100.1"
     LAN_PREFIX="${LAN_IP%.*}."
 
     if [ "$PROVIDER" = "telegram" ]; then
@@ -348,7 +348,7 @@ if [ "$ACTION" = "test" ]; then
         fi
 
         DISC_TMP="/tmp/discord_resp_$$.txt"
-        PAYLOAD=$(jq -cn --arg content "**[MAXNET GATEWAY]** Discord webhook test notification verified successfully from router (${LAN_IP})!" '{username:"MAXNET Gateway",avatar_url:"https://raw.githubusercontent.com/ohhmax/maxnet/main/files/www/favicon.svg",content:$content}')
+        PAYLOAD=$(jq -cn --arg content "**[OpenWrt GATEWAY]** Discord webhook test notification verified successfully from router (${LAN_IP})!" '{username:"OpenWrt Gateway",avatar_url:"https://raw.githubusercontent.com/ohhmax/maxnet/main/files/www/favicon.svg",content:$content}')
         HTTP_CODE=$(curl -s -m 8 -o "$DISC_TMP" -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$URL" 2>&1)
 
         if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "204" ]; then
@@ -373,7 +373,7 @@ if [ "$ACTION" = "test" ]; then
             exit 0
         fi
 
-        RESP=$(curl -s -m 8 -H "Title: MAXNET Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" "$TOPIC_URL" 2>&1)
+        RESP=$(curl -s -m 8 -H "Title: OpenWrt Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" "$TOPIC_URL" 2>&1)
         if echo "$RESP" | grep -q '"id":'; then
             send_json_str '{"status":"ok","message":"ntfy.sh test alert published successfully!"}'
         else
@@ -394,13 +394,13 @@ if [ "$ACTION" = "test_event" ]; then
     [ -z "$EV_TYPE" ] && EV_TYPE="system"
 
     T_TITLE="System Alert"
-    T_MSG="MAXNET event test notification"
+    T_MSG="OpenWrt event test notification"
     T_LEVEL="info"
 
     case "$EV_TYPE" in
         router_login)
             T_TITLE="Router WebUI Login: root"
-            T_MSG="Administrator 'root' logged into MAXNET Gateway WebUI from IP ${CLIENT_IP:-10.0.0.100}."
+            T_MSG="Administrator 'root' logged into OpenWrt Gateway WebUI from IP ${CLIENT_IP:-192.168.100.100}."
             T_LEVEL="info"
             ;;
         data_usage)
@@ -420,7 +420,7 @@ if [ "$ACTION" = "test_event" ]; then
             ;;
         power_event)
             T_TITLE="Router Reboot & Power Event"
-            T_MSG="MAXNET Gateway router has rebooted or recovered from power interruption."
+            T_MSG="OpenWrt Gateway router has rebooted or recovered from power interruption."
             T_LEVEL="warning"
             ;;
         custom_ip)
@@ -580,44 +580,6 @@ if [ "$ACTION" = "dispatch" ]; then
             rm -f "$NOTIF_TMP"
         }
         with_notif_lock save_notif_entry
-    fi
-
-    # Forward to Webhooks if enabled
-    MASTER_EN=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
-    if [ "$MASTER_EN" = "true" ]; then
-        EV_EN="true"
-        [ -n "$EV_TYPE" ] && EV_EN=$(jq -r --arg et "$EV_TYPE" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
-
-        if [ "$EV_EN" = "true" ]; then
-            TG_TEXT=$(format_telegram_msg "$TITLE" "$MSG" "$LEVEL" "$EV_TYPE")
-
-            # 1. Telegram
-            TG_EN=$(jq -r '.telegram.enabled // false' "$CONF_FILE" 2>/dev/null)
-            TG_TOK=$(jq -r '.telegram.bot_token // empty' "$CONF_FILE" 2>/dev/null)
-            TG_CHAT=$(jq -r '.telegram.chat_id // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$TG_EN" = "true" ] && [ -n "$TG_TOK" ] && [ -n "$TG_CHAT" ]; then
-                ( curl -s -m 8 -X POST "https://api.telegram.org/bot${TG_TOK}/sendMessage" \
-                    -d "chat_id=${TG_CHAT}" \
-                    --data-urlencode "text=${TG_TEXT}" >/dev/null 2>&1 ) &
-            fi
-
-            # 2. Discord
-            DC_EN=$(jq -r '.discord.enabled // false' "$CONF_FILE" 2>/dev/null)
-            DC_URL=$(jq -r '.discord.webhook_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ] && is_safe_webhook_url "$DC_URL"; then
-                DC_PAYLOAD=$(jq -n \
-                    --arg content "$TG_TEXT" \
-                    '{username: "MAXNET Gateway", content: $content}')
-                ( curl -s -m 8 -H "Content-Type: application/json" -X POST -d "$DC_PAYLOAD" "$DC_URL" >/dev/null 2>&1 ) &
-            fi
-
-            # 3. ntfy.sh
-            NT_EN=$(jq -r '.ntfy.enabled // false' "$CONF_FILE" 2>/dev/null)
-            NT_URL=$(jq -r '.ntfy.topic_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ] && is_safe_webhook_url "$NT_URL"; then
-                ( curl -s -m 8 -d "$TG_TEXT" "$NT_URL" >/dev/null 2>&1 ) &
-            fi
-        fi
     fi
 
     REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET UNIVERSAL MULTI-DEVICE OTA FIRMWARE ENGINE
+# OpenWrt UNIVERSAL MULTI-DEVICE OTA FIRMWARE ENGINE
 # Supports Stable Public Push (.push_update / .tested) + Beta Tester Track
 # No .sig requirement; verified via HTTPS + SHA-256 + Hardware Target + sysupgrade -T
 # ==============================================================================
@@ -192,7 +192,7 @@ EOF
 fi
 
 # ==================== VERIFIED UPDATE MANIFEST PIPELINE ====================
-UPDATES_URL="https://raw.githubusercontent.com/ohhmax/maxnet/main/updates/${DEV_KEY}.json"
+UPDATES_URL="https://raw.githubusercontent.com/innovativesahil/maxnet/main/updates/${DEV_KEY}.json"
 UPDATES_FILE="/tmp/update_${DEV_KEY}.json"
 
 # Refresh model update json if missing or older than 180s (or when ?force=1)
@@ -281,7 +281,7 @@ if [ -s "$UPDATES_FILE" ] && command -v jq >/dev/null 2>&1; then
         FILE_SIZE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.size // .size_bytes // 36700160')
         UPDATE_TITLE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.title // empty')
         UPDATE_DESC=$(printf '%s' "$LATEST_ENTRY" | jq -r '.description // empty')
-        [ -z "$UPDATE_TITLE" ] && UPDATE_TITLE="MAXNET | V${LATEST_VER}"
+        [ -z "$UPDATE_TITLE" ] && UPDATE_TITLE="OpenWrt | V${LATEST_VER}"
         [ -z "$UPDATE_DESC" ] && UPDATE_DESC=$([ "$ENTRY_BETA" = "true" ] && echo "Beta test build from GitHub CI" || echo "Verified stable release")
     fi
 fi
@@ -325,7 +325,7 @@ if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
     fi
     case "$BIN_URL" in https://*) ;; *) echo '{"status":"error","message":"Security error: Firmware URL must use HTTPS."}'; exit 0 ;; esac
     rm -f /tmp/ota_status.json
-    MAXNET_OTA_SOURCE="manual" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" </dev/null >/dev/null 2>&1 &
+    OpenWrt_OTA_SOURCE="manual" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" </dev/null >/dev/null 2>&1 &
     echo "{\"status\": \"started\", \"action\": \"$ACTION\", \"target\": \"$RESOLVED_FILE\", \"latest\": \"$LATEST_VER\", \"channel\": \"$ACTIVE_CHANNEL\", \"message\": \"Verified firmware upgrade started in background\"}"
     exit 0
 fi

@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET HIGH-PERFORMANCE DUAL-BAND WI-FI & HOTSPOT ENGINE
+# OpenWrt HIGH-PERFORMANCE DUAL-BAND WI-FI & HOTSPOT ENGINE
 # Manages 2.4 GHz & 5 GHz wireless configuration, security, channels, & clients
 # ==============================================================================
 # Require administrator authentication
@@ -340,9 +340,9 @@ if [ "$ACTION" = "clients" ]; then
         mesh) OP_MODE="mesh_node" ;;
         *) OP_MODE="router" ;;
     esac
-    LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
     LOCAL_LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
-    [ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "10.0.0.1")
+    [ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "192.168.100.1")
     case "$OP_MODE" in
         mesh_node) LOCAL_ROLE="Mesh Node" ;;
         ap) LOCAL_ROLE="Access Point" ;;
@@ -862,7 +862,7 @@ fi
 EN_2G=1
 [ "$R0_DIS" = "1" ] || [ "$IF0_DIS" = "1" ] && EN_2G=0
 
-SSID_2G=$(uci get "wireless.${AP2G_READ}.ssid" 2>/dev/null || echo "MAXNET")
+SSID_2G=$(uci get "wireless.${AP2G_READ}.ssid" 2>/dev/null || echo "home-router")
 KEY_2G=$(uci get "wireless.${AP2G_READ}.key" 2>/dev/null || echo "")
 ENC_2G=$(uci get "wireless.${AP2G_READ}.encryption" 2>/dev/null || echo "none")
 CH_2G=$(uci get "wireless.${R2G_READ}.channel" 2>/dev/null || echo "1")
@@ -880,7 +880,7 @@ fi
 EN_5G=1
 [ "$R1_DIS" = "1" ] || [ "$IF1_DIS" = "1" ] && EN_5G=0
 
-SSID_5G=$(uci get "wireless.${AP5G_READ}.ssid" 2>/dev/null || echo "MAXNET-5G")
+SSID_5G=$(uci get "wireless.${AP5G_READ}.ssid" 2>/dev/null || echo "OpenWrt-5G")
 KEY_5G=$(uci get "wireless.${AP5G_READ}.key" 2>/dev/null || echo "")
 ENC_5G=$(uci get "wireless.${AP5G_READ}.encryption" 2>/dev/null || echo "none")
 CH_5G=$(uci get "wireless.${R5G_READ}.channel" 2>/dev/null || echo "36")
@@ -978,9 +978,9 @@ case "$OP_MODE" in
     *) OP_MODE="router" ;;
 esac
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+LOCAL_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo "home-router")
 LOCAL_LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
-[ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "10.0.0.1")
+[ -z "$LOCAL_LAN_IP" ] && LOCAL_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "192.168.100.1")
 case "$OP_MODE" in
     mesh_node) LOCAL_ROLE="Mesh Node" ;;
     ap) LOCAL_ROLE="Access Point" ;;

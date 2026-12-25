@@ -1,6 +1,6 @@
 /*
  * ==============================================================================
- * MAXNET ENTERPRISE PASSWORD VERIFICATION UTILITY (C REFERENCE SOURCE)
+ * OpenWrt ENTERPRISE PASSWORD VERIFICATION UTILITY (C REFERENCE SOURCE)
  * Cryptographic Shadow Password Verification
  * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
  *

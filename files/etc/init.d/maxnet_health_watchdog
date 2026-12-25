@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # ==============================================================================
-# MAXNET OS HEALTH WATCHDOG PROCD SERVICE
+# OpenWrt OS HEALTH WATCHDOG PROCD SERVICE
 # Engineered & Developed by Mahendra Mali - Max (c) 2026
 # ==============================================================================
 

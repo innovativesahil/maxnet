@@ -41,7 +41,7 @@ write_default_server_conf() {
   "dns1": "${DEFAULT_DNS1}",
   "dns2": "${DEFAULT_DNS2}",
   "max_sessions": ${DEFAULT_MAX_SESS},
-  "service_name": "MAXNET"
+  "service_name": "OpenWrt"
 }
 EOF
 }
@@ -248,7 +248,7 @@ if [ "$ACTION" = "get" ]; then
                 dns1: "172.0.0.1",
                 dns2: "1.1.1.1",
                 max_sessions: 128,
-                service_name: "MAXNET"
+                service_name: "OpenWrt"
             } + $server_config + {
                 listen_ifaces: (
                     if ($server_config.listen_ifaces | type) == "array" and ($server_config.listen_ifaces | length) > 0
@@ -368,8 +368,8 @@ if [ "$ACTION" = "server_set" ]; then
     DNS1=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_DNS1" '.dns1 // $d' 2>/dev/null)
     DNS2=$(echo "$POST_DATA" | jq -r --arg d "$DEFAULT_DNS2" '.dns2 // $d' 2>/dev/null)
     MAX_SESS=$(echo "$POST_DATA" | jq -r --argjson d "$DEFAULT_MAX_SESS" '.max_sessions // $d' 2>/dev/null)
-    SERV_NAME=$(echo "$POST_DATA" | jq -r '.service_name // "MAXNET"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
-    [ -n "$SERV_NAME" ] || SERV_NAME="MAXNET"
+    SERV_NAME=$(echo "$POST_DATA" | jq -r '.service_name // "OpenWrt"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+    [ -n "$SERV_NAME" ] || SERV_NAME="OpenWrt"
 
     for ipchk in "$L_IP" "$NETMASK" "$P_START" "$P_END" "$DNS1" "$DNS2"; do
         if ! is_valid_ipv4 "$ipchk"; then

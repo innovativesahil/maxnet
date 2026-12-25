@@ -69,7 +69,7 @@ func registerStorageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/files/disk/eject", withTrustedStorageMutation(handleFileDiskEject, true))
 	mux.HandleFunc("/files/disk/mount", withTrustedStorageMutation(handleFileDiskMount, true))
 	mux.HandleFunc("/s/", handlePublicShareDownload)
-	mux.HandleFunc("/maxnet-root-ca.crt", handleRootCACertDownload)
+	mux.HandleFunc("/openwrt-root-ca.crt", handleRootCACertDownload)
 	mux.HandleFunc("/favicon.ico", handleStorageFavicon)
 }
 
@@ -96,7 +96,7 @@ func handleRootCACertDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"maxnet-root-ca.crt\"")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"openwrt-root-ca.crt\"")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
 }
@@ -317,7 +317,7 @@ func detectRouterLANIPv4() string {
 			for _, a := range addrs {
 				if ipnet, ok := a.(*net.IPNet); ok {
 					v4 := ipnet.IP.To4()
-					if v4 != nil && !v4.IsLoopback() && v4.String() != "10.0.0.254" && v4.String() != "192.168.254.1" {
+					if v4 != nil && !v4.IsLoopback() && v4.String() != "10.0.0.254" && v4.String() != "192.168.100.254" && v4.String() != "192.168.254.1" {
 						return v4.String()
 					}
 				}
@@ -332,7 +332,7 @@ func detectRouterLANIPv4() string {
 			}
 		}
 	}
-	return "10.0.0.1"
+	return "192.168.100.1"
 }
 
 func isGlobalUnicastPublicIPv6(ip net.IP) bool {
@@ -489,7 +489,7 @@ func newDufsReverseProxy() http.Handler {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadGateway)
-			_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>MAXNET Storage Service Starting</h2><p>Local storage engine is initializing. Reloading shortly...</p><script>setTimeout(function(){location.reload();},1200);</script></body></html>`)
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>OpenWrt Storage Service Starting</h2><p>Local storage engine is initializing. Reloading shortly...</p><script>setTimeout(function(){location.reload();},1200);</script></body></html>`)
 		},
 	}
 	return proxy
@@ -618,7 +618,7 @@ func buildStorageProxyMux() http.Handler {
 		if !cfg.Enabled {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>MAXNET USB Storage Paused</h2><p>Enable Storage Sharing in MAXNET Router Settings to browse files.</p></body></html>`))
+			_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>OpenWrt USB Storage Paused</h2><p>Enable Storage Sharing in OpenWrt Router Settings to browse files.</p></body></html>`))
 			return
 		}
 		clientIP := clientHostOnly(r.RemoteAddr)
@@ -662,7 +662,7 @@ func buildStorageProxyMux() http.Handler {
 		if !cfg.Enabled {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>MAXNET USB Storage Paused</h2><p>Enable Storage Sharing in MAXNET Router Settings to browse files.</p></body></html>`))
+			_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:sans-serif;background:#090b10;color:#e5e7eb;padding:32px;"><h2>OpenWrt USB Storage Paused</h2><p>Enable Storage Sharing in OpenWrt Router Settings to browse files.</p></body></html>`))
 			return
 		}
 		if serveDufsFastStaticAsset(w, r) {
@@ -670,7 +670,7 @@ func buildStorageProxyMux() http.Handler {
 		}
 		if (!isSafeAssetPrefix(r.URL.Path) || (r.Method != http.MethodGet && r.Method != http.MethodHead)) && !authorizeStorageProxyRequest(r, cfg) {
 			if !isBrowserHTMLRequest(r) {
-				w.Header().Set("WWW-Authenticate", `Basic realm="MAXNET Storage"`)
+				w.Header().Set("WWW-Authenticate", `Basic realm="OpenWrt Storage"`)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -865,7 +865,7 @@ func startStorageProxy(tlsCfg *tls.Config) {
 			time.Sleep(1 * time.Second)
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[MAXNET-STORAGE] Proxy %s listen failed: %v\n", addr, err)
+			fmt.Fprintf(os.Stderr, "[OpenWrt-STORAGE] Proxy %s listen failed: %v\n", addr, err)
 			return
 		}
 		srv := &http.Server{
@@ -879,9 +879,9 @@ func startStorageProxy(tlsCfg *tls.Config) {
 		activeSrv = srv
 		launching = false
 		mu.Unlock()
-		fmt.Printf("[MAXNET-STORAGE] Unified TLS+Auth Storage Proxy listening on %s\n", addr)
+		fmt.Printf("[OpenWrt-STORAGE] Unified TLS+Auth Storage Proxy listening on %s\n", addr)
 		if sErr := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); sErr != nil && sErr != http.ErrServerClosed {
-			fmt.Fprintf(os.Stderr, "[MAXNET-STORAGE] Proxy %s stopped: %v\n", addr, sErr)
+			fmt.Fprintf(os.Stderr, "[OpenWrt-STORAGE] Proxy %s stopped: %v\n", addr, sErr)
 			mu.Lock()
 			if activeSrv == srv {
 				activePort = 0
