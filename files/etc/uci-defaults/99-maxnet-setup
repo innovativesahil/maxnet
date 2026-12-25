@@ -116,6 +116,12 @@ if [ -f /usr/lib/maxnet/wifi_defaults.sh ]; then
 	apply_maxnet_wifi_defaults || true
 fi
 
+# Restrict Dropbear SSH & ttyd Web Terminal strictly to LAN interface
+if uci -q get ttyd.@ttyd[0] >/dev/null 2>&1; then
+	uci set ttyd.@ttyd[0].interface="@lan"
+	uci commit ttyd 2>/dev/null || true
+fi
+
 # Ensure kmodloader /etc/modules.conf preserves hardware offload parameters across sysupgrades
 touch /etc/modules.conf 2>/dev/null || true
 if [ "$IS_MTK_FILOGIC" -eq 1 ]; then
@@ -211,7 +217,7 @@ if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s
 	fi
 fi
 
-# Restrict Dropbear SSH strictly to LAN unless running as Repeater
+# Restrict Dropbear SSH & ttyd Web Terminal to LAN unless running as Repeater
 if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "repeater" ]; then
 	for _dbsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
 		uci -q delete "dropbear.${_dbsec}.Interface" 2>/dev/null || true
@@ -283,6 +289,13 @@ if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
 fi
 uci commit firewall 2>/dev/null || true
 
+# Ensure adb is the native ELF binary (never wrap in shell script to prevent daemon ACK failure)
+if [ -f /usr/bin/adb.real ]; then
+	mv -f /usr/bin/adb.real /usr/bin/adb
+	chmod 755 /usr/bin/adb
+fi
+rm -f /usr/bin/adb-wrapper
+
 # Enable USB Tethering Watchdog Service
 [ -x /etc/init.d/usb_tether_watchdog ] && /etc/init.d/usb_tether_watchdog enable && /etc/init.d/usb_tether_watchdog start
 
@@ -321,6 +334,24 @@ fi
 uci -q set uhttpd.main.script_timeout="600"
 uci commit uhttpd 2>/dev/null || true
 
+# Generate per-device Android ADB key if absent or invalid
+mkdir -p /root/.android
+chmod 700 /root/.android 2>/dev/null || true
+if [ ! -s /root/.android/adbkey ] || ! grep -q 'BEGIN.*PRIVATE KEY' /root/.android/adbkey 2>/dev/null; then
+	rm -f /root/.android/adbkey /root/.android/adbkey.pub
+	export HOME=/root
+	export ADB_VENDOR_KEYS=/root/.android
+	if [ -x /usr/bin/adb.real ]; then
+		/usr/bin/adb.real start-server >/dev/null 2>&1 || true
+		/usr/bin/adb.real kill-server >/dev/null 2>&1 || true
+	elif command -v adb >/dev/null 2>&1; then
+		adb start-server >/dev/null 2>&1 || true
+		adb kill-server >/dev/null 2>&1 || true
+	fi
+	chmod 600 /root/.android/adbkey 2>/dev/null || true
+	chmod 644 /root/.android/adbkey.pub 2>/dev/null || true
+fi
+
 # Enable uhttpd web monitor on port 80
 [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd enable && /etc/init.d/uhttpd restart
 
@@ -330,8 +361,11 @@ rm -f /lib/netifd/proto/relay.sh 2>/dev/null || true
 # Ensure executable bits on OpenWrt daemons, hotplug hooks, helpers, and CGI handlers
 chmod +x /etc/init.d/dufs /etc/init.d/maxnet* /etc/init.d/relayd /etc/hotplug.d/block/* /etc/hotplug.d/firmware/* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* /www/cgi-bin/* 2>/dev/null || true
 
+# Ensure legacy unauthenticated ttyd daemon stays disabled; OpenWrt serves authenticated PTY terminal via maxnet_wsd
+[ -x /etc/init.d/ttyd ] && /etc/init.d/ttyd disable 2>/dev/null && /etc/init.d/ttyd stop 2>/dev/null || true
+
 # Enable OpenWrt Core Background Daemons & Services (On-demand SMB/Storage, Zero Idle Bloat)
-for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_health_watchdog maxnet_wsd; do
+for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_alert_monitor maxnet_health_watchdog maxnet_wsd phone_telemetry; do
 	[ -x "/etc/init.d/$s" ] && /etc/init.d/"$s" enable 2>/dev/null && /etc/init.d/"$s" start 2>/dev/null || true
 done
 
@@ -424,8 +458,8 @@ uci -q commit firewall 2>/dev/null || true
 [ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon enable 2>/dev/null && /etc/init.d/avahi-daemon restart 2>/dev/null || true
 [ -x /etc/init.d/maxnet-tune ] && /etc/init.d/maxnet-tune enable 2>/dev/null && /etc/init.d/maxnet-tune start 2>/dev/null || true
 
-# Default auto-update enabled (opt-out only when explicitly "0") + background cron + OTA boot health guard
-[ -f /etc/maxnet_auto_update ] || echo "1" > /etc/maxnet_auto_update
+# Default auto-update disabled (opt-in; handoff installs cannot use sysupgrade) + background cron + OTA boot health guard
+[ -f /etc/maxnet_auto_update ] || echo "0" > /etc/maxnet_auto_update
 mkdir -p /etc/crontabs
 grep -q '/usr/bin/maxnet_auto_update.sh' /etc/crontabs/root 2>/dev/null || \
     echo '15 */6 * * * /usr/bin/maxnet_auto_update.sh >/dev/null 2>&1' >> /etc/crontabs/root

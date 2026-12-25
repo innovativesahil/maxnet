@@ -66,6 +66,8 @@ common_packages = [
     "CONFIG_PACKAGE_samba4-libs=y",
     "CONFIG_PACKAGE_samba4-utils=y",
 
+    # Android Debug Bridge (ADB)
+    "CONFIG_PACKAGE_adb=y",
 
     # Tailscale WireGuard Mesh VPN
     "CONFIG_PACKAGE_tailscale=y",
@@ -85,6 +87,8 @@ common_packages = [
 
     # Lightweight Web Monitor (Port 80 Dashboard)
     "CONFIG_PACKAGE_uhttpd=y",
+    "CONFIG_PACKAGE_ttyd=y",
+    "CONFIG_PACKAGE_libwebsockets-full=y",
 
     # JSON processing & CLI utilities
     "CONFIG_PACKAGE_jq=y",

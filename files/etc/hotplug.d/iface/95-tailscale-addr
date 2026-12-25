@@ -1,0 +1,10 @@
+#!/bin/sh
+# JIDU6801: a full network restart wipes tailscale0 addresses (tailscaled only sets
+# them on startup). When LAN comes back up, restart tailscaled if 100.x is missing.
+[ "$ACTION" = ifup ] && [ "$INTERFACE" = lan ] || exit 0
+(
+	sleep 5
+	ip -4 addr show dev tailscale0 2>/dev/null | grep -q "inet 100\." && exit 0
+	logger -t tailscale-addr "tailscale0 lost its address - restarting tailscaled"
+	/etc/init.d/tailscale restart
+) </dev/null >/dev/null 2>&1 &

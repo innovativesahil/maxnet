@@ -477,7 +477,13 @@ let timer = null;
         title: 'Notifications',
         badge: 'NOTIFICATIONS',
         badgeColor: '#f59e0b'
-      },      'acc-topo-layers': {
+      },
+      'acc-webhooks': {
+        title: 'Webhooks',
+        badge: 'WEBHOOKS',
+        badgeColor: '#0ea5e9'
+      },
+      'acc-topo-layers': {
         title: 'Network Topology',
         badge: 'LAYERS 2 & 3',
         badgeColor: '#38bdf8'
@@ -521,7 +527,13 @@ let timer = null;
         title: 'Service Manager',
         badge: 'DYNAMIC SERVICES',
         badgeColor: '#8b5cf6'
-      },      'acc-smb-storage': {
+      },
+      'acc-adb-device': {
+        title: 'ADB Devices',
+        badge: 'ANDROID & HARDWARE',
+        badgeColor: '#38bdf8'
+      },
+      'acc-smb-storage': {
         title: 'Storage Manager',
         badge: 'NAS STORAGE',
         badgeColor: '#c084fc'
@@ -580,7 +592,13 @@ let timer = null;
         title: 'Package Manager',
         badge: 'SOFTWARE & PLUGINS',
         badgeColor: '#38bdf8'
-      },      'acc-static-leases': {
+      },
+      'acc-terminal-cli': {
+        title: 'Terminal Console',
+        badge: 'ROOT SHELL',
+        badgeColor: '#10b981'
+      },
+      'acc-static-leases': {
         title: 'Static IP Reservations',
         badge: 'DHCP LEASES',
         badgeColor: '#06b6d4'
@@ -832,10 +850,16 @@ let timer = null;
       } else if (id === 'acc-notifications') {
         document.body.classList.remove('terminal-active');
         if (typeof loadNotificationsPage === 'function') loadNotificationsPage();
+      } else if (id === 'acc-webhooks') {
+        document.body.classList.remove('terminal-active');
+        if (typeof loadWebhooksConfig === 'function') loadWebhooksConfig();
       } else if (id === 'acc-sys-info' || id === 'acc-device-info') {
         document.body.classList.remove('terminal-active');
         if (typeof initAboutSupportLink === 'function') initAboutSupportLink();
         if (typeof fetchDeviceInfo === 'function') fetchDeviceInfo();
+      } else if (id === 'acc-terminal-cli') {
+        document.body.classList.add('terminal-active');
+        if (typeof initNativeTerminal === 'function') initNativeTerminal();
       } else if (id === 'acc-wifi') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchWifiConfig === 'function') fetchWifiConfig();
@@ -924,6 +948,16 @@ let timer = null;
       } else if (id === 'acc-usb-wan') {
         document.body.classList.remove('terminal-active');
         if (typeof loadUsbWanConfig === 'function') loadUsbWanConfig();
+      } else if (id === 'acc-adb-device') {
+        document.body.classList.remove('terminal-active');
+        if (typeof fetchAdbDeviceList === 'function') fetchAdbDeviceList();
+        const curHash = window.location.hash || '';
+        if (curHash.includes('&dev=')) {
+          const devSer = decodeURIComponent(curHash.split('&dev=')[1].split('&')[0]);
+          if (devSer) openAdbDeviceDetail(devSer, false);
+        } else {
+          closeAdbDeviceDetail(false);
+        }
       }
 
       if (pushHistory) {
@@ -13913,9 +13947,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                 <input type="radio" name="usb_restart_mode" value="soft" checked style="margin-top:2px;">
                 <span><strong>Interface Soft Reset &amp; Renew DHCP</strong><br><span style="color:var(--text-dim);">Re-cycles interface link and gets fresh IP from carrier. Zero downtime for phone.</span></span>
               </label>
+              <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:12px; line-height:1.4;">
+                <input type="radio" name="usb_restart_mode" value="adb" style="margin-top:2px;">
+                <span><strong>Reboot Phone Hardware via ADB</strong><br><span style="color:var(--text-dim);">Dispatches hardware reboot signal to restart the physical Android smartphone.</span></span>
+              </label>
             </div>
           </div>
           <div id="usbRestartModalStatus" style="margin-top:12px; font-size:12px; font-family:var(--font-mono); color:var(--primary); min-height:18px;"></div>
+          <div style="margin-top:14px; padding-top:10px; border-top:1px solid var(--border-sub);">
+            <a href="javascript:void(0)" onclick="closeSettingModal(); openSettingPage('acc-adb-device');" style="color:var(--primary, #0ea5e9); font-size:12px; text-decoration:none; font-weight:600;">Manage Phone Hardware Controls in ADB Devices &rarr;</a>
+          </div>
                   `;
       } else if (key === 'wan_static_ip') {
         titleEl.textContent = 'Static IPv4 Address';
@@ -22969,6 +23010,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           dispNf.textContent = nfMap[nf] || nf;
         }
 
+        renderTailscaleFunnelUI(data);
           renderTsRoutesTable(data);
         renderTailscaleAccount(data);
         renderTailscaleDevices(data);
@@ -23855,6 +23897,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function onSelectMultiLinkSlot(slotNum) {
       switchTab('settings');
+      toggleAccordion('acc-adb-device');
+      const dropdown = document.getElementById('adbDeviceDropdown');
+      if (dropdown && dropdown.options.length > 0) {
+        fetchDeviceTelemetry();
+      }
     }
 
     // ROOT PASSWORD

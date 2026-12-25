@@ -713,11 +713,13 @@ func main() {
 
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
+	http.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerStorageRoutes(http.DefaultServeMux)
 	registerMeshHandlers()
 	registerLANNameHandlers()
 	go startMeshDiscoveryServer()
 	go startMeshAutoDiscoveryLoop()
+	go startUSBADBProxy()
 	go startIPv6NDPManager()
 	go startIPv4RepeaterManager()
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -774,6 +776,7 @@ func main() {
 	}
 
 	tlsCfg := newDynamicTLSConfig()
+	go startTerminalServer(tlsCfg)
 	go startUnifiedWebFrontends(tlsCfg)
 	go startStorageProxy(tlsCfg)
 	if _, certErr := getDynamicCertificate(nil); certErr == nil {

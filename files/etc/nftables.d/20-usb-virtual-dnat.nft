@@ -1,6 +1,10 @@
 # Collision-free Multi-USB Hub Virtual IP Engine (10.200.0.1 - 10.200.0.64)
 # Included directly inside table inet fw4 by firewall4.
-# Routes tethered traffic via 1:1 DNAT + per-link fwmark.
+# Routes ADB TCP streams to maxnet_wsd (:15600) and tethered traffic via 1:1 DNAT + per-link fwmark.
+
+set usb_adb_proxy_ips {
+	type ipv4_addr
+}
 
 map usb_tether_dnat_map {
 	type ipv4_addr : ipv4_addr
@@ -22,11 +26,13 @@ chain mangle_output_usb_virtual {
 
 chain dstnat_usb_virtual {
 	type nat hook prerouting priority dstnat - 5; policy accept;
+	iifname "br-lan" meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
 	iifname "br-lan" dnat ip to ip daddr map @usb_tether_dnat_map
 }
 
 chain output_usb_virtual {
 	type nat hook output priority dstnat - 5; policy accept;
+	meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
 	dnat ip to ip daddr map @usb_tether_dnat_map
 }
 

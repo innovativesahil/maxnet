@@ -194,22 +194,26 @@ sync_virtual_ip_network() {
     local _has_dnat_ch=1
     nft list chain inet fw4 dstnat_usb_virtual >/dev/null 2>&1 || _has_dnat_ch=0
     sig="${adb_set_elems}|${tether_dnat_elems}|${tether_mark_elems}|${_has_dnat_ch}"
-    if [ "$sig" = "$LAST_NFT_SIG" ] && [ "$_has_dnat_ch" -eq 1 ]; then
+    if [ "$sig" = "$LAST_NFT_SIG" ] && [ "$_has_dnat_ch" -eq 1 ] && nft list set inet fw4 usb_adb_proxy_ips >/dev/null 2>&1; then
         return 0
     fi
 
+    nft list set inet fw4 usb_adb_proxy_ips >/dev/null 2>&1 || return 0
 
     if [ "$_has_dnat_ch" -eq 0 ]; then
         nft -f - << 'NFT_CHAIN_EOF' >/dev/null 2>&1 || true
 add chain inet fw4 dstnat_usb_virtual { type nat hook prerouting priority dstnat - 5; policy accept; }
+add rule inet fw4 dstnat_usb_virtual iifname "br-lan" meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
 add rule inet fw4 dstnat_usb_virtual iifname "br-lan" dnat ip to ip daddr map @usb_tether_dnat_map
 NFT_CHAIN_EOF
         nft list chain inet fw4 dstnat_usb_virtual >/dev/null 2>&1 && _has_dnat_ch=1
     fi
 
     {
+        echo "flush set inet fw4 usb_adb_proxy_ips"
         echo "flush map inet fw4 usb_tether_dnat_map"
         echo "flush map inet fw4 usb_tether_mark_map"
+        [ -n "$adb_set_elems" ] && echo "add element inet fw4 usb_adb_proxy_ips { $adb_set_elems }"
         [ -n "$tether_dnat_elems" ] && echo "add element inet fw4 usb_tether_dnat_map { $tether_dnat_elems }"
         [ -n "$tether_mark_elems" ] && echo "add element inet fw4 usb_tether_mark_map { $tether_mark_elems }"
     } > /tmp/usb_virtual_sync.nft

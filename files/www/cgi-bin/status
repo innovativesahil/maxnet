@@ -355,7 +355,11 @@ else
 fi
 
 # 3. High-Speed Low-Overhead Telemetry from Daemon Cache (0ms latency, zero phone load)
-MOBILE_JSON='{}'
+if [ -f /tmp/phone_telemetry.json ]; then
+    MOBILE_JSON=$(cat /tmp/phone_telemetry.json)
+else
+    MOBILE_JSON='{"connected":false,"model":"No Device","cellular":{"pci":0,"band":"--","frequency":"--","arfcn":"--","rsrp_dbm":0,"sinr_db":0,"operator":"Offline"}}'
+fi
 
 IFS='	' read -r P_CONN P_PCI P_BAND P_FREQ P_ARFCN P_RSRP P_SINR P_OP P_PA_TEMP P_CELL_IP <<EOF_MOB
 $(printf '%s' "$MOBILE_JSON" | jq -r '[(.connected // false), (.cellular.pci // 0), ((.cellular.band // "--") | tostring | sub("^[nB]"; "")), (.cellular.frequency // "--"), (.cellular.arfcn // "--"), (.cellular.rsrp_dbm // 0), (.cellular.sinr_db // 0), (.cellular.operator // "Offline"), (.cellular.pa_temp_c // 0), (.cell_ip // "--")] | @tsv' 2>/dev/null)

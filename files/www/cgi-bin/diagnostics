@@ -260,7 +260,7 @@ JSON
         6443) svc="K8s API" ;;
         6667) svc="IRC" ;;
         7000|7001) svc="Cassandra" ;;
-        7681) svc="Terminal (disabled)" ;;
+        7681) svc="TTYD Terminal" ;;
         8000|8008|8080|8081) svc="HTTP-Alt" ;;
         8443) svc="HTTPS-Alt" ;;
         8888) svc="Admin-Alt" ;;

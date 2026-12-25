@@ -170,7 +170,7 @@ init_config() {
         cat << 'CFG' > "$CONF_FILE"
 {
   "status": "ok",
-  "master_enabled": false,
+  "master_enabled": true,
   "telegram": {
     "enabled": false,
     "bot_token": "",
@@ -580,6 +580,44 @@ if [ "$ACTION" = "dispatch" ]; then
             rm -f "$NOTIF_TMP"
         }
         with_notif_lock save_notif_entry
+    fi
+
+    # Forward to Webhooks if enabled
+    MASTER_EN=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
+    if [ "$MASTER_EN" = "true" ]; then
+        EV_EN="true"
+        [ -n "$EV_TYPE" ] && EV_EN=$(jq -r --arg et "$EV_TYPE" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
+
+        if [ "$EV_EN" = "true" ]; then
+            TG_TEXT=$(format_telegram_msg "$TITLE" "$MSG" "$LEVEL" "$EV_TYPE")
+
+            # 1. Telegram
+            TG_EN=$(jq -r '.telegram.enabled // false' "$CONF_FILE" 2>/dev/null)
+            TG_TOK=$(jq -r '.telegram.bot_token // empty' "$CONF_FILE" 2>/dev/null)
+            TG_CHAT=$(jq -r '.telegram.chat_id // empty' "$CONF_FILE" 2>/dev/null)
+            if [ "$TG_EN" = "true" ] && [ -n "$TG_TOK" ] && [ -n "$TG_CHAT" ]; then
+                ( curl -s -m 8 -X POST "https://api.telegram.org/bot${TG_TOK}/sendMessage" \
+                    -d "chat_id=${TG_CHAT}" \
+                    --data-urlencode "text=${TG_TEXT}" >/dev/null 2>&1 ) &
+            fi
+
+            # 2. Discord
+            DC_EN=$(jq -r '.discord.enabled // false' "$CONF_FILE" 2>/dev/null)
+            DC_URL=$(jq -r '.discord.webhook_url // empty' "$CONF_FILE" 2>/dev/null)
+            if [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ] && is_safe_webhook_url "$DC_URL"; then
+                DC_PAYLOAD=$(jq -n \
+                    --arg content "$TG_TEXT" \
+                    '{username: "OpenWrt Gateway", content: $content}')
+                ( curl -s -m 8 -H "Content-Type: application/json" -X POST -d "$DC_PAYLOAD" "$DC_URL" >/dev/null 2>&1 ) &
+            fi
+
+            # 3. ntfy.sh
+            NT_EN=$(jq -r '.ntfy.enabled // false' "$CONF_FILE" 2>/dev/null)
+            NT_URL=$(jq -r '.ntfy.topic_url // empty' "$CONF_FILE" 2>/dev/null)
+            if [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ] && is_safe_webhook_url "$NT_URL"; then
+                ( curl -s -m 8 -d "$TG_TEXT" "$NT_URL" >/dev/null 2>&1 ) &
+            fi
+        fi
     fi
 
     REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)

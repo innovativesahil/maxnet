@@ -139,7 +139,7 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 		reqPath = "/index.html"
 	case strings.HasPrefix(reqPath, "/assets/"):
 		isImmutable = true
-	case reqPath == "/favicon.svg" || reqPath == "/icons.svg":
+	case reqPath == "/favicon.svg" || reqPath == "/icons.svg" || reqPath == "/ttyd.html":
 	default:
 		return false
 	}
@@ -177,7 +177,7 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("ETag", etag)
 	if isImmutable {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else if reqPath == "/index.html" {
+	} else if reqPath == "/index.html" || reqPath == "/ttyd.html" {
 		w.Header().Set("Cache-Control", "no-cache")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -331,6 +331,7 @@ func buildUnifiedWebMux() *http.ServeMux {
 	proxy := newUhttpdReverseProxy()
 
 	mux.HandleFunc("/ws", handleWebSocket)
+	mux.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerStorageRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if serveStaticWebAsset(w, r) {
@@ -350,7 +351,7 @@ func buildUnifiedWebMux() *http.ServeMux {
 func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	mux := buildUnifiedWebMux()
 
-	// 1. HTTPS Listener (:443) - Same origin for WebUI and WSS telemetry
+	// 1. HTTPS Listener (:443) - Same origin for WebUI, WSS telemetry, and WSS PTY terminal
 	ln443, err := net.Listen("tcp", ":443")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[OpenWrt-WEB] HTTPS :443 listen failed: %v\n", err)

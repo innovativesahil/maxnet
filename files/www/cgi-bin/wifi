@@ -544,13 +544,18 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     REJ_FLAG="false"
     REC_CH160="0"
 
-    # If master toggle is explicitly off (0), disable both radios
+    # Master toggle only decides whether the radios end up enabled; SSID, security and
+    # channel changes sent in the same request are always stored.
     if [ "$MASTER_EN" = "0" ]; then
-        uci set wireless."$R2G_DEV".disabled="1" 2>/dev/null || true
-        uci set wireless."$AP2G_SEC".disabled="1" 2>/dev/null || true
-        uci set wireless."$R5G_DEV".disabled="1" 2>/dev/null || true
-        uci set wireless."$AP5G_SEC".disabled="1" 2>/dev/null || true
-    else
+        EN_2G=0
+        EN_5G=0
+    elif [ "$MASTER_EN" = "1" ] && [ "$EN_2G" = "0" ] && [ "$EN_5G" = "0" ] && \
+         [ "$(uci -q get wireless."$R2G_DEV".disabled)" = "1" ] && [ "$(uci -q get wireless."$R5G_DEV".disabled)" = "1" ]; then
+        # Everything was off and the user switched the master on: bring both bands up
+        EN_2G=1
+        EN_5G=1
+    fi
+    if :; then
         WWAN_DEV=$(uci -q get wireless.wwan.device || echo "")
         WWAN_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
         WWAN_ACTIVE=0

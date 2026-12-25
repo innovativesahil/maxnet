@@ -81,6 +81,16 @@ func TestWebSocketOriginGuard(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for cross-origin /ws, got %d", rec.Code)
 	}
 
+	treq := httptest.NewRequest(http.MethodGet, "https://192.168.100.1/ws/terminal", nil)
+	treq.Host = "192.168.100.1"
+	treq.Header.Set("Origin", "https://evil.example")
+	treq.Header.Set("Upgrade", "websocket")
+	treq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	trec := httptest.NewRecorder()
+	handleTerminalWebSocket(trec, treq)
+	if trec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for cross-origin /ws/terminal, got %d", trec.Code)
+	}
 }
 
 func TestIsTokenValidInDir(t *testing.T) {

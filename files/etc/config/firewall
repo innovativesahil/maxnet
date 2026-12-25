@@ -38,6 +38,23 @@ config forwarding
 	option src 'lan'
 	option dest 'wan'
 
+config zone
+	option name 'tailscale'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'ACCEPT'
+	option masq '1'
+	option mtu_fix '1'
+	list device 'tailscale0'
+
+config forwarding
+	option src 'lan'
+	option dest 'tailscale'
+
+config forwarding
+	option src 'tailscale'
+	option dest 'lan'
+
 config rule
 	option name 'Allow-DHCP-Renew'
 	option src 'wan'
